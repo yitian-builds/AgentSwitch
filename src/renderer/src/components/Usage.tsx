@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import type { AccountUsage, AccountWindowLogRequest, AccountWindowLogSummary, BankedResets, ModelPrice, PriceRate, ProfileId, ProfileKind, ProfileState, QuotaGroup, QuotaWindow, RequestLogPage, UsageTotals } from '@shared/types'
+import type { AccountBalance, AccountUsage, AccountWindowLogRequest, AccountWindowLogSummary, BalanceInfo, BankedResets, ModelPrice, PriceRate, ProfileId, ProfileKind, ProfileState, QuotaGroup, QuotaWindow, RequestLogPage, UsageTotals } from '@shared/types'
 import { canUseSubscriptionQuota } from '@shared/providerCapabilities'
 import { activeQuotaLimitResetAt, isProfileRateLimited, isQuotaErrorRateLimitedActive, quotaWindowLimitResetAt } from '@shared/rateLimit'
 import { estimateSevenDayUsage, formatSevenDayEstimateTime, type SevenDayEstimate } from '../lib/sevenDayEstimate'
@@ -442,7 +442,32 @@ function BankedResetsPopover({ resets, now }: { resets: BankedResets; now: numbe
   )
 }
 
-/** One account in the quota grid: 5h / 7d bars (or local stats when the CLI reports no quota). */
+const balanceValue = (raw: string): number => {
+  const v = Number(raw)
+  return Number.isFinite(v) ? v : 0
+}
+
+export function isBalanceInsufficient(balance: AccountBalance): boolean {
+  if (!balance.isAvailable || !balance.balanceInfos.length) return true
+  return balance.balanceInfos.every((info) => balanceValue(info.totalBalance) <= 0)
+}
+
+export function formatBalanceAmount(currency: string, amount: string): string {
+  const num = Number(amount)
+  const formatted = Number.isFinite(num) ? num.toFixed(2) : amount
+  const code = currency.trim().toUpperCase()
+  if (code === 'CNY') return `¥${formatted}`
+  if (code === 'USD') return `$${formatted}`
+  return `${code} ${formatted}`
+}
+
+export function selectDisplayBalances(infos: BalanceInfo[]): BalanceInfo[] {
+  const nonZero = infos.filter((info) => balanceValue(info.totalBalance) > 0)
+  if (nonZero.length) return nonZero
+  return infos.slice(0, 1)
+}
+
+/** One account in the quota grid: 5h / 7d bars, API balance, or local stats when no quota is reported. */
 export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, forecastAt }: {
   p: ProfileState
   idlest: boolean
@@ -456,6 +481,7 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
   const [, tick] = useState(0)
   const now = Date.now()
   const quota = u?.quota
+  const balance = !quota ? (u?.balance ?? null) : null
   const groups = quota?.groups
   const liveBanked = p.kind === 'codex' ? getLiveBankedResets(quota?.bankedResets, now) : null
   const isProfileLimited = isProfileRateLimited(p, now)
@@ -477,6 +503,11 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
   const level = quotaLevel(p, u, undefined, now, activeGroup)
   const authExpired = u?.quotaErrorKind === 'auth_expired'
   const limited = isRateLimited || level.level === 'danger'
+  const balanceLow = !!balance && isBalanceInsufficient(balance)
+  const balanceAuthInvalid = !quota && u?.balanceErrorKind === 'auth_invalid'
+  const balanceErrText = !quota ? (balanceAuthInvalid ? t('usage.apiKeyInvalid') : (u?.balanceError ?? null)) : null
+  const displayBalances = balance ? selectDisplayBalances(balance.balanceInfos) : []
+  const grantedBreakdown = displayBalances.filter((info) => balanceValue(info.grantedBalance) > 0)
   const notReadyBadge = p.status === 'uninstalled' || p.status === 'not_logged_in' ? accountBadge(p) : null
   const resetAt = u?.quotaErrorResetAt && u.quotaErrorResetAt > now ? u.quotaErrorResetAt : null
   const resetHint = resetAt ? t('usage.retryAfter', { time: fmtReset(resetAt) }) : null
@@ -506,6 +537,10 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
                 <span className={`shrink-0 rounded-md px-1.5 py-px text-[11px] font-medium ${notReadyBadge.cls}`}>{notReadyBadge.label}</span>
               ) : limited ? (
                 <span className="shrink-0 rounded-md bg-danger-soft px-1.5 py-px text-[11px] font-medium text-danger">{limitedLabel}</span>
+              ) : balanceAuthInvalid ? (
+                <span className="shrink-0 rounded-md bg-warn-soft px-1.5 py-px text-[11px] font-medium text-warn">{t('usage.apiKeyInvalid')}</span>
+              ) : balanceLow ? (
+                <span className="shrink-0 rounded-md bg-warn-soft px-1.5 py-px text-[11px] font-medium text-warn">{t('usage.balanceLowBadge')}</span>
               ) : null}
             </div>
             {(u?.planType || u?.email) && (
@@ -554,6 +589,53 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
             </div>
           )}
         </>
+      ) : balance ? (
+        <>
+          <div className="mt-3">
+            <div className="text-[11.5px] leading-4 text-ink-3">{t('usage.balanceRemaining')}</div>
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 tabular-nums">
+              {displayBalances.length ? displayBalances.map((info) => (
+                <span key={info.currency} className={`text-[18px] leading-6 font-semibold tracking-tight ${balanceLow ? 'text-warn' : 'text-ink'}`}>
+                  {formatBalanceAmount(info.currency, info.totalBalance)}
+                </span>
+              )) : (
+                <span className="text-[18px] leading-6 font-semibold tracking-tight text-warn">—</span>
+              )}
+            </div>
+            {grantedBreakdown.length > 0 && (
+              <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] leading-4 text-ink-3 tabular-nums">
+                {grantedBreakdown.map((info) => (
+                  <span key={info.currency}>
+                    {t('usage.balanceBreakdown', {
+                      toppedUp: formatBalanceAmount(info.currency, info.toppedUpBalance),
+                      granted: formatBalanceAmount(info.currency, info.grantedBalance)
+                    })}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="mt-2.5 grid grid-cols-2 gap-4 text-[11.5px] tabular-nums">
+            <div className="min-w-0 truncate">
+              <span className="text-ink-3">{t('usage.localToday')}</span>
+              <span className="ml-1.5 font-medium text-ink">{fmtTokens(u ? tokenSum(u.today) : 0)}</span>
+              {u && u.today.costUsd > 0 && <span className="ml-1 text-ink-3">{fmtCost(u.today.costUsd)}</span>}
+            </div>
+            <div className="min-w-0 truncate">
+              <span className="text-ink-3">{t('usage.localWeek')}</span>
+              <span className="ml-1.5 font-medium text-ink">{fmtTokens(u ? tokenSum(u.week) : 0)}</span>
+              {u && u.week.costUsd > 0 && <span className="ml-1 text-ink-3">{fmtCost(u.week.costUsd)}</span>}
+            </div>
+          </div>
+          <div className="mt-1.5 text-[11px] text-ink-3 tabular-nums">
+            {t('usage.balanceAge', { ago: fmtAgo(balance.fetchedAt) })}
+          </div>
+          {balanceErrText && (
+            <div className="mt-1.5 truncate rounded-md bg-warn-soft/70 px-2 py-1 text-[11px] text-warn tabular-nums select-text" title={balanceErrText}>
+              {balanceErrText}
+            </div>
+          )}
+        </>
       ) : (
         <>
           <div className="mt-3 grid grid-cols-2 gap-5 text-[12px] tabular-nums">
@@ -575,6 +657,10 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
           {authExpired ? null : errText ? (
             <div className={`mt-2 rounded-lg px-2.5 py-1.5 text-[11.5px] leading-[17px] break-words tabular-nums select-text ${errTone}`}>
               {errText}
+            </div>
+          ) : balanceErrText ? (
+            <div className="mt-2 rounded-lg bg-warn-soft/70 px-2.5 py-1.5 text-[11.5px] leading-[17px] break-words text-warn tabular-nums select-text">
+              {balanceErrText}
             </div>
           ) : (
             <div className="mt-2 text-[11px] text-ink-3">{t(canUseSubscriptionQuota(p.kind, !!p.apiKey) ? 'usage.noQuotaNote' : 'apikey.noQuota')}</div>

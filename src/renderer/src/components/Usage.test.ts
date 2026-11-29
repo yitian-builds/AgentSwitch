@@ -275,3 +275,92 @@ describe('quota card limit display', () => {
     }
   })
 })
+
+describe('DeepSeek balance card display', () => {
+  const reasonixProfile: ProfileState = {
+    id: 'reasonix-1', name: 'DeepSeek', kind: 'reasonix', configDir: '/tmp/reasonix-1', imported: false,
+    loginCommand: '', runCommand: 'reasonix', extraEnv: {}, defaultModel: '', autoApprove: 'cli', createdAt: 0,
+    status: 'idle', binaryPath: '/usr/local/bin/reasonix', loggedIn: true, isManagedDir: true,
+    isGlobalDir: false, resolvedConfigDir: '/tmp/reasonix-1', sessionStoreKey: 'reasonix:/tmp/reasonix-1',
+    sessionMode: null, installing: false
+  }
+  const totals = { input: 1000, output: 500, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0.01, runs: 2 }
+  const now = 1_800_000_000_000
+
+  function renderBalanceCard(overrides: Partial<AccountUsage>) {
+    const usage: AccountUsage = {
+      today: totals, week: totals, total: totals, quota: null,
+      quotaError: null, quotaErrorKind: null, quotaErrorResetAt: null, limitedAt: null,
+      ...overrides
+    }
+    return renderToStaticMarkup(createElement(QuotaCard, {
+      p: reasonixProfile, u: usage, idlest: false, activeGroup: null, onSelectGroup: vi.fn(), forecastAt: now
+    }))
+  }
+
+  it('shows CNY balance with topped-up and granted breakdown and no low-balance badge when available', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const html = renderBalanceCard({
+        balance: {
+          isAvailable: true,
+          balanceInfos: [{ currency: 'CNY', totalBalance: '110.00', grantedBalance: '10.00', toppedUpBalance: '100.00' }],
+          fetchedAt: now
+        }
+      })
+      expect(html).toContain('¥110.00')
+      expect(html).toContain('Topped up ¥100.00 · Granted ¥10.00')
+      expect(html).toContain('Balance data just now')
+      expect(html).not.toContain('Low balance')
+      expect(html).not.toContain('billed per use')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('shows dual non-zero currencies and hides granted breakdown when grantedBalance is 0', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const html = renderBalanceCard({
+        balance: {
+          isAvailable: true,
+          balanceInfos: [
+            { currency: 'CNY', totalBalance: '50.00', grantedBalance: '0.00', toppedUpBalance: '50.00' },
+            { currency: 'USD', totalBalance: '15.20', grantedBalance: '0.00', toppedUpBalance: '15.20' }
+          ],
+          fetchedAt: now
+        }
+      })
+      expect(html).toContain('¥50.00')
+      expect(html).toContain('$15.20')
+      expect(html).not.toContain('Granted')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('shows Low balance warning badge when isAvailable is false or total balance is 0', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const unavailable = renderBalanceCard({
+        balance: {
+          isAvailable: false,
+          balanceInfos: [{ currency: 'CNY', totalBalance: '0.00', grantedBalance: '0.00', toppedUpBalance: '0.00' }],
+          fetchedAt: now
+        }
+      })
+      expect(unavailable).toContain('>Low balance<')
+      expect(unavailable).toContain('¥0.00')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('shows Invalid API key on auth_invalid and falls back to noQuota note when unsupported', () => {
+    const invalid = renderBalanceCard({ balance: null, balanceError: 'HTTP 401', balanceErrorKind: 'auth_invalid' })
+    expect(invalid).toContain('Invalid API key')
+
+    const fallback = renderBalanceCard({ balance: null, balanceError: null, balanceErrorKind: null })
+    expect(fallback).toContain('billed per use')
+  })
+})

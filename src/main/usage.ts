@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import type { AccountQuota, AccountUsage, DailyUsage, ModelPrice, OnlinePriceSource, PriceRate, ProfileConfig, ProfileId, ProfileKind, QuotaErrorKind, QuotaGroup, QuotaReport, QuotaWindow, Usage, UsageSnapshot, UsageTotals } from '@shared/types'
+import type { AccountBalance, AccountQuota, AccountUsage, BalanceErrorKind, DailyUsage, ModelPrice, OnlinePriceSource, PriceRate, ProfileConfig, ProfileId, ProfileKind, QuotaErrorKind, QuotaGroup, QuotaReport, QuotaWindow, Usage, UsageSnapshot, UsageTotals } from '@shared/types'
 import { codexRolloutEventModel, runAgent } from './agentRunner'
 import { codexConfigDir, codexDefaultModel, readCodexConfig, resolveRunModel } from './models'
 import { cleanModelName } from '@shared/modelSpec'
@@ -17,7 +17,10 @@ import builtinPrices from './prices.builtin.json'
 import { cleanRate, costOf, findRate, isLong, mergePriceTables, parseLiteLLM, PRICE_SOURCES, refreshPriceCache, type Match, type PriceCache, type PriceCacheEntry, type PriceFetch, type PriceTable, type PriceTables } from './pricing'
 import { claudeSessionLog } from './usageDelta'
 import { buildSpawnSpec, claudeCredentialService, clearProfileKeychainCache, getConfig, hasProfile, isLoggedIn, kindBinaryPath, listConfigs, resolveProfileDir, safeRealpath } from './profiles'
-import { hasSubscriptionQuota } from './apiKey'
+import { DEEPSEEK, hasSubscriptionQuota } from './apiKey'
+import { fetchDeepSeekBalance, type DeepSeekBalanceFetch } from './deepseekBalance'
+import { readReasonixApiKey, readReasonixBalanceConfig, REASONIX_KEY_ENV } from './reasonix'
+import { secrets } from './secrets'
 import { getBaseEnv } from './shellEnv'
 import { authExpired, clearOAuthRefreshCooldown, oauthCredentialFile, OAUTH_AUTH_ERROR_RE, quotaFailure, refreshOAuthCredentials, runWithOAuth401Recovery, type OAuthCredentialStore, type QuotaAttempt, type RefreshResult } from './oauthQuotaAuth'
 import { nativeSessionEntries, type NativeSessions } from './historyResume'
@@ -71,6 +74,7 @@ interface Stats {
 
 const statsFile = (): string => join(app.getPath('userData'), 'usage-stats.json')
 const quotaFile = (): string => join(app.getPath('userData'), 'quota-cache.json')
+const balanceFile = (): string => join(app.getPath('userData'), 'balance-cache.json')
 const accountMetaFile = (): string => join(app.getPath('userData'), 'account-meta-cache.json')
 const pricesFile = (): string => join(app.getPath('userData'), 'prices-cache.v2.json')
 const legacyPricesFile = (): string => join(app.getPath('userData'), 'prices-litellm.json')
@@ -294,6 +298,9 @@ type Stored = Omit<Stats, 'version' | 'runs'> & { version: 1 | 2 | 3; runs: Reco
 let old: Stored | null = null
 let stats: Stats = load()
 let quotas: Record<ProfileId, AccountQuota> = loadQuota()
+let balances: Record<ProfileId, AccountBalance> = loadBalances()
+const balanceErrors: Record<ProfileId, { kind: BalanceErrorKind; message: string }> = {}
+const balancePending = new Map<ProfileId, { controller: AbortController; request: Promise<boolean> }>()
 const accountMeta = loadAccountMeta()
 let backfill: UsageSnapshot['backfill'] = 'idle'
 let listener: ((s: UsageSnapshot) => void) | null = null
@@ -348,6 +355,14 @@ function loadQuota(): Record<ProfileId, AccountQuota> {
     return {}
   }
 }
+function loadBalances(): Record<ProfileId, AccountBalance> {
+  try {
+    const data = JSON.parse(readFileSync(balanceFile(), 'utf8'))
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : {}
+  } catch {
+    return {}
+  }
+}
 
 type CachedAccountMeta = AccountMeta & { dir: string }
 function loadAccountMeta(): Map<ProfileId, CachedAccountMeta> {
@@ -393,6 +408,7 @@ function persist(): void {
       mkdirSync(app.getPath('userData'), { recursive: true })
       writeFileSync(statsFile(), JSON.stringify(stats))
       writeFileSync(quotaFile(), JSON.stringify(quotas, null, 2))
+      writeFileSync(balanceFile(), JSON.stringify(balances, null, 2), { mode: 0o600 })
     } catch {
       /* best effort */
     }
@@ -743,11 +759,16 @@ export function snapshot(): UsageSnapshot {
     const identityMatches = !stored?.email || !local.email || stored.email === local.email
     const cached = dirMatches && identityMatches ? stored : undefined
     const quota = dirMatches && identityMatches ? quotas[c.id] ?? null : null
+    const balance = dirMatches && identityMatches ? balances[c.id] ?? null : null
+    const balErr = balanceErrors[c.id]
     const a: AccountUsage = {
       today: zero(),
       week: zero(),
       total: zero(),
       quota,
+      balance,
+      balanceError: balErr?.message ?? null,
+      balanceErrorKind: balErr?.kind ?? null,
       email: c.apiKey ? null : local.email ?? cached?.email ?? null,
       planType: c.apiKey ? null : local.planType ?? cached?.planType ?? normalizePlanType(quota?.plan),
       quotaError: err?.message ?? null,
@@ -974,10 +995,14 @@ export function clearAccountUsageCache(id: ProfileId, opts?: { keepStats?: boole
   clearOAuthRefreshCooldown(id)
   quotaPending.get(id)?.controller.abort()
   quotaPending.delete(id)
+  balancePending.get(id)?.controller.abort()
+  balancePending.delete(id)
   claudeProbes.get(id)?.kill(true)
   claudeProbes.delete(id)
   delete quotas[id]
   delete quotaErrors[id]
+  delete balances[id]
+  delete balanceErrors[id]
   delete stats.limitedAt[id]
   if (opts?.keepStats) {
     if (hasProfile(id) && getConfig(id).kind === 'codex') codexRolloutCutoff.set(id, Date.now())
@@ -992,6 +1017,7 @@ export function clearAccountUsageCache(id: ProfileId, opts?: { keepStats?: boole
   mkdirSync(app.getPath('userData'), { recursive: true })
   if (accountMeta.delete(id)) persistAccountMeta()
   writeFileSync(quotaFile(), JSON.stringify(quotas, null, 2))
+  writeFileSync(balanceFile(), JSON.stringify(balances, null, 2), { mode: 0o600 })
   // Convert legacy stats before writing the current format.
   migrate()
   writeFileSync(statsFile(), JSON.stringify(stats))
@@ -1723,15 +1749,100 @@ export function runBackfill(): Promise<void> {
  *  - claude: OAuth `/api/oauth/usage` via local credentials. Unclassified failures can use the
  *            optional Haiku probe. Rate limits and expired logins do not trigger the probe.
  */
+export const isDeepSeekBalanceAccount = (cfg: ProfileConfig): boolean =>
+  cfg.kind === 'reasonix' || cfg.apiKey?.provider === 'deepseek'
+
+function resolveDeepSeekAccountCredentials(cfg: ProfileConfig): { apiKey: string; baseUrl: string | null } | null {
+  if (cfg.kind === 'reasonix') {
+    const dir = resolveProfileDir(cfg)
+    const rcfg = readReasonixBalanceConfig(dir)
+    const envName = rcfg?.apiKeyEnv ?? REASONIX_KEY_ENV
+    const apiKey = readReasonixApiKey(dir, envName, cfg.imported)
+    if (!apiKey) return null
+    return { apiKey, baseUrl: rcfg?.balanceUrl ?? rcfg?.baseUrl ?? null }
+  }
+  if (cfg.apiKey?.provider === 'deepseek') {
+    const apiKey = secrets().get(cfg.id)
+    if (!apiKey) return null
+    return { apiKey, baseUrl: cfg.apiKey.baseUrl ?? DEEPSEEK.baseUrl }
+  }
+  return null
+}
+
+export function refreshDeepSeekBalance(id: ProfileId): Promise<boolean> {
+  if (!hasProfile(id) || quotaPaused.has(id)) return Promise.resolve(false)
+  const cfg = getConfig(id)
+  if (!isDeepSeekBalanceAccount(cfg)) return Promise.resolve(false)
+  const pending = balancePending.get(id)
+  if (pending) return pending.request
+  const controller = new AbortController()
+  const dir = safeRealpath(resolveProfileDir(cfg))
+  const request = Promise.resolve().then(async () => {
+    const isCurrent = () => {
+      if (controller.signal.aborted || !hasProfile(id)) return false
+      const current = getConfig(id)
+      return isDeepSeekBalanceAccount(current) && safeRealpath(resolveProfileDir(current)) === dir
+    }
+    if (!isCurrent()) return false
+    const creds = resolveDeepSeekAccountCredentials(cfg)
+    if (!creds) {
+      if (id in balances || id in balanceErrors) {
+        delete balances[id]
+        delete balanceErrors[id]
+        changed()
+      }
+      return false
+    }
+    const res = await fetchDeepSeekBalance({
+      apiKey: creds.apiKey,
+      baseUrl: creds.baseUrl,
+      fetchFn: net.fetch as unknown as DeepSeekBalanceFetch,
+      signal: controller.signal
+    })
+    if (!res || !isCurrent()) return false
+    if (res.status === 'ok') {
+      balances[id] = res.balance
+      delete balanceErrors[id]
+      changed()
+      return true
+    }
+    if (res.status === 'unsupported') {
+      if (id in balances || id in balanceErrors) {
+        delete balances[id]
+        delete balanceErrors[id]
+        changed()
+      }
+      return false
+    }
+    if (res.status === 'auth_invalid') {
+      delete balances[id]
+      balanceErrors[id] = { kind: 'auth_invalid', message: res.message }
+      changed()
+      return false
+    }
+    // Network timeout / transient error: preserve cached balance if available.
+    balanceErrors[id] = { kind: 'error', message: res.message }
+    changed()
+    return false
+  }).finally(() => {
+    if (balancePending.get(id)?.controller === controller) balancePending.delete(id)
+  })
+  balancePending.set(id, { controller, request })
+  return request
+}
+
 /** Trigger provider-specific post-run quota refresh (kept inside the usage/quota adapter layer). */
 export function refreshPostRunQuota(cfg: { id: ProfileId; kind: ProfileKind }, ok: boolean): void {
   if (cfg.kind === 'codex') refreshCodexQuota(cfg.id)
   else if (cfg.kind === 'gemini' && ok) void refreshAgyQuota(cfg.id)
+  else if (hasProfile(cfg.id) && isDeepSeekBalanceAccount(getConfig(cfg.id))) void refreshDeepSeekBalance(cfg.id)
 }
 
 export function refreshAccountQuota(id: ProfileId): Promise<boolean> {
   if (!hasProfile(id)) return Promise.resolve(false)
-  switch (getConfig(id).kind) {
+  const cfg = getConfig(id)
+  if (isDeepSeekBalanceAccount(cfg)) return refreshDeepSeekBalance(id)
+  switch (cfg.kind) {
     case 'claude': return refreshClaudeOauth(id)
     case 'codex': return refreshCodexLive(id)
     case 'gemini': return refreshAgyQuota(id)
@@ -1741,8 +1852,9 @@ export function refreshAccountQuota(id: ProfileId): Promise<boolean> {
 
 export async function refreshUsage(probe: boolean): Promise<UsageSnapshot> {
   pruneExpiredQuotaErrors()
+  const allConfigs = listConfigs()
   // API-key accounts have no subscription quota, and a probe would spend the user's credits.
-  const configs = listConfigs().filter(hasSubscriptionQuota)
+  const configs = allConfigs.filter(hasSubscriptionQuota)
   const codexTask = Promise.all(
     configs
       .filter((c) => c.kind === 'codex')
@@ -1784,8 +1896,9 @@ export async function refreshUsage(probe: boolean): Promise<UsageSnapshot> {
         }
       })
   )
+  const deepseekTask = Promise.all(allConfigs.filter(isDeepSeekBalanceAccount).map((c) => refreshDeepSeekBalance(c.id)))
   void syncPrices()
-  await Promise.all([codexTask, agyTask, claudeTask])
+  await Promise.all([codexTask, agyTask, claudeTask, deepseekTask])
   void runBackfill()
   changed()
   return snapshot()
@@ -1796,6 +1909,10 @@ export function startUsage(): void {
   for (const c of listConfigs()) if (c.kind === 'codex') refreshCodexQuota(c.id)
   setTimeout(() => {
     for (const c of listConfigs()) {
+      if (isDeepSeekBalanceAccount(c)) {
+        void refreshDeepSeekBalance(c.id)
+        continue
+      }
       if (!hasSubscriptionQuota(c)) continue
       // Skip `agy -p /usage` on startup: agy boots its full language server and user MCPs.
       if (c.kind === 'codex' && isLoggedIn(c.id)) void refreshCodexLive(c.id)
@@ -1806,4 +1923,7 @@ export function startUsage(): void {
   setTimeout(() => void syncPrices(), 10_000)
   setInterval(() => void syncPrices(), 6 * 3600_000)
   setInterval(() => void runBackfill(), 30 * 60_000)
+  setInterval(() => {
+    for (const c of listConfigs()) if (isDeepSeekBalanceAccount(c)) void refreshDeepSeekBalance(c.id)
+  }, 15 * 60_000)
 }

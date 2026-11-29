@@ -342,6 +342,21 @@ export interface DailyUsage extends UsageTotals {
 
 export type QuotaErrorKind = 'rate_limited' | 'auth_expired' | 'error'
 
+export interface BalanceInfo {
+  currency: string
+  totalBalance: string
+  grantedBalance: string
+  toppedUpBalance: string
+}
+
+export interface AccountBalance {
+  isAvailable: boolean
+  balanceInfos: BalanceInfo[]
+  fetchedAt: number
+}
+
+export type BalanceErrorKind = 'auth_invalid' | 'error'
+
 export interface AccountUsage {
   email?: string | null
   planType?: string | null
@@ -349,6 +364,12 @@ export interface AccountUsage {
   week: UsageTotals
   total: UsageTotals
   quota: AccountQuota | null
+  /** Official API balance (e.g. DeepSeek /user/balance), when supported. */
+  balance?: AccountBalance | null
+  /** Last balance fetch error message, if any (cleared on next successful fetch). */
+  balanceError?: string | null
+  /** Classification of the last balance fetch error. */
+  balanceErrorKind?: BalanceErrorKind | null
   /** Last quota probe error message, if any (cleared on next successful fetch). */
   quotaError?: string | null
   /** Classification of the last quota probe error ('rate_limited' on 429 / quota-exhausted). */

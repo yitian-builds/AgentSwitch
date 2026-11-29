@@ -100,6 +100,46 @@ function readManagedEnv(dir: string): string {
   return readFileSync(join(dir, '.env'), { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK })
 }
 
+export function readReasonixBalanceConfig(dir: string): { apiKeyEnv: string; baseUrl: string | null; balanceUrl: string | null } | null {
+  try {
+    const raw = parse(readFileSync(join(dir, 'config.toml'), 'utf8'))
+    const providers = raw.providers
+    if (!Array.isArray(providers)) return null
+    const defaultModel = optionalString(raw.default_model) ?? ''
+    let matched: Record<string, unknown> | undefined
+    for (const entry of providers) {
+      const p = record(entry)
+      const name = optionalString(p.name)
+      const models = strings(p.models ?? [])
+      if (name === defaultModel || models.includes(defaultModel)) {
+        matched = p
+        break
+      }
+    }
+    const target = matched ?? (providers[0] ? record(providers[0]) : undefined)
+    if (!target) return null
+    return {
+      apiKeyEnv: optionalString(target.api_key_env) ?? REASONIX_KEY_ENV,
+      baseUrl: optionalString(target.base_url) ?? null,
+      balanceUrl: optionalString(target.balance_url) ?? null
+    }
+  } catch {
+    return null
+  }
+}
+
+export function readReasonixApiKey(dir: string, name: string, imported: boolean): string | null {
+  try {
+    const text = imported
+      ? readFileSync(join(dir, '.env'), 'utf8')
+      : readManagedEnv(dir)
+    const val = envValue(text, name).trim()
+    return val || null
+  } catch {
+    return null
+  }
+}
+
 export function reasonixHasKey(dir: string, name: string, imported: boolean): boolean {
   try {
     if (imported) {
