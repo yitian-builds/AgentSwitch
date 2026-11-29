@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { AgentEvent, AutoApprove, ProfileConfig, QuotaWindow, ResolvedRunAttachment, StepRef, Usage } from '@shared/types'
+import { activeQuotaLimitResetAt, parseRateLimitTimestamp, readRateLimitResetAt } from '@shared/rateLimit'
 import { cleanModelName, joinSpec, splitSpec } from '@shared/modelSpec'
 import { buildSpawnSpec, expandHome, getConfig, kindBinaryPath, reasonixManagedProfilePath } from './profiles'
 import { agyHome, agyModelId, claudeConfigDir, codexDefaultModel, readCodexConfig, resolveEffectiveDefaultModel, resolveRunModel } from './models'
@@ -69,7 +70,12 @@ export interface RunHandle {
   kill: (force?: boolean) => void
 }
 
-export const RATE_LIMIT_RE = /rate[ _-]?limit(ed)?|usage limit|too many requests|quota exceeded|RESOURCE_EXHAUSTED/i
+export const RATE_LIMIT_RE = /rate[ _-]?limit(ed)?|usage[ _-]limit|too many requests|quota[ _-](?:exceeded|exhausted)|RESOURCE_EXHAUSTED|hit your limit|\bHTTP\s*429\b/i
+
+function emitLimitError(emit: Emit, message: string, payload?: unknown, code?: unknown): void {
+  if (String(code) !== '429' && !RATE_LIMIT_RE.test(`${message} ${typeof code === 'string' ? code : ''}`)) return
+  emit({ t: 'rate_limited', resetAt: readRateLimitResetAt(payload, message), reason: 'rate_limited' })
+}
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg)$/i
 const KILL_GRACE_MS = 3000
 
@@ -425,10 +431,17 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now()): Adapter {
         case 'rate_limit_event': {
           const info = d.rate_limit_info ?? {}
           const win = (w: any, minutes: number): QuotaWindow | null =>
-            w && typeof w.utilization === 'number' ? { percent: Math.round(w.utilization * 1000) / 10, resetsAt: typeof w.resetsAt === 'number' ? w.resetsAt * 1000 : null, minutes } : null
+            w && typeof w.utilization === 'number' ? { percent: Math.round(w.utilization * 1000) / 10, resetsAt: parseRateLimitTimestamp(w.resetsAt), minutes } : null
+          const fiveHour = win(info.unifiedWindows?.five_hour, 300)
+          const sevenDay = win(info.unifiedWindows?.seven_day, 10080)
           const limited = typeof info.status === 'string' && !info.status.startsWith('allowed')
-          emit({ t: 'quota', quota: { fiveHour: win(info.unifiedWindows?.five_hour, 300), sevenDay: win(info.unifiedWindows?.seven_day, 10080), limited, plan: null } })
-          if (limited) emit({ t: 'rate_limited' })
+          const quota = { fiveHour, sevenDay, limited, plan: null }
+          const kind = typeof info.rateLimitType === 'string' ? info.rateLimitType : null
+          const window = kind === 'five_hour' || kind === 'seven_day' ? info.unifiedWindows?.[kind] : null
+          const resetAt = limited ? readRateLimitResetAt(info) ?? readRateLimitResetAt(window) ??
+            activeQuotaLimitResetAt({ ...quota, limited: false }) : null
+          emit({ t: 'quota', quota: { ...quota, rateLimitResetAt: resetAt } })
+          if (limited) emit({ t: 'rate_limited', resetAt, reason: kind ?? 'rate_limited' })
           break
         }
         case 'result': {
@@ -454,7 +467,7 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now()): Adapter {
           result = d.is_error || d.subtype !== 'success' ? { ok: false, error: String(d.result || d.api_error_status || d.subtype || 'error') } : { ok: true, error: null }
           if (result.ok) {
             for (const entry of reqMap.values()) flushClaudeReq(entry, emit)
-          }
+          } else if (result.error) emitLimitError(emit, result.error, d, d.api_error_status)
           break
         }
         default:
@@ -862,11 +875,12 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number): 
           break
         }
         case 'turn.failed':
-          result = { ok: false, error: String(d.error?.message ?? 'turn failed') }
+        case 'error': {
+          const error = String(d.error?.message ?? d.message ?? (d.type === 'error' ? 'error' : 'turn failed'))
+          if (d.type === 'turn.failed' || d.message || d.error?.message) result = { ok: false, error }
+          emitLimitError(emit, error, d, d.error?.code ?? d.code)
           break
-        case 'error':
-          if (d.message) result = { ok: false, error: String(d.message) }
-          break
+        }
         default:
           emit(other(String(d.type ?? 'unknown'), d))
       }
@@ -1055,7 +1069,8 @@ export function agyAdapter(s: RunSpec, home = agyHome(s.cfg), runStartedAt = Dat
           session = r.conversation_id ?? d.conversation_id ?? session
           model = cleanModelName(r.model) ?? cleanModelName(r.usage?.model) ?? cleanModelName(d.model) ?? model
           flushRequests(emit)
-          result = r.status === 'SUCCESS' ? { ok: true, error: null } : { ok: false, error: String(r.error ?? r.status ?? 'error') }
+          result = r.status === 'SUCCESS' ? { ok: true, error: null } : { ok: false, error: String(r.error?.message ?? r.error ?? r.status ?? 'error') }
+          if (result.error) emitLimitError(emit, result.error, r, r.error?.code ?? r.code)
           break
         }
         default:
@@ -1385,9 +1400,9 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
       }
       if (error && reasonix) {
         error = redact(error)
-        if (!rateLimited && RATE_LIMIT_RE.test(error)) wrapped({ t: 'rate_limited' })
         if (/no stored key for/i.test(error)) error = t('reasonix.noKey')
       }
+      if (error && !rateLimited && !stopped) emitLimitError(wrapped, error)
       if (error && (cfg.apiKey || reasonix) && isInvalidKeyError(error)) error = `${error}\n${t('apikey.checkKey')}`
       resolve({ ok: ok && !stopped, stopped, text: '', sessionId: adapter.sessionId(), model: resolveRunModel(cfg, adapter.model(), spec.model), error: stopped ? null : error, rateLimited })
     }
@@ -1444,7 +1459,10 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
       // Claude Code warns on stderr about every third-party model id; that's not an error.
       const kept = cfg.apiKey ? chunk.split('\n').filter((l) => !isClaudeModelWarning(l)).join('\n') : chunk
       errTail = (errTail + kept).slice(-4000)
-      if (!rateLimited && RATE_LIMIT_RE.test(chunk)) wrapped({ t: 'rate_limited' })
+      if (!rateLimited || readRateLimitResetAt(null, kept)) {
+        const line = errTail.split(/\r?\n/).at(-1) ?? ''
+        if (RATE_LIMIT_RE.test(kept) || RATE_LIMIT_RE.test(line)) emitLimitError(wrapped, RATE_LIMIT_RE.test(kept) ? kept : line)
+      }
     })
     child.on('error', (e) => finish(false, e.message))
     child.on('close', (code, signal) => {

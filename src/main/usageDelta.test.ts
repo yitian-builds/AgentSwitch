@@ -5,6 +5,29 @@ import { codexTurnUsage, estimateTextTokens, lastClaudeSessionCost, lastCodexTot
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/fixture-user-data' }, safeStorage: {} }))
 
 describe('claude context usage', () => {
+  it('uses the reset of the rejected Claude quota window', () => {
+    const spec: RunSpec = {
+      cfg: {
+        id: 'claude-test', kind: 'claude', name: 'Test', configDir: '/tmp/claude-fixture',
+        imported: false, runCommand: '', loginCommand: '', extraEnv: {}, defaultModel: '', autoApprove: 'edits', createdAt: 0
+      },
+      cwd: '/tmp', outDir: '/tmp', model: null, prompt: 'Message', system: null, images: [], resume: null
+    }
+    const reset = Math.floor(Date.now() / 1000) + 3600
+    const emit = vi.fn()
+    claudeAdapter(spec).onLine({ type: 'rate_limit_event', rate_limit_info: {
+      status: 'rejected', rateLimitType: 'five_hour', unifiedWindows: {
+        five_hour: { utilization: 1, resetsAt: reset },
+        seven_day: { utilization: 0.21, resetsAt: (reset + 86400) * 1000 }
+      }
+    } }, emit)
+    expect(emit).toHaveBeenCalledWith({ t: 'rate_limited', resetAt: reset * 1000, reason: 'five_hour' })
+    expect(emit).toHaveBeenCalledWith({ t: 'quota', quota: expect.objectContaining({
+      rateLimitResetAt: reset * 1000,
+      sevenDay: { percent: 21, minutes: 10080, resetsAt: (reset + 86400) * 1000 }
+    }) })
+  })
+
   it.each(['finished', 'stopped'])('keeps root context when a child reports usage last (%s)', (status) => {
     const spec: RunSpec = {
       cfg: {

@@ -260,6 +260,8 @@ export interface QuotaReport {
   sevenDay: QuotaWindow | null
   /** The CLI says requests are currently rejected. */
   limited: boolean
+  /** Explicit provider reset for a rejection, independent of the reported usage windows. */
+  rateLimitResetAt?: number | null
   plan: string | null
   bankedResets?: BankedResets | null
 }
@@ -521,7 +523,7 @@ export type AgentEvent =
   /** Structured CLI event no adapter rule handles yet: forwarded instead of dropped. */
   | { t: 'other_event'; kind: string; payload: string }
   | { t: 'output'; path: string }
-  | { t: 'rate_limited' }
+  | { t: 'rate_limited'; resetAt?: number | null; reason?: string | null }
   | PermissionEvent
   | ({ t: 'permission_resolved'; requestId: string } & PermissionResolution)
   /** Non-fatal: e.g. tool calls auto-denied by the permission level. */
@@ -590,6 +592,8 @@ export type ChatEvent =
 
 export interface ProfileState extends ProfileConfig {
   status: ProfileStatus
+  rateLimitedUntil?: number | null
+  rateLimitReason?: string | null
   binaryPath: string | null
   loggedIn: boolean
   /** Effective directory after applying the account environment and expanding `~`. */

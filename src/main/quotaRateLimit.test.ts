@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProfileConfig } from '@shared/types'
+import { DEFAULT_RATE_LIMIT_TTL_MS } from '@shared/rateLimit'
 
 const { state, mockProfiles, dirs, fetchMock, runAgentMock, spawnMock } = vi.hoisted(() => ({
   state: { userDataDir: '/tmp/agentswitch-quota-rl-init' },
@@ -226,6 +227,89 @@ describe('quota refresh under 429 rate limiting', () => {
     expect(runAgentMock).not.toHaveBeenCalled()
   })
 
+  it.each([[0, 21], [100, 21], [0, 100]])('reconciles runtime limits from official 5h %i percent and 7d %i percent', async (five, seven) => {
+    const cfg = makeClaudeProfile({ id: `reconcile-${five}-${seven}` })
+    mockProfiles.push(cfg)
+    vi.resetModules()
+    const usage = await import('./usage')
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const reconciled = vi.fn()
+      usage.onQuotaReconcile(reconciled)
+      fetchMock.mockResolvedValueOnce(mockFetchResponse(429, { error: { message: 'Too many requests' } }))
+      await expect(usage.refreshClaudeOauth(cfg.id)).resolves.toBe(false)
+      expect(usage.snapshot().accounts[cfg.id].quotaErrorResetAt).toBe(now + DEFAULT_RATE_LIMIT_TTL_MS)
+      expect(usage.getAccountQuotaRateLimit(cfg, now)?.until).toBe(now + DEFAULT_RATE_LIMIT_TTL_MS)
+      expect(reconciled).not.toHaveBeenCalled()
+
+      const reset = now + 3600_000
+      fetchMock.mockResolvedValueOnce(mockFetchResponse(200, {
+        five_hour: { utilization: five, resets_at: five ? new Date(reset).toISOString() : null },
+        seven_day: { utilization: seven, resets_at: new Date(reset).toISOString() }
+      }))
+      await expect(usage.refreshClaudeOauth(cfg.id)).resolves.toBe(true)
+      const limited = five === 100 || seven === 100
+      expect(reconciled).toHaveBeenCalledWith(cfg.id, expect.objectContaining({ limited }))
+      expect(usage.snapshot().accounts[cfg.id]).toMatchObject({
+        quota: { limited, fiveHour: { percent: five, resetsAt: five ? reset : null }, sevenDay: { percent: seven } },
+        quotaErrorKind: null, quotaErrorResetAt: null, quotaError: null
+      })
+      expect(usage.getAccountQuotaRateLimit(cfg, now)?.until ?? null).toBe(limited ? reset : null)
+      expect(usage.getAccountQuotaRateLimit(cfg, reset)).toBeNull()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('clears rate_limited state when an official refresh returns a single healthy window (sevenDay null)', async () => {
+    const cfg = makeClaudeProfile({ id: 'reconcile-single-window' })
+    mockProfiles.push(cfg)
+    vi.resetModules()
+    const usage = await import('./usage')
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const reconciled = vi.fn()
+      usage.onQuotaReconcile(reconciled)
+      fetchMock.mockResolvedValueOnce(mockFetchResponse(429, { error: { message: 'Too many requests' } }))
+      await expect(usage.refreshClaudeOauth(cfg.id)).resolves.toBe(false)
+      expect(usage.snapshot().accounts[cfg.id].quotaErrorKind).toBe('rate_limited')
+
+      fetchMock.mockResolvedValueOnce(mockFetchResponse(200, {
+        five_hour: { utilization: 0, resets_at: null }
+      }))
+      await expect(usage.refreshClaudeOauth(cfg.id)).resolves.toBe(true)
+      expect(reconciled).toHaveBeenCalledWith(cfg.id, expect.objectContaining({ limited: false }))
+      expect(usage.snapshot().accounts[cfg.id]).toMatchObject({
+        quota: { limited: false, fiveHour: { percent: 0, resetsAt: null }, sevenDay: null },
+        quotaErrorKind: null, quotaErrorResetAt: null, quotaError: null
+      })
+      expect(usage.getAccountQuotaRateLimit(cfg, now)).toBeNull()
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('expires an HTTP 429 with no explicit reset and drops its stale message from the snapshot', async () => {
+    const cfg = makeClaudeProfile({ id: 'expiring-error' })
+    mockProfiles.push(cfg)
+    vi.resetModules()
+    const usage = await import('./usage')
+    fetchMock.mockResolvedValueOnce(mockFetchResponse(429, {}))
+    await expect(usage.refreshClaudeOauth(cfg.id)).resolves.toBe(false)
+    const at = usage.snapshot().accounts[cfg.id].quotaErrorResetAt!
+    expect(usage.nextQuotaRateLimitExpiry()).toBe(at)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(at)
+    try {
+      expect(usage.snapshot().accounts[cfg.id]).toMatchObject({ quotaError: null, quotaErrorKind: null, quotaErrorResetAt: null })
+      expect(usage.nextQuotaRateLimitExpiry()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('Scenario B: cold start with no cached snapshot keeps account with local today tokens/cost and rate_limited error', async () => {
     state.userDataDir = tempDir('agentswitch-quota-b-')
     mkdirSync(state.userDataDir, { recursive: true })
@@ -374,6 +458,48 @@ describe('OAuth provider quota integration', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(JSON.parse(readFileSync(path, 'utf8')).tokens.refresh_token).toBe('rotated')
     expect(usage.snapshot().accounts[cfg.id].quota?.fiveHour?.percent).toBe(31)
+  })
+
+  it('ignores a Codex rollout rejection whose window already reset', async () => {
+    const cfg = makeClaudeProfile({ id: 'codex-old-rejection', kind: 'codex' })
+    mockProfiles.push(cfg)
+    const dir = join(cfg.configDir, 'sessions', '2026', '01', '01')
+    mkdirSync(dir, { recursive: true })
+    const now = Math.floor(Date.now() / 1000)
+    writeFileSync(join(dir, 'rollout.jsonl'), JSON.stringify({ timestamp: new Date((now - 600) * 1000).toISOString(), payload: {
+      rate_limits: {
+        rate_limit_reached_type: 'primary',
+        primary: { used_percent: 100, resets_at: now - 300, window_minutes: 300 },
+        secondary: { used_percent: 21, resets_at: now + 3600, window_minutes: 10080 }
+      }
+    } }))
+    const usage = await import('./usage')
+    expect(usage.refreshCodexQuota(cfg.id)).toBe(true)
+    expect(usage.snapshot().accounts[cfg.id].quota?.limited).toBe(false)
+    expect(usage.getAccountQuotaRateLimit(cfg)).toBeNull()
+  })
+
+  it('reconciles Gemini account-wide limits only when every group is exhausted', async () => {
+    const cfg = makeClaudeProfile({ id: 'gemini-group-limit', kind: 'gemini' })
+    mockProfiles.push(cfg)
+    vi.resetModules()
+    const usage = await import('./usage')
+    const now = Date.now()
+    const first = now + 3600_000
+    const fiveHour = { percent: 100, resetsAt: first, minutes: 300 }
+    const report = { fiveHour, sevenDay: null, limited: true, plan: null }
+    const gemini = { key: 'gemini', name: 'Gemini', models: ['Gemini Pro'], fiveHour, sevenDay: null }
+    const argon = { key: 'argon', name: 'Argon', models: ['Argon'], fiveHour: { ...fiveHour, percent: 20, resetsAt: first + 1000 }, sevenDay: null }
+    const reconciled = vi.fn()
+    usage.onQuotaReconcile(reconciled)
+    usage.recordQuota(cfg.id, { ...report, groups: [gemini, argon] }, 'agy-usage', now)
+    expect(reconciled).toHaveBeenLastCalledWith(cfg.id, expect.objectContaining({ limited: false }))
+    expect(usage.getAccountQuotaRateLimit(cfg, now)).toBeNull()
+
+    usage.recordQuota(cfg.id, { ...report, groups: [gemini, { ...argon, fiveHour: { ...argon.fiveHour, percent: 100 } }] }, 'agy-usage', now + 1)
+    expect(reconciled).toHaveBeenLastCalledWith(cfg.id, expect.objectContaining({ limited: true }))
+    expect(usage.getAccountQuotaRateLimit(cfg, now)?.until).toBe(first)
+    expect(usage.getAccountQuotaRateLimit(cfg, first)).toBeNull()
   })
 
   it('captures Codex RPC metadata and credits, keeps credits across rollouts and clears changed account caches', async () => {

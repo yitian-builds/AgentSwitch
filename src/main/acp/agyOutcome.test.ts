@@ -59,16 +59,19 @@ describe('agy turn outcome', () => {
   })
 
   it.each([
-    ['\0Error 429, Message: Too many requests, Status: RESOURCE_EXHAUSTED\x03 reason:QUOTA_EXHAUSTED quotaResetDelay:2m3.5s', 'Quota resets in about 124 seconds.'],
-    ['RESOURCE_EXHAUSTED (code 403): capacity exceeded\nretryDelay:2500ms', 'Retry in about 3 seconds.'],
-    ['HTTP 429 reason:QUOTA_EXHAUSTED quotaResetTimeStamp:2026-11-23T17:00:00Z', 'Quota resets at 2026-11-23T17:00:00.000Z.']
-  ])('classifies quota failures and includes timing data', (payload, hint) => {
+    ['\0Error 429, Message: Too many requests, Status: RESOURCE_EXHAUSTED\x03 reason:QUOTA_EXHAUSTED quotaResetDelay:2m3.5s', 'Quota resets in about 124 seconds.', 123_500],
+    ['RESOURCE_EXHAUSTED (code 403): capacity exceeded\nretryDelay:2500ms', 'Retry in about 3 seconds.', 2500],
+    ['HTTP 429 reason:QUOTA_EXHAUSTED quotaResetTimeStamp:2026-11-23T17:00:00Z', 'Quota resets at 2026-11-23T17:00:00.000Z.', 3600_000]
+  ])('classifies quota failures and includes timing data', (payload, hint, delay) => {
+    const now = Date.parse('2026-11-23T16:00:00Z')
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
     const db = createDb()
     try {
       db.prepare('insert into steps values (?, ?, ?)').run(0, 17, Buffer.from(payload))
-      expect(reader().after(-1)).toEqual({ error: expect.stringContaining(hint), rateLimited: true })
+      expect(reader().after(-1)).toEqual({ error: expect.stringContaining(hint), rateLimited: true, resetAt: now + delay })
     } finally {
       db.close()
+      clock.mockRestore()
     }
   })
 

@@ -1,3 +1,4 @@
+import { isProfileRateLimited } from '@shared/rateLimit'
 import type { FileChange, ProfileKind, ProfileState } from '@shared/types'
 import { t } from '../state/i18n'
 
@@ -39,17 +40,17 @@ export const TONE = {
 /** User-facing status of an account (profile). */
 export function accountBadge(p: ProfileState): BadgeMeta {
   if (p.sessionMode === 'login') return { label: t('status.loggingIn'), ...TONE.blue }
+  if (isProfileRateLimited(p)) return { label: t('status.rateLimited'), ...TONE.red }
   switch (p.status) {
     case 'uninstalled':
       return { label: t('status.uninstalled'), ...TONE.gray }
     case 'not_logged_in':
       return { label: t('status.notLoggedIn'), ...TONE.amber }
+    case 'rate_limited':
     case 'idle':
       return { label: t('status.ready'), ...TONE.green }
     case 'running':
       return { label: t('status.running'), ...TONE.blue }
-    case 'rate_limited':
-      return { label: t('status.rateLimited'), ...TONE.red }
   }
 }
 
@@ -65,10 +66,10 @@ export const KIND_META: Record<ProfileKind, { name: string; cli: string; vendor:
 }
 
 /** Ready to be used right now (installed, signed in, and not rate-limited). */
-export const isReady = (p: ProfileState | undefined): boolean => !!p && (p.status === 'idle' || p.status === 'running')
+export const isReady = (p: ProfileState | undefined): boolean => isSignedIn(p) && !isProfileRateLimited(p)
 
 /** Installed and signed in, including temporarily rate-limited accounts. */
-export const isSignedIn = (p: ProfileState | undefined): boolean => isReady(p) || p?.status === 'rate_limited'
+export const isSignedIn = (p: ProfileState | undefined): boolean => !!p && (p.status === 'idle' || p.status === 'running' || p.status === 'rate_limited')
 
 /* ---- buttons ---------------------------------------------------------------- */
 

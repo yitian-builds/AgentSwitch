@@ -112,11 +112,14 @@ function MermaidBlock({ source }: { source: string }) {
   )
 }
 
-function CodeBlock({ children }: { children?: ReactNode }) {
+type MarkdownVariant = 'assistant' | 'user'
+
+function CodeBlock({ children, variant = 'assistant' }: { children?: ReactNode; variant?: MarkdownVariant }) {
   const [copied, setCopied] = useState(false)
   const code = Children.toArray(children)[0] as ReactElement<{ className?: string; children?: ReactNode }> | undefined
   const lang = /language-([\w+-]+)/.exec(code?.props.className ?? '')?.[1] ?? ''
-  if (lang === 'mermaid') return <MermaidBlock source={textOf(code?.props.children).replace(/\n$/, '')} />
+  const user = variant === 'user'
+  if (lang === 'mermaid' && !user) return <MermaidBlock source={textOf(code?.props.children).replace(/\n$/, '')} />
   const copy = async () => {
     await window.agentswitch.sys.copy(textOf(code?.props.children).replace(/\n$/, ''))
     setCopied(true)
@@ -124,10 +127,12 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   }
   return (
     <div className="md-code group">
-      <div className="flex h-8 items-center justify-between px-3.5 text-[12px] text-ink-3">
+      <div className={`flex h-8 items-center justify-between px-3.5 text-[12px] ${user ? 'text-white/85' : 'text-ink-3'}`}>
         <span className="font-mono">{lang || 'text'}</span>
-        <button onClick={() => void copy()} className="flex items-center gap-1 rounded-md px-1.5 py-0.5 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/[0.05] hover:text-ink">
-          {copied ? <IconCheck size={13} className="text-ok" /> : <IconCopy size={13} />}
+        <button type="button" onClick={() => void copy()} className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 ${user
+          ? 'text-white/90 hover:bg-white/15 hover:text-white focus-visible:outline-white'
+          : 'opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/[0.05] hover:text-ink'}`}>
+          {copied ? <IconCheck size={13} className={user ? undefined : 'text-ok'} /> : <IconCopy size={13} />}
           {copied ? t('common.copied') : t('common.copy')}
         </button>
       </div>
@@ -284,14 +289,139 @@ const readOnlyComponents: Components = {
   img: ({ alt }) => <>{alt}</>
 }
 
-export const Markdown = memo(function Markdown({ text, readOnly = false }: { text: string; readOnly?: boolean }) {
+interface TextNode {
+  type: string
+  value?: string
+  children?: TextNode[]
+  url?: string | null
+  title?: string | null
+  alt?: string | null
+}
+
+function remarkSoftBreaks() {
+  return (tree: TextNode): void => {
+    const visit = (node: TextNode): void => {
+      if (node.type === 'code' || node.type === 'inlineCode' || !node.children) return
+      node.children = node.children.flatMap((child) => {
+        if (child.type !== 'text' || !child.value?.includes('\n')) {
+          visit(child)
+          return [child]
+        }
+        return child.value.split(/\r?\n/).flatMap((value, i): TextNode[] => [
+          ...(i ? [{ type: 'break' }] : []), ...(value ? [{ type: 'text', value }] : [])
+        ])
+      })
+    }
+    visit(tree)
+  }
+}
+
+interface UserTokens {
+  sentinel: string
+  raw: readonly string[]
+  render: (index: number) => ReactNode
+}
+
+function userTokenPattern(tokens: UserTokens): RegExp {
+  return new RegExp(tokens.sentinel + '(\\d+)\uE001', 'g')
+}
+
+function restoreTokenText(value: string, tokens: UserTokens, pattern: RegExp): string {
+  return value.replace(pattern, (marker, index) => tokens.raw[Number(index)] ?? marker)
+}
+
+/** Link destinations must be restored before Markdown serializes them as URLs. */
+function remarkUserTokenAttributes(tokens?: UserTokens) {
+  return (tree: TextNode): void => {
+    if (!tokens?.sentinel) return
+    const pattern = userTokenPattern(tokens)
+    const visit = (node: TextNode): void => {
+      for (const key of ['url', 'title', 'alt'] as const) {
+        const value = node[key]
+        if (value?.includes(tokens.sentinel)) node[key] = restoreTokenText(value, tokens, pattern)
+      }
+      node.children?.forEach(visit)
+    }
+    visit(tree)
+  }
+}
+
+interface HtmlNode {
+  type: string
+  value?: string
+  tagName?: string
+  properties?: Record<string, unknown>
+  children?: HtmlNode[]
+}
+
+/** Restore protected text before highlighting. Code and links keep literal text and attributes. */
+function rehypeUserTokens(tokens?: UserTokens) {
+  return (tree: HtmlNode): void => {
+    if (!tokens?.sentinel) return
+    const pattern = userTokenPattern(tokens)
+    const visit = (node: HtmlNode, literal = false): void => {
+      const plain = literal || node.tagName === 'code' || node.tagName === 'pre' || node.tagName === 'a'
+      if (!node.children) return
+      node.children = node.children.flatMap((child) => {
+        if (child.type === 'raw' && child.value?.includes(tokens.sentinel)) {
+          return [{ ...child, value: restoreTokenText(child.value, tokens, pattern) }]
+        }
+        if (child.type !== 'text' || !child.value?.includes(tokens.sentinel)) {
+          visit(child, plain)
+          return [child]
+        }
+        if (plain) return [{ ...child, value: restoreTokenText(child.value, tokens, pattern) }]
+        const parts: HtmlNode[] = []
+        let after = 0
+        for (const match of child.value.matchAll(pattern)) {
+          const index = Number(match[1])
+          if (tokens.raw[index] === undefined) continue
+          if (match.index > after) parts.push({ type: 'text', value: child.value.slice(after, match.index) })
+          parts.push({ type: 'element', tagName: 'span', properties: { dataUserToken: match[1] }, children: [] })
+          after = match.index + match[0].length
+        }
+        if (after < child.value.length) parts.push({ type: 'text', value: child.value.slice(after) })
+        return parts
+      })
+    }
+    visit(tree)
+  }
+}
+
+const highlight = { detect: false, ignoreMissing: true, plainText: ['mermaid'] }
+
+export const Markdown = memo(function Markdown({ text, readOnly = false, variant = 'assistant', userTokens }: {
+  text: string
+  readOnly?: boolean
+  variant?: MarkdownVariant
+  userTokens?: UserTokens
+}) {
+  if (variant === 'user') {
+    const userComponents: Components = {
+      ...(readOnly ? readOnlyComponents : components),
+      ...(!readOnly && { pre: ({ children }) => <CodeBlock variant="user">{children}</CodeBlock> }),
+      span: ({ node, children, ...props }) => {
+        const index = node?.properties.dataUserToken
+        return typeof index === 'string' ? userTokens?.render(Number(index)) : <span {...props}>{children}</span>
+      }
+    }
+    return (
+      <div className="md md-user">
+        <ReactMarkdown remarkPlugins={[remarkGfm, remarkSoftBreaks, [remarkUserTokenAttributes, userTokens]]}
+          rehypePlugins={[[rehypeUserTokens, userTokens], [rehypeHighlight, highlight]]}
+          components={userComponents} urlTransform={urlTransform}>
+          {text}
+        </ReactMarkdown>
+      </div>
+    )
+  }
   return (
     <div className="md">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }]]}
         rehypePlugins={[
           [rehypeKatex, { throwOnError: false, strict: 'ignore', output: 'htmlAndMathml' }],
-          [rehypeHighlight, { detect: false, ignoreMissing: true, plainText: ['mermaid'] }]
+          [rehypeHighlight, highlight]
         ]}
         components={readOnly ? readOnlyComponents : components}
         urlTransform={urlTransform}

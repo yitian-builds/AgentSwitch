@@ -1,3 +1,4 @@
+import { readRateLimitResetAt, resolveRateLimitUntil, type RateLimitState } from '@shared/rateLimit'
 import * as pty from 'node-pty'
 import type { IPty } from 'node-pty'
 import type { PtyBuffer, PtyDataEvent, PtyExitEvent, PtyMode, PtyUrlEvent, SessionId, SessionInfo } from '@shared/types'
@@ -41,7 +42,8 @@ interface Buffers {
   tail: string
   urls: Set<string>
   scanTimer: NodeJS.Timeout | null
-  rateLimited: boolean
+  rateLimited: RateLimitState | null
+  rateLimitTail: string
   cwd: string | null
   /** LOGIN_PROMPTS already answered in the current login process. */
   answered: Set<string>
@@ -65,7 +67,7 @@ export class PtyManager {
   private buf(id: SessionId): Buffers {
     let b = this.buffers.get(id)
     if (!b) {
-      b = { lastMode: null, raw: '', seq: 0, tail: '', urls: new Set(), scanTimer: null, rateLimited: false, cwd: null, answered: new Set() }
+      b = { lastMode: null, raw: '', seq: 0, tail: '', urls: new Set(), scanTimer: null, rateLimited: null, rateLimitTail: '', cwd: null, answered: new Set() }
       this.buffers.set(id, b)
     }
     return b
@@ -99,8 +101,33 @@ export class PtyManager {
     this.emitData(id, text.replace(/\r?\n/g, '\r\n'), false)
   }
 
-  isRateLimited(id: SessionId): boolean {
-    return this.buffers.get(id)?.rateLimited ?? false
+  getRateLimit(id: SessionId, now = Date.now()): RateLimitState | null {
+    const b = this.buffers.get(id)
+    if (b?.rateLimited && b.rateLimited.until <= now) b.rateLimited = null
+    return b?.rateLimited ?? null
+  }
+
+  isRateLimited(id: SessionId, now = Date.now()): boolean {
+    return this.getRateLimit(id, now) !== null
+  }
+
+  clearRateLimit(id: SessionId): void {
+    const b = this.buffers.get(id)
+    if (b) {
+      b.rateLimited = null
+      b.rateLimitTail = ''
+    }
+  }
+
+  pruneExpiredRateLimits(now = Date.now()): void {
+    for (const id of this.buffers.keys()) this.getRateLimit(id, now)
+  }
+
+  nextRateLimitExpiry(now = Date.now()): number | null {
+    this.pruneExpiredRateLimits(now)
+    let next = Infinity
+    for (const b of this.buffers.values()) if (b.rateLimited) next = Math.min(next, b.rateLimited.until)
+    return Number.isFinite(next) ? next : null
   }
 
   getBuffer(id: SessionId): PtyBuffer {
@@ -111,7 +138,7 @@ export class PtyManager {
   start(id: SessionId, mode: PtyMode, spec: SpawnSpec, cols: number, rows: number): void {
     this.kill(id)
     const b = this.buf(id)
-    b.rateLimited = false
+    b.rateLimitTail = ''
     b.lastMode = mode
     b.cwd = spec.cwd
     b.tail = ''
@@ -161,6 +188,7 @@ export class PtyManager {
         `\r\n\x1b[38;5;244m── [${id}] process exited (code ${exitCode}${signal ? `, signal ${signal}` : ''})\x1b[0m\r\n`,
         false
       )
+      this.scanRateLimit(id, b, mode)
       this.sessions.delete(id)
       this.events.onExit({ sessionId: id, mode, exitCode, signal })
       this.events.onStateChange(id)
@@ -214,8 +242,9 @@ export class PtyManager {
     if (scan) {
       // OSC 8 hyperlinks carry the URL outside the visible text -> grab before stripping.
       for (const m of data.matchAll(OSC8_RE)) this.reportUrl(id, b, m[1])
-      b.tail += data.replace(ANSI_RE, '')
-      if (b.tail.length > URL_TAIL) b.tail = b.tail.slice(-URL_TAIL)
+      const plain = data.replace(ANSI_RE, '')
+      b.tail = (b.tail + plain).slice(-URL_TAIL)
+      b.rateLimitTail = (b.rateLimitTail + plain).slice(-URL_TAIL)
       // Debounced so a URL split across chunks is matched once complete.
       if (b.scanTimer) clearTimeout(b.scanTimer)
       b.scanTimer = setTimeout(() => this.scan(id, b), URL_SCAN_DEBOUNCE)
@@ -227,8 +256,17 @@ export class PtyManager {
     b.scanTimer = null
     for (const m of b.tail.matchAll(URL_RE)) this.reportUrl(id, b, m[0])
     this.answerLoginPrompt(id, b)
-    if (!b.rateLimited && this.sessions.get(id)?.mode !== 'install' && RATE_LIMIT_RE.test(b.tail)) {
-      b.rateLimited = true
+    this.scanRateLimit(id, b, this.sessions.get(id)?.mode)
+  }
+
+  private scanRateLimit(id: SessionId, b: Buffers, mode: PtyMode | undefined): void {
+    const output = b.rateLimitTail
+    if (!RATE_LIMIT_RE.test(output)) return
+    b.rateLimitTail = ''
+    if (!mode || mode === 'install' || mode === 'shell') return
+    const resetAt = readRateLimitResetAt(null, output)
+    if (!this.isRateLimited(id) || resetAt !== null) {
+      b.rateLimited = { until: resolveRateLimitUntil(resetAt), reason: 'rate_limited' }
       this.events.onStateChange(id)
     }
   }

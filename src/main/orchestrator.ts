@@ -1,3 +1,4 @@
+import { resolveRateLimitUntil, type RateLimitState } from '@shared/rateLimit'
 import { app } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
@@ -8,7 +9,7 @@ import { runAgent, type RunHandle } from './agentRunner'
 import { agyAcpPool } from './acp/pool'
 import { FileBaseline } from './fileBaseline'
 import { resolveRunModel } from './models'
-import { recordLimited, recordQuota, recordRun, refreshPostRunQuota } from './usage'
+import { clearAccountRateLimitState, recordLimited, recordQuota, recordRun, refreshPostRunQuota } from './usage'
 import { mapStatusCode, recordRequestLog, resolveProviderLabel } from './requestLog'
 import { allowRoot } from './fileProtocol'
 import { KIND_LABEL, getConfig, hasProfile } from './profiles'
@@ -307,14 +308,48 @@ function mentionTasks(req: RunRequest): { ref: RunAgentRef; task: string }[] {
 export class Orchestrator {
   private turns = new Map<string, Turn>() // by threadId
   private busy = new Map<ProfileId, number>()
-  readonly rateLimited = new Set<ProfileId>()
+  private readonly rateLimited = new Map<ProfileId, RateLimitState>()
 
   constructor(
     private emit: (e: ChatEvent) => void,
     private log: (profileId: ProfileId, text: string) => void,
     private onState: () => void,
-    readonly checkpoints = new Checkpoints(app.getPath('userData'))
+    readonly checkpoints = new Checkpoints(app.getPath('userData')),
+    private onRateLimitCleared?: (id: ProfileId) => void
   ) {}
+
+  markRateLimited(id: ProfileId, resetAt?: number | null, reason?: string | null, now = Date.now()): void {
+    const existing = this.getRateLimit(id, now)
+    const until = resetAt != null && resetAt > now ? resolveRateLimitUntil(resetAt, now) :
+      existing?.until ?? resolveRateLimitUntil(null, now)
+    this.rateLimited.set(id, { until, reason: reason ?? existing?.reason ?? null })
+  }
+
+  getRateLimit(id: ProfileId, now = Date.now()): RateLimitState | null {
+    const entry = this.rateLimited.get(id)
+    if (entry && entry.until > now) return entry
+    this.clearRateLimit(id)
+    return null
+  }
+
+  isRateLimited(id: ProfileId, now = Date.now()): boolean {
+    return this.getRateLimit(id, now) !== null
+  }
+
+  clearRateLimit(id: ProfileId): void {
+    this.rateLimited.delete(id)
+  }
+
+  pruneExpiredRateLimits(now = Date.now()): void {
+    for (const id of this.rateLimited.keys()) this.getRateLimit(id, now)
+  }
+
+  nextRateLimitExpiry(now = Date.now()): number | null {
+    this.pruneExpiredRateLimits(now)
+    let next = Infinity
+    for (const entry of this.rateLimited.values()) next = Math.min(next, entry.until)
+    return Number.isFinite(next) ? next : null
+  }
 
   isRunning = (id: ProfileId): boolean => (this.busy.get(id) ?? 0) > 0
   hasActiveTurn = (threadId: string): boolean => this.turns.has(threadId)
@@ -520,7 +555,7 @@ export class Orchestrator {
       if (turn.steps[turn.idx]?.profileId === id) turn.abortedProfile = id
       this.stop(threadId, turn.abortedProfile === id)
     }
-    this.rateLimited.delete(id)
+    this.clearRateLimit(id)
     this.busy.delete(id)
   }
 
@@ -903,7 +938,7 @@ export class Orchestrator {
       }
       if (event.t === 'rate_limited') {
         recordLimited(cfg.id)
-        this.rateLimited.add(cfg.id)
+        this.markRateLimited(cfg.id, event.resetAt, event.reason)
         this.onState()
       }
       this.emit({ kind: 'agent', ...ids, event })
@@ -950,7 +985,11 @@ export class Orchestrator {
       return this.end(turn, 'stopped')
     }
     this.busy.set(cfg.id, Math.max(0, (this.busy.get(cfg.id) ?? 1) - 1))
-    if (r.ok) this.rateLimited.delete(cfg.id)
+    if (r.ok) {
+      this.clearRateLimit(cfg.id)
+      clearAccountRateLimitState(cfg.id)
+      this.onRateLimitCleared?.(cfg.id)
+    }
     this.onState()
     // usage & quota bookkeeping never blocks the turn
     try {

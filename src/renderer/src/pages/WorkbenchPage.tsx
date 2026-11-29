@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import type { CheckpointStatus, RewindPlan } from '@shared/checkpoints'
 import type { OutputFileRef } from '@shared/chat'
 import { deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile, isPreviewableImagePath, joinPosixRelative, outputRefsForMessage, resolveOutputFileCandidates } from '@shared/fileResolve'
@@ -24,6 +24,7 @@ import { attachmentPaths, MissingFile, usePathsExist, type PathExistence } from 
 import { AttachmentBar, attachmentTitle } from '../components/AttachmentBar'
 import { stripMarks } from '@shared/markers'
 import { maskCode } from '@shared/mentions'
+import { prepareUserMarkdown } from '../lib/userMarkdown'
 import { EffortBar } from '../components/EffortBar'
 import { QuotaDot } from '../components/Usage'
 import { estimateMessageCost, fmtTokens, useUsage } from '../state/usage'
@@ -1389,64 +1390,49 @@ function EmptyState({ projectDir, onPickProject, participants }: { projectDir: s
 
 function MentionChip({ a }: { a: AgentRef }) {
   return (
-    <span className="mx-0.5 inline-flex items-center gap-1 rounded-md bg-white/25 px-1.5 align-baseline font-medium">
+    <span className="mx-0.5 inline-flex items-center gap-1 rounded-md bg-white/15 px-1.5 align-baseline font-medium">
       @{a.name}
-      {a.model && <span className="opacity-75">· {modelLabel(a.model, a.profileId)}</span>}
+      {a.model && <span className="text-white/95">· {modelLabel(a.model, a.profileId)}</span>}
     </span>
   )
-}
-
-/** Replaces recognized references for display while retaining the editable message text. */
-function renderUserText({ text, mentions, attachments }: UserMessage, onOpen: (a: Attachment) => void): ReactNode[] {
-  const refs = scanFileReferences(text, attachments)
-  const chips = refs.map(({ start, end, index, lineRange }): { start: number; end: number; node: ReactNode } => {
-    const a = attachments[index]
-    return { start, end, node: (
-      <button key={start} type="button" spellCheck={false} title={attachmentTitle(a)} onClick={() => onOpen(a)}
-        className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded bg-white/25 px-1.5 py-0.5 align-baseline leading-tight text-white hover:bg-white/35">
-        <IconFile size={12} className="shrink-0" aria-hidden="true" /> <span className="truncate">{(a.refLabel || a.name) + formatLineRangeSuffix(lineRange)}</span>
-      </button>
-    ) }
-  })
-  if (mentions.length) {
-    const names = [...mentions].sort((a, b) => b.name.length - a.name.length).map((m) => escapeRe(m.name))
-    const re = new RegExp('@(' + names.join('|') + ')(?:\\(([^)\\s]+)\\))?', 'g')
-    for (const m of maskCode(text).matchAll(re)) {
-      const start = m.index
-      const end = start + m[0].length
-      if (refs.some((ref) => ref.start < end && ref.end > start)) continue
-      const ref = mentions.find((x) => x.name === m[1])!
-      chips.push({ start, end, node: <MentionChip key={start} a={{ ...ref, model: m[2] ?? ref.model }} /> })
-    }
-  }
-  const out: ReactNode[] = []
-  let last = 0
-  for (const { start, end, node } of chips.sort((a, b) => a.start - b.start)) {
-    out.push(text.slice(last, start), node)
-    last = end
-  }
-  out.push(text.slice(last))
-  return out
 }
 
 /** Long user messages start folded (≈6 lines); short ones never show the toggle. */
 const FOLD_PX = 140
 
-function UserText({ msg, onOpen }: { msg: UserMessage; onOpen: (a: Attachment) => void }) {
+const UserText = memo(function UserText({ msg, onOpen }: { msg: UserMessage; onOpen: (a: Attachment) => void }) {
+  const prepared = prepareUserMarkdown(msg)
   return (
-    <div className="max-w-full rounded-[20px] rounded-br-md bg-accent text-[15px] leading-[1.7] text-white">
+    <div className="min-w-0 max-w-full rounded-[20px] rounded-br-md bg-(--chat-user-bubble) text-[15px] leading-[1.7] text-white">
       {msg.quote?.excerpt && (
         <div className="mx-2.5 mt-2.5 rounded-xl border-l-2 border-white/60 bg-black/15 px-3 py-1.5 text-[12px] leading-[1.5] text-white/90">
           <div className="font-medium text-white/80">{t('quote.from', { name: msg.quote.author })}</div>
           <div className="mt-0.5 line-clamp-3 whitespace-pre-wrap">{msg.quote.excerpt}</div>
         </div>
       )}
-      <CollapsibleBody threshold={FOLD_PX + 40} collapsedHeight={FOLD_PX} tone="bubble" className="overflow-clip rounded-[inherit]">
-        <div className="px-4 py-2.5 whitespace-pre-wrap select-text">{renderUserText(msg, onOpen)}</div>
+      <CollapsibleBody threshold={FOLD_PX + 40} collapsedHeight={FOLD_PX} tone="bubble" className="min-w-0 overflow-clip rounded-[inherit]">
+        <div className="min-w-0 px-4 py-2.5">
+          <Markdown variant="user" text={prepared.text} userTokens={{
+            sentinel: prepared.sentinel,
+            raw: prepared.tokens.map((token) => token.raw),
+            render: (index) => {
+              const token = prepared.tokens[index]
+              if (token.kind === 'mention') return <MentionChip a={token.agent} />
+              const attachment = msg.attachments[token.index]
+              return (
+                <button type="button" spellCheck={false} title={attachmentTitle(attachment)} onClick={() => onOpen(attachment)}
+                  className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded bg-white/15 px-1.5 py-0.5 align-baseline leading-tight text-white hover:bg-white/20">
+                  <IconFile size={12} className="shrink-0" aria-hidden="true" />
+                  <span className="truncate tabular-nums">{(attachment.refLabel || attachment.name) + formatLineRangeSuffix(token.lineRange)}</span>
+                </button>
+              )
+            }
+          }} />
+        </div>
       </CollapsibleBody>
     </div>
   )
-}
+})
 
 /** Copy for a sent message: the full original text, even while the bubble is folded. */
 function CopyText({ text }: { text: string }) {
@@ -1499,19 +1485,23 @@ function UserBubble({
   const viewing = msg.attachments.find((a) => a.id === viewingId)
   const { projectDir, onRebindProject, onOpenEditorFile, revision } = useContext(MarkdownBase)
   const rebindFor = (a: Attachment) => (a.source === 'workspace-file' || !!a.relativePath) ? onRebindProject : undefined
-  const openAttachment = (a: Attachment) => {
-    if (!a.isImage && onOpenEditorFile) {
-      const candidates = attachmentPaths(a, projectDir)
-      const target = candidates.find((p) => fileExists[p] !== false) ?? candidates[0]
-      if (target) {
-        onOpenEditorFile(target)
-        return
+  const openAttachmentRef = useRef<(a: Attachment) => void>(() => {})
+  useLayoutEffect(() => {
+    openAttachmentRef.current = (a: Attachment) => {
+      if (!a.isImage && onOpenEditorFile) {
+        const candidates = attachmentPaths(a, projectDir)
+        const target = candidates.find((p) => fileExists[p] !== false) ?? candidates[0]
+        if (target) {
+          onOpenEditorFile(target)
+          return
+        }
       }
+      setViewing(a.id)
     }
-    setViewing(a.id)
-  }
+  }, [fileExists, onOpenEditorFile, projectDir])
+  const openAttachment = useCallback((a: Attachment) => openAttachmentRef.current(a), [])
   return (
-    <div className="flex flex-col items-end gap-1.5 pl-24">
+    <div className="flex min-w-0 flex-col items-end gap-1.5 pl-24">
       {viewing && <AttachmentViewer a={viewing} projectDir={projectDir} onRebindProject={rebindFor(viewing)} revision={revision} onClose={() => setViewing(null)} />}
       <AttachmentBar items={msg.attachments} projectDir={projectDir} revision={revision} fileExists={fileExists}
         alignEnd onRebindProject={onRebindProject} onOpen={openAttachment} />

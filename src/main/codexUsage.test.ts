@@ -91,6 +91,17 @@ afterEach(() => {
 })
 
 describe('codex model resolution and fallback chain', () => {
+  it.each(['error', 'turn.failed'])('extracts a reset from a Codex %s event', (type) => {
+    const home = tempDir('codex-limit-')
+    const cfg = makeCodexProfile({ configDir: home })
+    const adapter = codexAdapter(makeRunSpec(cfg, null), home, 0)
+    const emit = vi.fn()
+    const reset = Date.now() + 3600_000
+    adapter.onLine({ type, error: { code: 'usage_limit_reached', message: 'Usage limit reached',
+      data: { resets_at: new Date(reset).toISOString() } } }, emit)
+    expect(emit).toHaveBeenCalledWith({ t: 'rate_limited', resetAt: reset, reason: 'rate_limited' })
+  })
+
   it('prefers real model reported in the codex exec --json event stream', () => {
     const home = tempDir('codex-stream-')
     writeFileSync(join(home, 'config.toml'), 'model = "gpt-5-codex"\nmodel_reasoning_effort = "medium"\n')

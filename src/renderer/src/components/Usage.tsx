@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom'
 import type { AccountUsage, AccountWindowLogRequest, AccountWindowLogSummary, BankedResets, ModelPrice, PriceRate, ProfileId, ProfileKind, ProfileState, QuotaGroup, QuotaWindow, RequestLogPage, UsageTotals } from '@shared/types'
 import { canUseSubscriptionQuota } from '@shared/providerCapabilities'
+import { activeQuotaLimitResetAt, isProfileRateLimited, isQuotaErrorRateLimitedActive, quotaWindowLimitResetAt } from '@shared/rateLimit'
 import { estimateSevenDayUsage, formatSevenDayEstimateTime, type SevenDayEstimate } from '../lib/sevenDayEstimate'
 import { useLayer } from '../lib/escStack'
 import { KIND_META, accountBadge, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
@@ -15,6 +16,7 @@ import {
   fmtReset,
   fmtTokens,
   idlestAccounts,
+  isEffectiveQuotaLimited,
   liveWindow,
   quotaCardProfiles,
   quotaLevel,
@@ -138,10 +140,10 @@ export type QuotaGroupAlert = 'danger' | 'warn' | null
 /** Alert dot level for a quota pool: red if rate-limited or >=100%, orange if >=80%, else null. */
 export function quotaGroupAlertLevel(
   group: Pick<QuotaGroup, 'fiveHour' | 'sevenDay'>,
-  opts?: { limited?: boolean; warnThreshold?: number }
+  opts?: { limited?: boolean; warnThreshold?: number; fetchedAt?: number }
 ): QuotaGroupAlert {
-  const five = liveWindow(group.fiveHour)
-  const seven = liveWindow(group.sevenDay)
+  const five = liveWindow(group.fiveHour, undefined, opts?.fetchedAt)
+  const seven = liveWindow(group.sevenDay, undefined, opts?.fetchedAt)
   const maxPct = Math.max(five ? pctOf(five) : 0, seven ? pctOf(seven) : 0)
   if (opts?.limited || maxPct >= 100) return 'danger'
   if (maxPct >= (opts?.warnThreshold ?? 80)) return 'warn'
@@ -165,10 +167,10 @@ export function resolveActiveQuotaGroup(
 /** Hover tooltip text for a quota pool segment: full name, included models, and 5h / 7d summary. */
 export function formatQuotaGroupTooltip(
   group: QuotaGroup,
-  opts?: { isDefault?: boolean; limited?: boolean }
+  opts?: { isDefault?: boolean; limited?: boolean; fetchedAt?: number }
 ): string {
-  const five = liveWindow(group.fiveHour)
-  const seven = liveWindow(group.sevenDay)
+  const five = liveWindow(group.fiveHour, undefined, opts?.fetchedAt)
+  const seven = liveWindow(group.sevenDay, undefined, opts?.fetchedAt)
   const fiveText = five ? `${Math.round(pctOf(five))}%` : '—'
   const sevenText = seven ? `${Math.round(pctOf(seven))}%` : '—'
   const isLimited = !!opts?.limited || (five ? pctOf(five) >= 100 : false) || (seven ? pctOf(seven) >= 100 : false)
@@ -184,12 +186,14 @@ function QuotaGroupSegmentedControl({
   activeKey,
   defaultKey,
   accountRateLimited,
+  fetchedAt,
   onSelect
 }: {
   groups: QuotaGroup[]
   activeKey: string
   defaultKey: string | null
   accountRateLimited: boolean
+  fetchedAt: number | undefined
   onSelect: (key: string) => void
 }) {
   if (groups.length <= 1) return null
@@ -204,7 +208,7 @@ function QuotaGroupSegmentedControl({
         const selected = g.key === activeKey
         const isDefault = g.key === defaultKey
         const groupLimited = accountRateLimited && isDefault
-        const alert = !selected ? quotaGroupAlertLevel(g, { limited: groupLimited }) : null
+        const alert = !selected ? quotaGroupAlertLevel(g, { limited: groupLimited, fetchedAt }) : null
         const label = formatQuotaGroupLabel(g)
         return (
           <button
@@ -212,7 +216,7 @@ function QuotaGroupSegmentedControl({
             type="button"
             role="tab"
             aria-selected={selected}
-            title={formatQuotaGroupTooltip(g, { isDefault, limited: groupLimited })}
+            title={formatQuotaGroupTooltip(g, { isDefault, limited: groupLimited, fetchedAt })}
             onClick={() => onSelect(g.key)}
             className={`inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] text-[11px] leading-none whitespace-nowrap transition-all ${
               dense ? 'px-1.5' : 'px-2'
@@ -251,10 +255,9 @@ function AccountQuotaCells({ kind, u, model, group, summary, now }: {
   const q = u?.quota
   if (!q) return <div className="col-span-2 text-right text-[11.5px] text-ink-3/80">{t('usage.noQuota')}</div>
   const eff = effectiveQuota(u, model)
-  const fiveRaw = group ? group.fiveHour : eff.fiveHour
-  const sevenRaw = group ? group.sevenDay : eff.sevenDay
-  const five = fiveRaw ? liveWindow(fiveRaw) : null
-  const seven = sevenRaw ? liveWindow(sevenRaw) : null
+  const windows = group ? { ...group, group } : eff
+  const five = liveWindow(windows.fiveHour, undefined, q.fetchedAt)
+  const seven = liveWindow(windows.sevenDay, undefined, q.fetchedAt)
   const result = estimateSevenDayUsage({
     usedPct: seven?.percent ?? 0,
     resetAt: seven?.resetsAt ?? null,
@@ -270,7 +273,7 @@ function AccountQuotaCells({ kind, u, model, group, summary, now }: {
     ? { status: 'unavailable', timeProgressPct: result.timeProgressPct }
     : result
   const stale = Date.now() - q.fetchedAt > STALE
-  const groupLimited = group ? (five ? pctOf(five) >= 100 : false) || (seven ? pctOf(seven) >= 100 : false) : q.limited
+  const groupLimited = isEffectiveQuotaLimited(u, windows)
   const tip = t('usage.quotaAge', { ago: fmtAgo(q.fetchedAt) }) + (groupLimited && !stale ? t('usage.limitedSuffix') : '')
   return (
     <>
@@ -440,7 +443,7 @@ function BankedResetsPopover({ resets, now }: { resets: BankedResets; now: numbe
 }
 
 /** One account in the quota grid: 5h / 7d bars (or local stats when the CLI reports no quota). */
-function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, forecastAt }: {
+export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, forecastAt }: {
   p: ProfileState
   idlest: boolean
   u: AccountUsage | undefined
@@ -452,28 +455,36 @@ function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, forecast
   const { openLogin } = useApp()
   const [, tick] = useState(0)
   const now = Date.now()
-  const liveBanked = p.kind === 'codex' ? getLiveBankedResets(u?.quota?.bankedResets, now) : null
-  const nextExpiry = liveBanked?.items[0]?.expiresAt
+  const quota = u?.quota
+  const groups = quota?.groups
+  const liveBanked = p.kind === 'codex' ? getLiveBankedResets(quota?.bankedResets, now) : null
+  const isProfileLimited = isProfileRateLimited(p, now)
+  const isErrorRateLimited = isQuotaErrorRateLimitedActive(u, now)
+  const eff = effectiveQuota(u, p.defaultModel)
+  const selected = activeGroup ? { ...activeGroup, group: activeGroup } : eff
+  const isRateLimited = isProfileLimited || isErrorRateLimited || isEffectiveQuotaLimited(u, selected, now)
+  const windowExpiries = quota ? (groups?.length ? groups : [quota]).flatMap(({ fiveHour, sevenDay }) =>
+    [quotaWindowLimitResetAt(fiveHour, now, quota.fetchedAt), quotaWindowLimitResetAt(sevenDay, now, quota.fetchedAt)]) : []
+  const nextExpiry = Math.min(Infinity, ...[
+    liveBanked?.items[0]?.expiresAt, p.rateLimitedUntil, u?.quotaErrorResetAt, activeQuotaLimitResetAt(quota, now), ...windowExpiries
+  ].filter((at): at is number => at != null && at > now))
   useEffect(() => {
-    if (nextExpiry === undefined) return
+    if (!Number.isFinite(nextExpiry)) return
     const timer = window.setTimeout(() => tick((n) => n + 1), Math.max(0, Math.min(nextExpiry - Date.now(), 60_000)))
     return () => window.clearTimeout(timer)
   }, [nextExpiry, now])
-  const groups = u?.quota?.groups
-  const eff = effectiveQuota(u, p.defaultModel)
   const hasGroupSwitcher = !!(groups && groups.length > 1 && activeGroup)
-  const level = quotaLevel(p, u)
+  const level = quotaLevel(p, u, undefined, now, activeGroup)
   const authExpired = u?.quotaErrorKind === 'auth_expired'
-  const isErrorRateLimited = u?.quotaErrorKind === 'rate_limited'
-  const isRateLimited = p.status === 'rate_limited' || isErrorRateLimited
   const limited = isRateLimited || level.level === 'danger'
   const notReadyBadge = p.status === 'uninstalled' || p.status === 'not_logged_in' ? accountBadge(p) : null
-  const resetAt = u?.quotaErrorResetAt && u.quotaErrorResetAt > Date.now() ? u.quotaErrorResetAt : null
+  const resetAt = u?.quotaErrorResetAt && u.quotaErrorResetAt > now ? u.quotaErrorResetAt : null
   const resetHint = resetAt ? t('usage.retryAfter', { time: fmtReset(resetAt) }) : null
-  const errText = authExpired ? null : [resetHint, u?.quotaError].filter(Boolean).join(' · ') || (p.status === 'rate_limited' ? t('usage.limited') : null)
+  const quotaError = u?.quotaErrorKind === 'rate_limited' && !isErrorRateLimited ? null : u?.quotaError
+  const errText = authExpired ? null : [resetHint, quotaError].filter(Boolean).join(' · ') || (isRateLimited ? t('usage.limited') : null)
   const errTone = isRateLimited ? 'bg-danger-soft/80 text-danger' : 'bg-warn-soft/70 text-warn'
   const limitedLabel =
-    p.status === 'rate_limited'
+    isProfileLimited || (isRateLimited && !isErrorRateLimited)
       ? t('status.rateLimited')
       : isErrorRateLimited
         ? t('usage.refreshLimited')
@@ -516,7 +527,8 @@ function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, forecast
                 groups={groups!}
                 activeKey={activeGroup!.key}
                 defaultKey={eff.group?.key ?? null}
-                accountRateLimited={isRateLimited}
+                accountRateLimited={isProfileLimited || isErrorRateLimited}
+                fetchedAt={quota?.fetchedAt}
                 onSelect={onSelectGroup}
               />
             )}
@@ -537,7 +549,7 @@ function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, forecast
             {authExpired && <> · {t('usage.localWeek')} {fmtTokens(tokenSum(u.week))}{u.week.costUsd > 0 && ` · ${fmtCost(u.week.costUsd)}`}</>}
           </div>
           {errText && (
-            <div className={`mt-1.5 truncate rounded-md px-2 py-1 text-[11px] select-text ${errTone}`} title={errText}>
+            <div className={`mt-1.5 truncate rounded-md px-2 py-1 text-[11px] tabular-nums select-text ${errTone}`} title={errText}>
               {errText}
             </div>
           )}
@@ -561,7 +573,7 @@ function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, forecast
             </div>
           </div>
           {authExpired ? null : errText ? (
-            <div className={`mt-2 rounded-lg px-2.5 py-1.5 text-[11.5px] leading-[17px] break-words select-text ${errTone}`}>
+            <div className={`mt-2 rounded-lg px-2.5 py-1.5 text-[11.5px] leading-[17px] break-words tabular-nums select-text ${errTone}`}>
               {errText}
             </div>
           ) : (
@@ -1298,8 +1310,8 @@ export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | n
   // always shown: green = fine, gray = no quota data (e.g. API key), orange / red = running low
   const alt = level === 'ok' ? null : recommendSwitch(driver, profiles, snap, model)
   const eff = effectiveQuota(u, model ?? driver.defaultModel)
-  const five = liveWindow(eff.fiveHour)
-  const seven = liveWindow(eff.sevenDay)
+  const five = liveWindow(eff.fiveHour, undefined, u?.quota?.fetchedAt)
+  const seven = liveWindow(eff.sevenDay, undefined, u?.quota?.fetchedAt)
   const line = (which: string, w: QuotaWindow | null) =>
     w && t('usage.remaining', { which, pct: Math.max(0, 100 - Math.round(w.percent)) }) + (w.resetsAt ? t('usage.remainingReset', { time: fmtReset(w.resetsAt) }) : '')
   const detail = [line('5h', five), line('7d', seven)].filter(Boolean) as string[]

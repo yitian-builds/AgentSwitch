@@ -154,7 +154,7 @@ describe('OAuth profile directory boundaries', () => {
     expect(profiles.resolveProfileDir(cfg)).toBe(dir)
     expect(profiles.isManagedProfileDir(cfg)).toBe(true)
     expect(profiles.isLoggedIn(cfg.id)).toBe(true)
-    expect(profiles.getState(cfg, '/cli', null, false, false)).toMatchObject({ isManagedDir: true, isGlobalDir: false })
+    expect(profiles.getState(cfg, '/cli', null, null, false)).toMatchObject({ isManagedDir: true, isGlobalDir: false })
     expect(profiles.sessionStoreKeyOf(cfg)).toContain(join(dir, 'sessions'))
     for (const mode of ['login', 'run'] as const) expect(profiles.buildSpawnSpec(cfg.id, mode).env.CODEX_HOME).toBe(dir)
     expect(profiles.resolveProfileDir(fixture('claude', '~'))).toBe(join(home, '.claude'))

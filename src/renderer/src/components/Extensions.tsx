@@ -162,9 +162,10 @@ function DetailFileActions({ path, editable = true }: { path: string; editable?:
 function DetailPath({ path }: { path: string }) {
   const { copy } = useDetailActions()
   return (
-    <button type="button" onClick={() => void copy(path)} aria-label={t('ext.detail.copyPath', { path })}
-      className="flex max-w-full items-start gap-1.5 rounded-md px-1 py-0.5 text-left font-mono text-[11px] break-all text-ink-2 hover:bg-fill hover:text-ink">
-      <IconCopy size={12} className="mt-0.5 shrink-0" />{path}
+    <button type="button" onClick={() => void copy(path)} title={path} aria-label={t('ext.detail.copyPath', { path })}
+      className="flex w-full min-w-0 max-w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left font-mono text-[11px] text-ink-2 hover:bg-fill hover:text-ink">
+      <IconCopy size={12} className="shrink-0" />
+      <span className="min-w-0 flex-1 truncate">{path}</span>
     </button>
   )
 }
@@ -255,11 +256,12 @@ function InventoryDetail({ row, kind, pins, original, revision, onEdit }: {
   const path = type === 'mcp' ? item.configPath : type === 'hooks' ? item.file : item.path
   const document = type === 'skills' || type === 'agents' || type === 'rules'
   const key = extensionPinKey(row)
+  const heading = type === 'hooks' ? item.name || item.event : row.label
   return (
     <>
-      <div className="flex items-start justify-between gap-2">
-        <h2 className={`text-[18px] font-semibold break-all text-ink ${type === 'skills' || type === 'rules' ? 'font-mono' : ''}`}>
-          {type === 'hooks' ? item.name || item.event : row.label}
+      <div className="flex min-w-0 items-start justify-between gap-2">
+        <h2 title={heading} className={`min-w-0 flex-1 truncate text-[18px] font-semibold text-ink ${type === 'skills' || type === 'rules' ? 'font-mono' : ''}`}>
+          {heading}
         </h2>
         <CapabilityPin kind={kind} pinKey={key} pinned={pins.includes(key)} />
       </div>
@@ -322,8 +324,8 @@ function ExtensionWorkspace({ account, data, tab, projectDir, revision, onReload
     : tab === 'agents' ? (data.agentsDynamic ? 'ext.agentsDynamic' : 'ext.noAgents')
     : tab === 'plugins' ? 'ext.noPlugins' : tab === 'mcp' ? 'ext.mcpEmpty' : 'ext.noRules'
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,42fr)_minmax(0,58fr)] bg-editor-canvas">
-      <aside className="flex min-h-0 min-w-0 flex-col border-r border-hairline bg-editor-chrome">
+    <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-editor-canvas">
+      <aside className="flex min-h-0 w-[39%] min-w-[240px] max-w-[300px] shrink-0 flex-col border-r border-hairline bg-editor-chrome">
         <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3">
           <IconSearch size={14} className="shrink-0 text-ink-2" />
           <input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t('ext.search')}
@@ -365,7 +367,7 @@ function ExtensionWorkspace({ account, data, tab, projectDir, revision, onReload
                       setEditing(null)
                     }} className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-1 text-left">
                       {row.type === 'mcp' && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATE_DOT[row.item.state]}`} />}
-                      <span className="min-w-0">
+                      <span className="min-w-0 flex-1">
                         <span className={`block truncate text-[12.5px] leading-4 ${row.type === 'skills' || row.type === 'rules' ? 'font-mono' : ''} ${row.id === activeId ? 'text-accent' : 'text-ink'}`}>{row.label}</span>
                         {row.subtitle && <span className="block truncate text-[11.5px] leading-4 text-ink-2">{row.subtitle}</span>}
                       </span>
@@ -382,10 +384,10 @@ function ExtensionWorkspace({ account, data, tab, projectDir, revision, onReload
           {tab === 'context' && !data.hooks.length && data.rules.length > 0 && <p className="px-2 py-2 text-[11px] text-ink-2">{t('ext.noHooks')}</p>}
         </div>
       </aside>
-      <main className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {editing ? (
           <div key={editing.path} className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-4">
-            <h2 className="font-mono text-[16px] font-semibold break-all text-ink">{editing.display}</h2>
+            <h2 title={editing.display} className="min-w-0 truncate font-mono text-[16px] font-semibold text-ink">{editing.display}</h2>
             <DetailPath path={editing.path} />
             <RuleEditor path={editing.path} exists={editing.exists} onCancel={() => setEditing(null)} onSaved={() => {
               setEditing(null)
@@ -876,7 +878,7 @@ export function ExtensionsSettingsView() {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-editor-canvas">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-editor-canvas">
       <div className="flex h-[39px] shrink-0 items-center gap-2 overflow-x-auto border-b border-hairline bg-elevated px-3 whitespace-nowrap">
         <label className="flex shrink-0 items-center gap-1.5 text-[12px] text-ink-2">
           {t('ext.accountSelect')}

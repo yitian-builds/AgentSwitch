@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { QuotaGroup } from '@shared/types'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import type { AccountUsage, ProfileState, QuotaGroup } from '@shared/types'
+
+vi.mock('../state/AppContext', () => ({ useApp: () => ({ openLogin: vi.fn() }) }))
+vi.mock('../state/settings', () => ({
+  getSettings: () => ({ quotaWarn: 80 }),
+  useSettings: () => ({ quotaWarn: 80 })
+}))
 
 vi.hoisted(() => {
   Object.assign(globalThis, {
@@ -32,6 +40,7 @@ vi.hoisted(() => {
 })
 
 import {
+  QuotaCard,
   formatBankedResetCountdown,
   formatBankedResetDate,
   formatQuotaGroupLabel,
@@ -209,5 +218,60 @@ describe('formatQuotaGroupTooltip', () => {
     expect(tip).toContain('Claude and GPT models')
     expect(tip).toContain('Claude Sonnet · GPT-5')
     expect(tip).toContain('5h 100% · 7d —')
+  })
+})
+
+describe('quota card limit display', () => {
+  const profile: ProfileState = {
+    id: 'claude-card', name: 'Claude', kind: 'claude', configDir: '/tmp/claude-card', imported: false,
+    loginCommand: '', runCommand: '', extraEnv: {}, defaultModel: '', autoApprove: 'edits', createdAt: 0,
+    status: 'rate_limited', binaryPath: '/usr/local/bin/claude', loggedIn: true, isManagedDir: true,
+    isGlobalDir: false, resolvedConfigDir: '/tmp/claude-card', sessionStoreKey: 'claude:/tmp/claude-card',
+    sessionMode: null, installing: false
+  }
+  const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0, runs: 0 }
+  const now = 1_800_000_000_000
+  const reset = now + 1000
+  function card(p: ProfileState, five: number, seven: number) {
+    const usage: AccountUsage = {
+      today: totals, week: totals, total: totals, quotaError: null, quotaErrorKind: null, quotaErrorResetAt: null, limitedAt: null,
+      quota: {
+        fiveHour: { percent: five, resetsAt: five ? now + 300_000 : null, minutes: 300 },
+        sevenDay: { percent: seven, resetsAt: now + 86400_000, minutes: 10080 },
+        limited: false, plan: null, fetchedAt: now, source: 'claude-oauth'
+      }
+    }
+    return renderToStaticMarkup(createElement(QuotaCard, {
+      p, u: usage, idlest: false, activeGroup: null, onSelectGroup: vi.fn(), forecastAt: now
+    }))
+  }
+
+  it('removes the badge and red strip after expiry or a healthy quota refresh', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const limited = { ...profile, rateLimitedUntil: reset }
+      expect(card(limited, 0, 21)).toContain('>Rate limited<')
+      expect(card(limited, 0, 21)).toContain('>Rate limit reached<')
+      const refreshed = card({ ...limited, status: 'idle', rateLimitedUntil: null }, 0, 21)
+      expect(refreshed).not.toContain('>Rate limited<')
+      expect(refreshed).not.toContain('>Rate limit reached<')
+      clock.mockReturnValue(reset)
+      const expired = card(limited, 0, 21)
+      expect(expired).not.toContain('>Rate limited<')
+      expect(expired).not.toContain('>Rate limit reached<')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it.each([[100, 21], [0, 100]])('keeps both limit indicators when 5h is %i percent and 7d is %i percent', (five, seven) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const limited = card({ ...profile, status: 'idle' }, five, seven)
+      expect(limited).toContain('>Rate limited<')
+      expect(limited).toContain('>Rate limit reached<')
+    } finally {
+      clock.mockRestore()
+    }
   })
 })

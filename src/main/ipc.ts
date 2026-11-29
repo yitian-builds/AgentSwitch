@@ -99,7 +99,7 @@ import { PtyManager } from './ptyManager'
 import { Orchestrator, importSession, threadCwd } from './orchestrator'
 import { cwdExists, historyStat, listHistory, openHistory, writeHandoff } from './history'
 import { deleteThreadData, trashHistorySession } from './threadDelete'
-import { clearAccountUsageCache, onUsageChange, pauseAccountQuota, refreshAccountQuota, refreshUsage, setCustomPrice, syncPrices, snapshot as usageSnapshot, startUsage } from './usage'
+import { clearAccountRateLimitState, clearAccountUsageCache, getAccountQuotaRateLimit, nextQuotaRateLimitExpiry, onQuotaReconcile, onUsageChange, pruneExpiredQuotaErrors, pauseAccountQuota, refreshAccountQuota, refreshUsage, setCustomPrice, syncPrices, snapshot as usageSnapshot, startUsage } from './usage'
 import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from './requestLog'
 import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind } from './models'
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
@@ -166,17 +166,41 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     const profiles = listConfigs().map((cfg) => {
       const k = byKind.get(cfg.kind)!
       const mode = ptys.sessionMode(cfg.id) ?? (orchestrator.isRunning(cfg.id) ? 'run' : null)
-      return getState(cfg, k.binaryPath, mode, ptys.isRateLimited(cfg.id) || orchestrator.rateLimited.has(cfg.id), k.installing)
+      const now = Date.now()
+      const rateLimit = [orchestrator.getRateLimit(cfg.id, now), ptys.getRateLimit(cfg.id, now), getAccountQuotaRateLimit(cfg, now)]
+        .reduce((latest, entry) => entry && (!latest || entry.until > latest.until) ? entry : latest, null)
+      return getState(cfg, k.binaryPath, mode, rateLimit, k.installing)
     })
     return { kinds, profiles }
   }
   // coalesce bursts (e.g. several pty state changes in one tick)
   let pending: NodeJS.Timeout | null = null
+  let expiryTimer: NodeJS.Timeout | undefined
+  const scheduleRateLimitExpiry = (): void => {
+    clearTimeout(expiryTimer)
+    const now = Date.now()
+    const next = Math.min(orchestrator.nextRateLimitExpiry(now) ?? Infinity, ptys.nextRateLimitExpiry(now) ?? Infinity,
+      nextQuotaRateLimitExpiry(now) ?? Infinity)
+    if (!Number.isFinite(next)) return
+    expiryTimer = setTimeout(() => {
+      pruneRateLimits()
+      send(IPC.usageChanged, usageSnapshot())
+      broadcast()
+    }, Math.min(2_147_483_647, Math.max(0, next - Date.now())))
+    expiryTimer.unref()
+  }
+  const pruneRateLimits = (): void => {
+    const now = Date.now()
+    orchestrator.pruneExpiredRateLimits(now)
+    ptys.pruneExpiredRateLimits(now)
+    pruneExpiredQuotaErrors(now)
+  }
   const broadcast = (): void => {
     if (pending) return
     pending = setTimeout(() => {
       pending = null
       send(IPC.stateChanged, snapshot())
+      scheduleRateLimitExpiry()
     }, 30)
   }
 
@@ -223,7 +247,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
       }
     },
     (pid, text) => ptys.log(`run:${pid}`, text),
-    () => broadcast()
+    () => broadcast(),
+    undefined,
+    (pid) => ptys.clearRateLimit(pid)
   )
   const onCliUpdated = createCliUpdateHandler({
     invalidateCliPathCache,
@@ -260,7 +286,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     if ((!watch.verified && !exitedSuccessfully) || !loginChanged(id, watch.before)) return
     clearProfileKeychainCache(resolveProfileDir(getConfig(id)))
     agyAcpPool.retire(id)
-    orchestrator.rateLimited.delete(id)
+    orchestrator.clearRateLimit(id)
+    ptys.clearRateLimit(id)
+    clearAccountRateLimitState(id)
     forgetModels(id)
     void refreshAccountQuota(id).catch((err) => console.warn('[usage] refreshing account quota failed', err))
     send(IPC.loginSuccess, { profileId: id })
@@ -638,11 +666,27 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   })
 
   // ---- usage & quota ------------------------------------------------------------------------
-  onUsageChange((s) => send(IPC.usageChanged, s))
+  onQuotaReconcile((id) => {
+    // The accepted provider snapshot is now the source of the account-wide deadline.
+    orchestrator.clearRateLimit(id)
+    ptys.clearRateLimit(id)
+    broadcast()
+  })
+  onUsageChange((s) => {
+    send(IPC.usageChanged, s)
+    broadcast()
+  })
   onRequestLogChange(() => send(IPC.requestLogsChanged, null))
   startUsage()
+  scheduleRateLimitExpiry()
   ipcMain.handle(IPC.usageGet, () => usageSnapshot())
-  ipcMain.handle(IPC.usageRefresh, (_e, probe?: boolean) => refreshUsage(probe === true))
+  ipcMain.handle(IPC.usageRefresh, async (_e, probe?: boolean) => {
+    pruneRateLimits()
+    const usage = await refreshUsage(probe === true)
+    pruneRateLimits()
+    broadcast()
+    return usage
+  })
   ipcMain.handle(IPC.usageSyncPrices, () => syncPrices(true))
   ipcMain.handle(IPC.usageSetPrice, (_e, model: unknown, rate: unknown) => {
     if (typeof model !== 'string' || !model.trim()) throw new Error('bad model')

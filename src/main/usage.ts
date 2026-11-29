@@ -1,3 +1,7 @@
+import {
+  activeQuotaLimitResetAt, DEFAULT_RATE_LIMIT_TTL_MS, isQuotaLimitedAt, isQuotaWindowCurrent, isQuotaWindowExhausted,
+  parseRateLimitTimestamp, quotaWindowLimitResetAt, readRateLimitResetAt, resolveRateLimitUntil, shouldClearRateLimitFromQuota, type RateLimitState
+} from '@shared/rateLimit'
 import { app, net } from 'electron'
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -407,6 +411,11 @@ export function onUsageChange(cb: (s: UsageSnapshot) => void): void {
   listener = cb
 }
 
+let quotaReconcile: ((id: ProfileId, quota: AccountQuota) => void) | undefined
+export function onQuotaReconcile(cb: (id: ProfileId, quota: AccountQuota) => void): void {
+  quotaReconcile = cb
+}
+
 // ---- snapshot ---------------------------------------------------------------------------------
 
 export interface QuotaErrorInfo {
@@ -554,6 +563,7 @@ export function classifyQuotaError(input: {
     }
   }
 
+  if (isRateLimited && resetAt === null) resetAt = readRateLimitResetAt(input.body, rawMsg, now)
   return { kind: isRateLimited ? 'rate_limited' : isAuth ? 'auth_expired' : 'error', message, resetAt }
 }
 
@@ -572,7 +582,11 @@ function setQuotaError(profileId: ProfileId, err: string | QuotaErrorInfo | null
     }
     return
   }
-  if (info.kind === 'rate_limited') stats.limitedAt[profileId] = Date.now()
+  if (info.kind === 'rate_limited') {
+    const now = Date.now()
+    info.resetAt = resolveRateLimitUntil(info.resetAt, now)
+    stats.limitedAt[profileId] = now
+  }
   const prev = quotaErrors[profileId]
   if (!prev || prev.kind !== info.kind || prev.message !== info.message || prev.resetAt !== info.resetAt) {
     quotaErrors[profileId] = info
@@ -580,9 +594,57 @@ function setQuotaError(profileId: ProfileId, err: string | QuotaErrorInfo | null
   }
 }
 
+export function pruneExpiredQuotaErrors(now = Date.now()): void {
+  for (const [id, error] of Object.entries(quotaErrors)) {
+    if (error.kind === 'rate_limited' && error.resetAt !== null && error.resetAt <= now) delete quotaErrors[id]
+  }
+}
+
+export function getAccountQuotaRateLimit(cfg: ProfileConfig, now = Date.now()): RateLimitState | null {
+  if (!hasSubscriptionQuota(cfg)) return null
+  const id = cfg.id
+  const err = quotaErrors[id]
+  const errorUntil = err?.kind === 'rate_limited' && (err.resetAt ?? 0) > now ? err.resetAt : null
+  let quotaUntil = activeQuotaLimitResetAt(quotas[id], now)
+  const cached = accountMeta.get(id)
+  if (quotaUntil !== null && cached) {
+    const { email } = readSyncAccountMeta(cfg)
+    if (cached.dir !== safeRealpath(resolveProfileDir(cfg)) || (cached.email && email && cached.email !== email)) quotaUntil = null
+  }
+  if (errorUntil !== null && (quotaUntil === null || errorUntil >= quotaUntil)) return { until: errorUntil, reason: 'rate_limited' }
+  return quotaUntil === null ? null : { until: quotaUntil, reason: null }
+}
+
+export function nextQuotaRateLimitExpiry(now = Date.now()): number | null {
+  let next = Infinity
+  const consider = (at: number | null | undefined): void => {
+    if (at != null && at > now) next = Math.min(next, at)
+  }
+  for (const error of Object.values(quotaErrors)) if (error.kind === 'rate_limited') consider(error.resetAt)
+  for (const quota of Object.values(quotas)) {
+    consider(activeQuotaLimitResetAt(quota, now))
+    for (const bucket of quota.groups?.length ? quota.groups : [quota]) {
+      for (const w of [bucket.fiveHour, bucket.sevenDay]) {
+        consider(quotaWindowLimitResetAt(w, now, quota.fetchedAt))
+      }
+    }
+  }
+  return Number.isFinite(next) ? next : null
+}
+
+export function clearAccountRateLimitState(id: ProfileId): void {
+  const hadError = quotaErrors[id]?.kind === 'rate_limited'
+  if (hadError) delete quotaErrors[id]
+  const quota = quotas[id]
+  // A successful request disproves a stale rejection flag. Keep percentages reported by the provider.
+  if (quota?.limited) quotas[id] = { ...quota, limited: false, rateLimitResetAt: null }
+  if (hadError || quota?.limited) changed()
+}
+
 export function snapshot(): UsageSnapshot {
   migrate()
   const now = new Date()
+  pruneExpiredQuotaErrors(now.getTime())
   const today = dayKey(now.getTime())
   const monday = new Date(now)
   monday.setHours(0, 0, 0, 0)
@@ -745,12 +807,19 @@ export function recordQuota(
   opts?: { preserveError?: boolean }
 ): void {
   const prev = quotas[profileId]
-  if (prev && prev.fetchedAt >= at) return
+  if (prev && (source === 'codex-rollout' ? prev.fetchedAt >= at : prev.fetchedAt > at)) return
   // Rollout events contain windows but omit the dedicated RPC's reset credits.
   const bankedResets = source === 'codex-rollout' ? prev?.bankedResets : undefined
-  quotas[profileId] = { ...(bankedResets !== undefined ? { bankedResets } : {}), ...q, fetchedAt: at, source }
-  if (!opts?.preserveError && quotaErrors[profileId]?.kind !== 'auth_expired') delete quotaErrors[profileId]
-  if (q.limited) stats.limitedAt[profileId] = at
+  const now = Date.now()
+  const quota: AccountQuota = { ...(bankedResets !== undefined ? { bankedResets } : {}), ...q, fetchedAt: at, source }
+  quota.limited = isQuotaLimitedAt(quota, now)
+  quotas[profileId] = quota
+  const authoritative = source !== 'codex-rollout'
+  const reconciled = authoritative && (quota.limited || shouldClearRateLimitFromQuota(quota, now))
+  const error = quotaErrors[profileId]?.kind
+  if ((error === 'rate_limited' && reconciled) || (error === 'error' && !opts?.preserveError)) delete quotaErrors[profileId]
+  if (quota.limited) stats.limitedAt[profileId] = at
+  if (reconciled) quotaReconcile?.(profileId, quota)
   changed()
 }
 
@@ -798,7 +867,16 @@ function newestRollouts(home: string, max: number): string[] {
 
 function codexWindow(w: any): QuotaWindow | null {
   if (!w || typeof w.used_percent !== 'number') return null
-  return { percent: w.used_percent, resetsAt: typeof w.resets_at === 'number' ? w.resets_at * 1000 : null, minutes: Number(w.window_minutes) || 0 }
+  return { percent: w.used_percent, resetsAt: parseRateLimitTimestamp(w.resets_at), minutes: Number(w.window_minutes) || 0 }
+}
+
+function codexReachedWindow(reached: unknown, primary: QuotaWindow | null, secondary: QuotaWindow | null): QuotaWindow | null {
+  const key = typeof reached === 'string' ? reached.toLowerCase() : ''
+  if (key.includes('primary')) return primary
+  if (key.includes('secondary')) return secondary
+  if (/five_hour|5h/.test(key)) return [primary, secondary].find((w) => w && w.minutes > 0 && w.minutes <= 600) ?? null
+  if (/seven_day|7d|weekly/.test(key)) return [primary, secondary].find((w) => w && w.minutes >= 1440) ?? null
+  return null
 }
 
 /** Latest rate_limits any rollout of this CODEX_HOME recorded (zero API calls). */
@@ -830,13 +908,22 @@ export function refreshCodexQuota(profileId: ProfileId, preserveError = false): 
     }
   }
   if (!best || best.at < (codexRolloutCutoff.get(profileId) ?? 0)) return false
-  const wins = [codexWindow(best.rl.primary), codexWindow(best.rl.secondary)].filter((w): w is QuotaWindow => !!w)
+  const primary = codexWindow(best.rl.primary)
+  const secondary = codexWindow(best.rl.secondary)
+  const wins = [primary, secondary].filter((w): w is QuotaWindow => !!w)
   const five = wins.find((w) => w.minutes > 0 && w.minutes <= 600) ?? null
   const seven = wins.find((w) => w.minutes >= 1440) ?? null
-  const limited = !!best.rl.rate_limit_reached_type || wins.some((w) => w.percent >= 100 && (!w.resetsAt || w.resetsAt > Date.now()))
+  const now = Date.now()
+  const reached = best.rl.rate_limit_reached_type
+  const reachedWindow = codexReachedWindow(reached, primary, secondary)
+  const currentRejection = !!reached && (reachedWindow
+    ? (reachedWindow.resetsAt ?? best.at + DEFAULT_RATE_LIMIT_TTL_MS) > now
+    : (!wins.length || wins.every((w) => isQuotaWindowCurrent(w, now, best.at))) &&
+      best.at + DEFAULT_RATE_LIMIT_TTL_MS > now)
+  const limited = currentRejection || wins.some((w) => isQuotaWindowExhausted(w, now, best.at))
   recordQuota(
     profileId,
-    { fiveHour: five, sevenDay: seven, limited, plan: typeof best.rl.plan_type === 'string' ? best.rl.plan_type : null },
+    { fiveHour: five, sevenDay: seven, limited, rateLimitResetAt: currentRejection ? reachedWindow?.resetsAt : undefined, plan: typeof best.rl.plan_type === 'string' ? best.rl.plan_type : null },
     'codex-rollout',
     best.at || Date.now(),
     { preserveError }
@@ -949,7 +1036,7 @@ function refreshOAuthQuota(
     }
     const { report, source } = result.value
     recordQuota(id, report, source)
-    setQuotaError(id, null)
+    if (quotaErrors[id]?.kind !== 'rate_limited') setQuotaError(id, null)
     return true
   }).finally(() => {
     if (quotaPending.get(id)?.controller === controller) quotaPending.delete(id)
@@ -1058,16 +1145,22 @@ function requestCodexQuota(dir: string, env: NodeJS.ProcessEnv, signal: AbortSig
         if (!w || typeof w.usedPercent !== 'number') return null
         return {
           percent: w.usedPercent,
-          resetsAt: typeof w.resetsAt === 'number' ? w.resetsAt * 1000 : null,
+          resetsAt: parseRateLimitTimestamp(w.resetsAt),
           minutes: Number(w.windowDurationMins) || 0
         }
       }
-      const wins = [parseWin(r?.primary), parseWin(r?.secondary)].filter((w): w is QuotaWindow => !!w)
+      const primary = parseWin(r?.primary)
+      const secondary = parseWin(r?.secondary)
+      const wins = [primary, secondary].filter((w): w is QuotaWindow => !!w)
       if (!wins.length && !bankedResets) return finish({ value: null })
       const fiveHour = wins.find((w) => w.minutes > 0 && w.minutes <= 600) ?? null
       const sevenDay = wins.find((w) => w.minutes >= 1440) ?? null
-      const limited = !!r?.rateLimitReachedType || wins.some((w) => w.percent >= 100 && (!w.resetsAt || w.resetsAt > Date.now()))
-      finish({ value: { source: 'codex-rpc', report: { fiveHour, sevenDay, limited, plan, bankedResets } } })
+      const now = Date.now()
+      const reachedWindow = codexReachedWindow(r?.rateLimitReachedType, primary, secondary)
+      const rejected = !!r?.rateLimitReachedType && (!reachedWindow || isQuotaWindowCurrent(reachedWindow, now))
+      const limited = rejected || wins.some((w) => isQuotaWindowExhausted(w, now))
+      const rateLimitResetAt = rejected ? reachedWindow?.resetsAt : undefined
+      finish({ value: { source: 'codex-rpc', report: { fiveHour, sevenDay, limited, rateLimitResetAt, plan, bankedResets } } })
     })
     proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name: 'agentswitch', version: '0.1.0' } } }) + '\n')
   })
@@ -1230,7 +1323,7 @@ export function refreshClaudeOauth(id: ProfileId): Promise<boolean> {
         const fiveHour = parseWin(d?.five_hour, 300)
         const sevenDay = parseWin(d?.seven_day, 10080)
         if (!fiveHour && !sevenDay) return { value: null }
-        const limited = [fiveHour, sevenDay].some((w) => !!w && w.percent >= 100 && (!w.resetsAt || w.resetsAt > Date.now()))
+        const limited = [fiveHour, sevenDay].some((w) => isQuotaWindowExhausted(w))
         return { value: { source: 'claude-oauth', report: { fiveHour, sevenDay, limited, plan: meta.planType } } }
       },
       refresh: () => store ? refreshOAuthCredentials('claude', store, oauthPost(id, signal, 'claude'), signal, rejectedToken) : Promise.resolve(authExpired())
@@ -1296,7 +1389,7 @@ export function refreshAgyQuota(id: ProfileId): Promise<boolean> {
           return code ? quotaError({ message: `exit code ${code}`, body: d }) : { value: null }
         }
         const main = groups.find((g) => g.key === 'gemini') ?? groups[0]
-        const limited = [main.fiveHour, main.sevenDay].some((w) => !!w && w.percent >= 100 && (!w.resetsAt || w.resetsAt > Date.now()))
+        const limited = groups.every((group) => [group.fiveHour, group.sevenDay].some((w) => isQuotaWindowExhausted(w)))
         return { value: { source: 'agy-usage', report: { fiveHour: main.fiveHour, sevenDay: main.sevenDay, limited, plan, groups } } }
       } catch (err) {
         return quotaError({ message: stderr.trim() || String(err) })
@@ -1647,6 +1740,7 @@ export function refreshAccountQuota(id: ProfileId): Promise<boolean> {
 }
 
 export async function refreshUsage(probe: boolean): Promise<UsageSnapshot> {
+  pruneExpiredQuotaErrors()
   // API-key accounts have no subscription quota, and a probe would spend the user's credits.
   const configs = listConfigs().filter(hasSubscriptionQuota)
   const codexTask = Promise.all(
@@ -1676,7 +1770,7 @@ export async function refreshUsage(probe: boolean): Promise<UsageSnapshot> {
             if (e.t === 'usage') usage = { ...(usage ?? {}), ...e.usage }
             if (e.t === 'rate_limited') {
               recordLimited(c.id)
-              setQuotaError(c.id, { kind: 'rate_limited', message: 'Rate limited', resetAt: null })
+              setQuotaError(c.id, { kind: 'rate_limited', message: 'Rate limited', resetAt: e.resetAt ?? null })
             }
           },
           () => {}

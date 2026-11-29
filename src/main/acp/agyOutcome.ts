@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { parseRateLimitDuration, parseRateLimitTimestamp, readRateLimitResetAt } from '@shared/rateLimit'
 import { cleanModelName } from '@shared/modelSpec'
 import { cleanTitle } from '@shared/markers'
 import { expandHome } from '../profiles'
@@ -17,6 +18,7 @@ const MAX_PAYLOAD = 16 * 1024
 export interface AgyOutcome {
   error: string
   rateLimited: boolean
+  resetAt?: number | null
 }
 
 export function readAgyConversationTitle(cfg: ProfileConfig, id: string, home = expandHome(cfg.configDir)): string | null {
@@ -131,25 +133,18 @@ function interpretError(payload: string, home: string): AgyOutcome {
   const readable = wide?.[0] ?? concise?.[0] ?? text.match(/[ -~\p{L}\p{N}]{4,}/gu)?.sort((a, b) => b.length - a.length)[0]
   const error = sanitize(readable ?? '', home).trim().slice(0, 2000) || t('main.acpUpstreamError')
   const reset = resetHint(text)
-  return { error: reset ? `${error}\n${reset}` : error, rateLimited }
+  return { error: reset ? `${error}\n${reset}` : error, rateLimited, ...(rateLimited ? { resetAt: readRateLimitResetAt(null, text) } : {}) }
 }
 
 function resetHint(text: string): string | null {
   const stamp = /\bquotaResetTimeStamp:([^\s\]"',]+)/.exec(text)?.[1]
-  if (stamp) {
-    const instant = Date.parse(stamp)
-    if (Number.isFinite(instant)) return t('main.acpResetAt', { time: new Date(instant).toISOString() })
-  }
+  const at = parseRateLimitTimestamp(stamp)
+  if (at !== null) return t('main.acpResetAt', { time: new Date(at).toISOString() })
 
-  const units: Record<string, number> = { h: 3600, m: 60, s: 1, ms: 1e-3, us: 1e-6, 'µs': 1e-6, 'μs': 1e-6, ns: 1e-9 }
-  for (const field of ['quotaResetDelay', 'retryDelay']) {
+  for (const field of ['quotaResetDelay', 'retryDelay'] as const) {
     const duration = new RegExp(`\\b${field}:([^\\s\\]"',]+)`).exec(text)?.[1]
-    if (!duration) continue
-    const parts = [...duration.matchAll(/(\d+(?:\.\d+)?|\.\d+)(ms|us|µs|μs|ns|h|m|s)/g)]
-    if (parts.map((p) => p[0]).join('') !== duration) continue
-    const seconds = Math.ceil(parts.reduce((sum, [, amount, unit]) => sum + Number(amount) * units[unit], 0))
-    if (!Number.isFinite(seconds)) continue
-    return field === 'quotaResetDelay' ? t('main.acpResetDelay', { seconds }) : t('main.acpRetryDelay', { seconds })
+    const ms = duration && parseRateLimitDuration(duration)
+    if (ms) return t(field === 'quotaResetDelay' ? 'main.acpResetDelay' : 'main.acpRetryDelay', { seconds: Math.ceil(ms / 1000) })
   }
   return null
 }

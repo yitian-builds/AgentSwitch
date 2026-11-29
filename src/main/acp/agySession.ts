@@ -1,3 +1,4 @@
+import { readRateLimitResetAt } from '@shared/rateLimit'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { open } from 'node:fs/promises'
@@ -338,7 +339,7 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
     if (stopped) return result(false)
     const message = sanitize(errorText(error), connection?.home ?? spec.cfg.configDir)
     const rateLimited = RATE_LIMIT_RE.test(message)
-    if (rateLimited) emit({ t: 'rate_limited' })
+    if (rateLimited) emit({ t: 'rate_limited', resetAt: readRateLimitResetAt(error, message), reason: 'rate_limited' })
     const errorWithHint = spec.cfg.apiKey && isInvalidKeyError(message) ? `${message}\n${t('apikey.checkKey')}` : message
     return result(false, errorWithHint, rateLimited)
   }
@@ -517,7 +518,7 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
       }
       const outcome = reader.after(start)
       if (!outcome) return result(true)
-      if (outcome.rateLimited) emit({ t: 'rate_limited' })
+      if (outcome.rateLimited) emit({ t: 'rate_limited', resetAt: outcome.resetAt, reason: 'rate_limited' })
       return result(false, outcome.error, outcome.rateLimited)
     } finally {
       cleanup()

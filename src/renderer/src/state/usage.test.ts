@@ -176,6 +176,32 @@ describe('idlest subscription account', () => {
     expect(recommendSwitch(b, [a, b], snap)).toBeNull()
   })
 
+  it.each(['claude', 'codex', 'gemini'] as const)('restores %s to recommendation and scheduling at the deadline', async (kind) => {
+    stubUsageBridge()
+    const { idlestAccounts, quotaLevel, recommendSwitch } = await import('./usage')
+    const { isReady } = await import('../lib/ui')
+    const now = Date.now()
+    const reset = now + 1000
+    const a = { ...makeProfile('a', 'rate_limited', kind), rateLimitedUntil: reset }
+    const b = makeProfile('b', 'idle', kind)
+    const refreshed = withWindows(0, 21)
+    const throttled = { ...refreshed, quotaError: 'HTTP 429', quotaErrorKind: 'rate_limited' as const, quotaErrorResetAt: reset }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const snap = quotaSnapshot({ a: throttled, b: withWindows(40, 60) })
+      expect(isReady(a)).toBe(false)
+      expect(recommendSwitch(b, [a, b], snap)).toBeNull()
+      expect(idlestAccounts([a, b], snap)).toEqual(new Set(['b']))
+      clock.mockReturnValue(reset)
+      expect(isReady(a)).toBe(true)
+      expect(quotaLevel(a, throttled).level).toBe('ok')
+      expect(recommendSwitch(b, [a, b], snap)?.id).toBe('a')
+      expect(idlestAccounts([a, b], snap)).toEqual(new Set(['a']))
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('sorts by bottleneck, five-hour use, then bottleneck reset', async () => {
     stubUsageBridge()
     const { idlestAccounts } = await import('./usage')

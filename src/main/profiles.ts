@@ -1,3 +1,4 @@
+import type { RateLimitState } from '@shared/rateLimit'
 import { app } from 'electron'
 import { execFile, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -1136,7 +1137,7 @@ export function getState(
   cfg: ProfileConfig,
   binaryPath: string | null,
   sessionMode: PtyMode | null,
-  rateLimited: boolean,
+  rateLimit: RateLimitState | null,
   installing: boolean
 ): ProfileState {
   const dir = resolveProfileDir(cfg)
@@ -1144,8 +1145,8 @@ export function getState(
   let status: ProfileStatus
   if (sessionMode) status = 'running'
   else if (!binaryPath) status = 'uninstalled'
-  else if (rateLimited) status = 'rate_limited'
   else if (!loggedIn) status = 'not_logged_in'
+  else if (rateLimit) status = 'rate_limited'
   else status = 'idle'
-  return { ...cfg, status, binaryPath, loggedIn, resolvedConfigDir: dir, isManagedDir: isManagedProfileDir(cfg), isGlobalDir: isGlobalDefaultDir(cfg, dir), sessionStoreKey: sessionStoreKeyOf(cfg), sessionMode, installing }
+  return { ...cfg, status, rateLimitedUntil: rateLimit?.until ?? null, rateLimitReason: rateLimit?.reason ?? null, binaryPath, loggedIn, resolvedConfigDir: dir, isManagedDir: isManagedProfileDir(cfg), isGlobalDir: isGlobalDefaultDir(cfg, dir), sessionStoreKey: sessionStoreKeyOf(cfg), sessionMode, installing }
 }

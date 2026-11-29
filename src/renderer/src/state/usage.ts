@@ -1,3 +1,4 @@
+import { isProfileRateLimited, isQuotaErrorRateLimitedActive, isQuotaLimitedAt, isQuotaWindowCurrent } from '@shared/rateLimit'
 import { useSyncExternalStore } from 'react'
 import type { AccountUsage, PriceRate, ProfileId, ProfileState, QuotaGroup, QuotaWindow, Usage, UsageSnapshot } from '@shared/types'
 import { canUseSubscriptionQuota, getProviderCapabilities } from '@shared/providerCapabilities'
@@ -75,7 +76,8 @@ export function estimateMessageCost(usage: Usage | null | undefined, model: stri
 // ---- interpretation ------------------------------------------------------------------------
 
 /** Window still current (a past reset means the old percentage no longer applies). */
-export const liveWindow = (w: QuotaWindow | null | undefined): QuotaWindow | null => (w && (!w.resetsAt || w.resetsAt > Date.now()) ? w : null)
+export const liveWindow = (w: QuotaWindow | null | undefined, now?: number, fetchedAt?: number): QuotaWindow | null =>
+  isQuotaWindowCurrent(w, now, fetchedAt) ? w : null
 
 const norm = (s: string) => s.toLowerCase().replace(/[-_.()]+/g, ' ').replace(/\s+/g, ' ').trim()
 
@@ -105,21 +107,23 @@ export function effectiveQuota(u: AccountUsage | undefined, model: string | null
   return g ? { fiveHour: g.fiveHour, sevenDay: g.sevenDay, group: g } : { fiveHour: q.fiveHour, sevenDay: q.sevenDay, group: null }
 }
 
+export function isEffectiveQuotaLimited(
+  u: AccountUsage | undefined, windows: ReturnType<typeof effectiveQuota>, now = Date.now()
+): boolean {
+  return !!u?.quota && isQuotaLimitedAt({ ...u.quota, ...windows }, now, !!windows.group)
+}
+
 export type QuotaLevel = 'ok' | 'warn' | 'danger'
 
-export function quotaLevel(p: ProfileState | undefined, u: AccountUsage | undefined, model?: string | null): { level: QuotaLevel; reason: string | null } {
+export function quotaLevel(p: ProfileState | undefined, u: AccountUsage | undefined, model?: string | null, now = Date.now(), group?: QuotaGroup | null): { level: QuotaLevel; reason: string | null } {
   if (!p) return { level: 'ok', reason: null }
-  if (!getProviderCapabilities(p.kind).supportsUsageQuota) return p.status === 'rate_limited' ? { level: 'danger', reason: t('usage.limited') } : { level: 'ok', reason: null }
+  if (!getProviderCapabilities(p.kind).supportsUsageQuota) return isProfileRateLimited(p, now) ? { level: 'danger', reason: t('usage.limited') } : { level: 'ok', reason: null }
   if (u?.quotaErrorKind === 'auth_expired') return { level: 'warn', reason: t('usage.authExpiredBadge') }
-  const q = u?.quota
-  const eff = effectiveQuota(u, model ?? p.defaultModel)
-  const limited =
-    p.status === 'rate_limited' ||
-    u?.quotaErrorKind === 'rate_limited' ||
-    (!!q?.limited && !eff.group && Date.now() - q.fetchedAt < 6 * 3600_000)
+  const eff = group ? { ...group, group } : effectiveQuota(u, model ?? p.defaultModel)
+  const limited = isProfileRateLimited(p, now) || isQuotaErrorRateLimitedActive(u, now) || isEffectiveQuotaLimited(u, eff, now)
   if (limited) return { level: 'danger', reason: t('usage.limited') }
-  const five = liveWindow(eff.fiveHour)
-  const seven = liveWindow(eff.sevenDay)
+  const five = liveWindow(eff.fiveHour, now, u?.quota?.fetchedAt)
+  const seven = liveWindow(eff.sevenDay, now, u?.quota?.fetchedAt)
   const max = Math.max(five?.percent ?? 0, seven?.percent ?? 0)
   const which = (seven?.percent ?? 0) >= (five?.percent ?? 0) ? '7d' : '5h'
   const reason = t('usage.used', { which, pct: Math.round(max) })
@@ -133,20 +137,19 @@ export function quotaLevel(p: ProfileState | undefined, u: AccountUsage | undefi
  * first; accounts without quota data (e.g. API key) come after those with data.
  */
 export function recommendSwitch(current: ProfileState, profiles: ProfileState[], snap: UsageSnapshot | null, model?: string | null): ProfileState | null {
+  const now = Date.now()
   const cands = profiles
-    .filter((p) => p.id !== current.id && p.kind === current.kind && isReady(p) && p.status !== 'rate_limited')
+    .filter((p) => p.id !== current.id && p.kind === current.kind && isReady(p))
     .map((p) => {
       const u = snap?.accounts[p.id]
-      if (u?.quotaErrorKind === 'rate_limited' || u?.quotaErrorKind === 'auth_expired') return null
+      if (isQuotaErrorRateLimitedActive(u, now) || u?.quotaErrorKind === 'auth_expired') return null
       const q = u?.quota
       // same model group as what the user is running now (agy), else the account's windows
       const eff = effectiveQuota(u, model ?? p.defaultModel)
-      const fresh = q && Date.now() - q.fetchedAt < 6 * 3600_000
-      if (fresh && q.limited && !eff.group) return null
-      const seven = liveWindow(eff.sevenDay)
+      if (isEffectiveQuotaLimited(u, eff, now)) return null
+      const seven = liveWindow(eff.sevenDay, now, u?.quota?.fetchedAt)
       if (seven && seven.percent >= 95) return null
-      const five = liveWindow(eff.fiveHour)
-      if (five && five.percent >= 100) return null
+      const five = liveWindow(eff.fiveHour, now, u?.quota?.fetchedAt)
       return { p, hasData: !!q, five: five?.percent ?? 0 }
     })
     .filter((x): x is { p: ProfileState; hasData: boolean; five: number } => !!x)
@@ -182,22 +185,24 @@ export const usageOf = (snap: UsageSnapshot | null, id: ProfileId): AccountUsage
 
 /** Highest quota use across the live 5h / 7d windows. */
 export function quotaUse(u: AccountUsage | undefined, model?: string | null): number | null {
+  const now = Date.now()
   const eff = effectiveQuota(u, model)
-  const five = liveWindow(eff.fiveHour)
-  const seven = liveWindow(eff.sevenDay)
+  const five = liveWindow(eff.fiveHour, now, u?.quota?.fetchedAt)
+  const seven = liveWindow(eff.sevenDay, now, u?.quota?.fetchedAt)
   return five || seven ? Math.max(five?.percent ?? 0, seven?.percent ?? 0) : null
 }
 
 export function isAccountQuotaAvailable(p: ProfileState, u: AccountUsage | undefined, model: string | null = p.defaultModel): boolean {
-  if (!isReady(p) || !canUseSubscriptionQuota(p.kind, !!p.apiKey) || !u?.quota || u.quotaErrorKind) return false
-  const eff = effectiveQuota(u, model)
-  if (u.quota.limited && !eff.group && Date.now() - u.quota.fetchedAt < 6 * 3600_000) return false
+  if (!isReady(p) || !canUseSubscriptionQuota(p.kind, !!p.apiKey) || !u?.quota) return false
+  if (isQuotaErrorRateLimitedActive(u) || (u.quotaErrorKind && u.quotaErrorKind !== 'rate_limited')) return false
+  if (isEffectiveQuotaLimited(u, effectiveQuota(u, model))) return false
   const use = quotaUse(u, model)
   return use !== null && use < 100
 }
 
 /** Per vendor with multiple subscription accounts, choose the available account with the most headroom. */
 export function idlestAccounts(profiles: ProfileState[], snap: UsageSnapshot | null): Set<ProfileId> {
+  const now = Date.now()
   const out = new Set<ProfileId>()
   const subscriptions = profiles.filter((p) => canUseSubscriptionQuota(p.kind, !!p.apiKey))
   for (const kind of new Set(subscriptions.map((p) => p.kind))) {
@@ -207,8 +212,8 @@ export function idlestAccounts(profiles: ProfileState[], snap: UsageSnapshot | n
       const u = snap?.accounts[p.id]
       if (!isAccountQuotaAvailable(p, u)) return []
       const eff = effectiveQuota(u, p.defaultModel)
-      const five = liveWindow(eff.fiveHour)
-      const seven = liveWindow(eff.sevenDay)
+      const five = liveWindow(eff.fiveHour, now, u?.quota?.fetchedAt)
+      const seven = liveWindow(eff.sevenDay, now, u?.quota?.fetchedAt)
       const fiveUse = five?.percent ?? 0
       const sevenUse = seven?.percent ?? 0
       const fiveReset = five?.resetsAt ?? Infinity

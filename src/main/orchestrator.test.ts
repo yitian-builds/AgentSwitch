@@ -12,6 +12,7 @@ import { cleanupAllPersistentThreadHistory, upsertPersistentThreadHistory } from
 import { loadThreadHistory } from './threadHistoryTools'
 import { Orchestrator } from './orchestrator'
 import { Checkpoints } from './checkpoints'
+import { clearAccountRateLimitState } from './usage'
 
 let data: string
 const runAgent = vi.hoisted(() => vi.fn())
@@ -20,7 +21,7 @@ const acpDisabled = vi.hoisted(() => vi.fn(() => false))
 vi.mock('electron', () => ({ app: { getPath: () => data } }))
 vi.mock('./legacy', () => ({ LEGACY_PROJECT_DIR: '.agentmux', LEGACY_USER_DATA: '/tmp/agentswitch-nonexistent' }))
 vi.mock('./fileProtocol', () => ({ allowRoot: vi.fn() }))
-vi.mock('./usage', () => ({ recordRun: vi.fn(), refreshPostRunQuota: vi.fn() }))
+vi.mock('./usage', () => ({ clearAccountRateLimitState: vi.fn(), recordLimited: vi.fn(), recordQuota: vi.fn(), recordRun: vi.fn(), refreshPostRunQuota: vi.fn() }))
 vi.mock('./agentRunner', () => ({ runAgent }))
 vi.mock('./acp/pool', () => ({ agyAcpPool: { disabled: acpDisabled } }))
 vi.mock('./threadHistoryConfig', async (original) => {
@@ -68,6 +69,33 @@ beforeEach(() => {
 afterEach(() => {
   cleanupAllPersistentThreadHistory()
   rmSync(data, { recursive: true, force: true })
+})
+
+it('expires runtime limits and clears every source after a successful turn', async () => {
+  const clearPtyLimit = vi.fn()
+  vi.mocked(clearAccountRateLimitState).mockClear()
+  const now = Date.now()
+  let finish!: () => void
+  const finished = new Promise<void>((resolve) => { finish = resolve })
+  const orchestrator = new Orchestrator((event) => {
+    if (event.kind === 'turn-end') finish()
+  }, vi.fn(), vi.fn(), undefined, clearPtyLimit)
+  orchestrator.markRateLimited('a', now + 1000, 'five_hour', now)
+  expect(orchestrator.isRateLimited('a', now)).toBe(true)
+  expect(orchestrator.nextRateLimitExpiry(now)).toBe(now + 1000)
+  orchestrator.markRateLimited('a', null, null, now + 500)
+  expect(orchestrator.getRateLimit('a', now + 500)).toEqual({ until: now + 1000, reason: 'five_hour' })
+  orchestrator.pruneExpiredRateLimits(now + 1000)
+  expect(orchestrator.isRateLimited('a', now + 1000)).toBe(false)
+  expect(orchestrator.nextRateLimitExpiry(now + 1000)).toBeNull()
+
+  orchestrator.markRateLimited('a')
+  runAgent.mockReturnValue({ done: Promise.resolve({ ok: true, sessionId: 'fixture-session' }), kill: vi.fn() })
+  orchestrator.start({ ...request([]), text: 'Hello' })
+  await finished
+  expect(orchestrator.isRateLimited('a')).toBe(false)
+  expect(clearAccountRateLimitState).toHaveBeenCalledWith('a')
+  expect(clearPtyLimit).toHaveBeenCalledWith('a')
 })
 
 it('serializes workspace and staged attachment paths and forwards the image payloads', async () => {

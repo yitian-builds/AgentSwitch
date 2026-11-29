@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { ChatEvent, HistoryEntry, HistoryMessage, HistoryStat, HistoryThread, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, RunAttachment } from '@shared/types'
+import { isProfileRateLimited } from '@shared/rateLimit'
 import { CHAT_CLOSE_EVENT, type ChatCloseDecision } from '@shared/chat'
 import type { Activity, AgentRef, AssistantMessage, Attachment, ChatState, Message, MessageInput, MessageQuote, QueuedMessage, SystemMessage, Thinking, Thread, UserMessage } from '@shared/chat'
 import type { CheckpointChoice, RewindExecuteResult } from '@shared/checkpoints'
@@ -1091,11 +1092,11 @@ export type ImportConflictMode = 'replace' | 'duplicate'
  */
 export function applyThreadImport(
   items: ExportedThread[],
-  profiles: { id: ProfileId; kind: ProfileKind; status: string }[],
+  profiles: { id: ProfileId; kind: ProfileKind; status: string; rateLimitedUntil?: number | null }[],
   conflictMode: ImportConflictMode
 ): { added: number; replaced: number } {
   const ready = profiles.filter((p) => p.status === 'idle' || p.status === 'running' || p.status === 'rate_limited')
-  const healthy = ready.filter((p) => p.status !== 'rate_limited')
+  const healthy = ready.filter((p) => !isProfileRateLimited(p))
   const readyIds = ready.map((p) => p.id)
   const validIds = new Set(profiles.map((p) => p.id))
   const pickAccount = (origId: ProfileId | null, kind: ProfileKind | null): ProfileId | null => {
