@@ -61,6 +61,24 @@ it('includes cache writes in the message cache hit rate', async () => {
   expect(cacheHitPercentage({ output: 10 })).toBeNull()
 })
 
+describe('fmtEstimatedCost', () => {
+  it('formats zero, sub-cent, normal decimals, and invalid/NaN values safely', async () => {
+    stubUsageBridge()
+    const { fmtEstimatedCost } = await import('./usage')
+    expect(fmtEstimatedCost(0)).toBe('$0.00')
+    expect(fmtEstimatedCost(-0.5)).toBe('$0.00')
+    expect(fmtEstimatedCost(NaN)).toBe('$0.00')
+    expect(fmtEstimatedCost(Infinity)).toBe('$0.00')
+    expect(fmtEstimatedCost(null)).toBe('$0.00')
+    expect(fmtEstimatedCost(undefined)).toBe('$0.00')
+    expect(fmtEstimatedCost(0.0001)).toBe('<$0.01')
+    expect(fmtEstimatedCost(0.0099)).toBe('<$0.01')
+    expect(fmtEstimatedCost(0.01)).toBe('$0.01')
+    expect(fmtEstimatedCost(0.42)).toBe('$0.42')
+    expect(fmtEstimatedCost(12.8)).toBe('$12.80')
+  })
+})
+
 describe('account quota card list and rate-limit state', () => {
   it('never drops rate_limited, uncached, or not_logged_in accounts from the top quota cards', async () => {
     stubUsageBridge()

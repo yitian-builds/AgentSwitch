@@ -326,6 +326,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
         removeProfile(p.id) // no half-created account
         throw keyError(e)
       }
+      if (p.kind === 'gemini' && p.apiKey) void refreshAccountQuota(p.id)
     }
     broadcast()
     return p.id
@@ -344,14 +345,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
       }
     }
     forgetModels(pid)
+    if (cfg.kind === 'gemini' && cfg.apiKey) void refreshAccountQuota(pid)
     broadcast()
   })
   ipcMain.handle(IPC.profilesUpdate, (_e, id: unknown, patch: Partial<ProfileConfig>) => {
     const pid = assertId(id)
     const before = getConfig(pid)
     const after = updateProfile(pid, patch)
-    if (before.configDir !== after.configDir || JSON.stringify(before.extraEnv) !== JSON.stringify(after.extraEnv)
-      || JSON.stringify(before.apiKey) !== JSON.stringify(after.apiKey)) forgetModels(pid)
+    const endpointChanged = JSON.stringify(before.extraEnv) !== JSON.stringify(after.extraEnv)
+      || JSON.stringify(before.apiKey) !== JSON.stringify(after.apiKey)
+    if (before.configDir !== after.configDir || endpointChanged) forgetModels(pid)
+    if (after.kind === 'gemini' && after.apiKey && endpointChanged) void refreshAccountQuota(pid)
     broadcast()
   })
   ipcMain.handle(IPC.profilesReset, (_e, id: unknown) => {

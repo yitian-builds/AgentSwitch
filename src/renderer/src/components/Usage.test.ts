@@ -364,3 +364,103 @@ describe('DeepSeek balance card display', () => {
     expect(fallback).toContain('billed per use')
   })
 })
+
+describe('Gemini API key card display', () => {
+  const geminiApiProfile: ProfileState = {
+    id: 'gemini-api-1', name: 'Gemini API', kind: 'gemini', configDir: '/tmp/gemini-api-1', imported: false,
+    loginCommand: '', runCommand: 'agy', extraEnv: {}, defaultModel: '', autoApprove: 'cli', createdAt: 0,
+    apiKey: { provider: 'official' },
+    status: 'idle', binaryPath: '/usr/local/bin/agy', loggedIn: true, isManagedDir: true,
+    isGlobalDir: false, resolvedConfigDir: '/tmp/gemini-api-1', sessionStoreKey: 'gemini:/tmp/gemini-api-1',
+    sessionMode: null, installing: false
+  }
+  const now = 1_800_000_000_000
+
+  function renderGeminiApiCard(overrides: Partial<AccountUsage>, profileOverrides?: Partial<ProfileState>) {
+    const baseTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0, runs: 0 }
+    const usage: AccountUsage = {
+      today: baseTotals, week: baseTotals, total: baseTotals, quota: null,
+      quotaError: null, quotaErrorKind: null, quotaErrorResetAt: null, limitedAt: null,
+      ...overrides
+    }
+    return renderToStaticMarkup(createElement(QuotaCard, {
+      p: { ...geminiApiProfile, ...profileOverrides },
+      u: usage,
+      idlest: false,
+      activeGroup: null,
+      onSelectGroup: vi.fn(),
+      forecastAt: now
+    }))
+  }
+
+  it('renders valid badge, today/week estimated cost, check time, and AI Studio link for official API', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const html = renderGeminiApiCard({
+        today: { input: 800, output: 200, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0.004, runs: 2 },
+        week: { input: 50_000, output: 10_000, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0.42, runs: 15 },
+        keyCheck: { status: 'valid', checkedAt: now, isOfficial: true, lastValidAt: now, error: null }
+      })
+      expect(html).toContain('Key valid')
+      expect(html).toContain('&lt;$0.01')
+      expect(html).toContain('$0.42')
+      expect(html).toContain('Estimated cost')
+      expect(html).toContain('Local estimate')
+      expect(html).toContain('Key checked just now')
+      expect(html).toContain('AI Studio usage')
+      expect(html).not.toContain('billed per use')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('renders invalid badge and warning notice when keyCheck status is invalid', () => {
+    const html = renderGeminiApiCard({
+      keyCheck: { status: 'invalid', checkedAt: now, isOfficial: true, lastValidAt: null, error: null }
+    })
+    expect(html).toContain('>Invalid key<')
+    expect(html).toContain('API key is invalid or disabled')
+    expect(html).toContain('AI Studio usage')
+  })
+
+  it('renders amber check-failed badge on network_error without marking key invalid', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const html = renderGeminiApiCard({
+        keyCheck: {
+          status: 'network_error',
+          checkedAt: now,
+          isOfficial: true,
+          lastValidAt: now - 120_000,
+          error: 'Key check timed out'
+        }
+      })
+      expect(html).toContain('>Check failed<')
+      expect(html).toContain('Key check timed out')
+      expect(html).not.toContain('>Invalid key<')
+      expect(html).toContain('AI Studio usage')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('hides AI Studio link and shows neutral note for unsupported third-party gateway', () => {
+    const html = renderGeminiApiCard(
+      { keyCheck: { status: 'unsupported', checkedAt: now, isOfficial: false, lastValidAt: null, error: null } },
+      { extraEnv: { GOOGLE_GEMINI_BASE_URL: 'https://relay.example.com' } }
+    )
+    expect(html).toContain('Auto-check unavailable (third-party gateway)')
+    expect(html).not.toContain('AI Studio usage')
+    expect(html).not.toContain('>Invalid key<')
+  })
+
+  it('safely formats NaN or zero cost as $0.00', () => {
+    const html = renderGeminiApiCard({
+      today: { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: Number.NaN, runs: 1 },
+      week: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0, runs: 0 },
+      keyCheck: { status: 'valid', checkedAt: now, isOfficial: true, lastValidAt: now, error: null }
+    })
+    expect(html).toContain('$0.00')
+    expect(html).not.toContain('NaN')
+  })
+})

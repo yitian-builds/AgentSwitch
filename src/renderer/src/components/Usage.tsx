@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import type { AccountBalance, AccountUsage, AccountWindowLogRequest, AccountWindowLogSummary, BalanceInfo, BankedResets, ModelPrice, PriceRate, ProfileId, ProfileKind, ProfileState, QuotaGroup, QuotaWindow, RequestLogPage, UsageTotals } from '@shared/types'
+import { GEMINI_AI_STUDIO_USAGE_URL, type AccountBalance, type AccountUsage, type AccountWindowLogRequest, type AccountWindowLogSummary, type BalanceInfo, type BankedResets, type GeminiKeyCheck, type ModelPrice, type PriceRate, type ProfileId, type ProfileKind, type ProfileState, type QuotaGroup, type QuotaWindow, type RequestLogPage, type UsageTotals } from '@shared/types'
 import { canUseSubscriptionQuota } from '@shared/providerCapabilities'
 import { activeQuotaLimitResetAt, isProfileRateLimited, isQuotaErrorRateLimitedActive, quotaWindowLimitResetAt } from '@shared/rateLimit'
 import { estimateSevenDayUsage, formatSevenDayEstimateTime, type SevenDayEstimate } from '../lib/sevenDayEstimate'
@@ -14,6 +14,7 @@ import {
   effectiveQuota,
   fmtAgo,
   fmtCost,
+  fmtEstimatedCost,
   fmtReset,
   fmtTokens,
   idlestAccounts,
@@ -29,7 +30,7 @@ import {
   useUsage
 } from '../state/usage'
 import { KindAvatar, Modal, ProfileAvatar } from './common'
-import { IconChevronDown, IconEdit, IconPlus, IconRefresh, Spinner } from './icons'
+import { IconChevronDown, IconEdit, IconExternal, IconPlus, IconRefresh, Spinner } from './icons'
 import { RequestLogView } from './RequestLogView'
 import { SevenDayQuotaDetails } from './SevenDayQuotaDetails'
 
@@ -470,6 +471,21 @@ export function selectDisplayBalances(infos: BalanceInfo[]): BalanceInfo[] {
   return infos.slice(0, 1)
 }
 
+/** Returns true when a Gemini API-key account targets Google's official API endpoint. */
+export function isGeminiOfficialApi(
+  p: Pick<ProfileState, 'apiKey' | 'extraEnv'>,
+  keyCheck?: GeminiKeyCheck | null
+): boolean {
+  if (keyCheck) return keyCheck.isOfficial
+  const raw = p.apiKey?.baseUrl?.trim() || p.extraEnv?.GOOGLE_GEMINI_BASE_URL?.trim() || ''
+  if (!raw) return true
+  try {
+    return new URL(raw).hostname.toLowerCase() === 'generativelanguage.googleapis.com'
+  } catch {
+    return false
+  }
+}
+
 /** One account in the quota grid: 5h / 7d bars, API balance, or local stats when no quota is reported. */
 export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, forecastAt }: {
   p: ProfileState
@@ -509,6 +525,9 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
   const balanceLow = !!balance && isBalanceInsufficient(balance)
   const balanceAuthInvalid = !quota && u?.balanceErrorKind === 'auth_invalid'
   const balanceErrText = !quota ? (balanceAuthInvalid ? t('usage.apiKeyInvalid') : (u?.balanceError ?? null)) : null
+  const isGeminiApiKey = p.kind === 'gemini' && !!p.apiKey && !quota && !balance
+  const keyCheck = isGeminiApiKey ? (u?.keyCheck ?? null) : null
+  const showAiStudioLink = isGeminiApiKey && isGeminiOfficialApi(p, keyCheck)
   const displayBalances = balance ? selectDisplayBalances(balance.balanceInfos) : []
   const grantedBreakdown = displayBalances.filter((info) => balanceValue(info.grantedBalance) > 0)
   const notReadyBadge = p.status === 'uninstalled' || p.status === 'not_logged_in' ? accountBadge(p) : null
@@ -544,6 +563,19 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
                 <span className="shrink-0 rounded-md bg-warn-soft px-1.5 py-px text-[11px] font-medium text-warn">{t('usage.apiKeyInvalid')}</span>
               ) : balanceLow ? (
                 <span className="shrink-0 rounded-md bg-warn-soft px-1.5 py-px text-[11px] font-medium text-warn">{t('usage.balanceLowBadge')}</span>
+              ) : isGeminiApiKey && keyCheck?.status === 'valid' ? (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-ok-soft px-1.5 py-px text-[11px] font-medium text-ok">
+                  <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-ok" />
+                  {t('usage.geminiKeyValid')}
+                </span>
+              ) : isGeminiApiKey && keyCheck?.status === 'invalid' ? (
+                <span className="shrink-0 rounded-md bg-danger-soft px-1.5 py-px text-[11px] font-medium text-danger" title={t('usage.geminiKeyInvalidDesc')}>
+                  {t('usage.geminiKeyInvalid')}
+                </span>
+              ) : isGeminiApiKey && keyCheck?.status === 'network_error' ? (
+                <span className="shrink-0 rounded-md bg-warn-soft px-1.5 py-px text-[11px] font-medium text-warn" title={keyCheck.error ?? t('usage.geminiKeyCheckFailed')}>
+                  {t('usage.geminiKeyCheckFailed')}
+                </span>
               ) : null}
             </div>
             {(u?.planType || u?.email) && (
@@ -638,6 +670,69 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
               {balanceErrText}
             </div>
           )}
+        </>
+      ) : isGeminiApiKey ? (
+        <>
+          <div className="mt-3">
+            <div className="flex items-center justify-between gap-2 text-[11.5px] leading-4 text-ink-3">
+              <span>{t('usage.estimatedCost')}</span>
+              <span className="text-[10.5px] text-ink-3/80">{t('usage.localEstimate')}</span>
+            </div>
+            <div className="mt-1.5 grid grid-cols-2 gap-4 tabular-nums">
+              <div className="min-w-0">
+                <div className="text-[11px] leading-4 text-ink-3">{t('usage.localToday')}</div>
+                <div className="mt-0.5 text-[18px] leading-6 font-semibold tracking-tight text-ink">
+                  {fmtEstimatedCost(u?.today.costUsd)}
+                </div>
+                <div className="mt-0.5 truncate text-[11px] leading-4 text-ink-3">
+                  {fmtTokens(u ? tokenSum(u.today) : 0)} tokens{u && u.today.runs > 0 ? ` · ${t('usage.runCount', { n: u.today.runs })}` : ''}
+                </div>
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] leading-4 text-ink-3">{t('usage.localWeek')}</div>
+                <div className="mt-0.5 text-[18px] leading-6 font-semibold tracking-tight text-ink">
+                  {fmtEstimatedCost(u?.week.costUsd)}
+                </div>
+                <div className="mt-0.5 truncate text-[11px] leading-4 text-ink-3">
+                  {fmtTokens(u ? tokenSum(u.week) : 0)} tokens{u && u.week.runs > 0 ? ` · ${t('usage.runCount', { n: u.week.runs })}` : ''}
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-black/[0.06] pt-2 text-[11px] dark:border-white/[0.08]">
+            <span className="min-w-0 truncate text-ink-3 tabular-nums">
+              {keyCheck?.status === 'unsupported'
+                ? t('usage.geminiKeyUnsupported')
+                : keyCheck?.status === 'network_error' && keyCheck.lastValidAt
+                  ? t('usage.geminiKeyCheckedAgo', { ago: fmtAgo(keyCheck.lastValidAt) })
+                  : keyCheck?.checkedAt
+                    ? t('usage.geminiKeyCheckedAgo', { ago: fmtAgo(keyCheck.checkedAt) })
+                    : t('usage.geminiKeyNotChecked')}
+            </span>
+            {showAiStudioLink && (
+              <button
+                type="button"
+                onClick={() => void window.agentswitch.sys.openExternal(GEMINI_AI_STUDIO_USAGE_URL)}
+                title={GEMINI_AI_STUDIO_USAGE_URL}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-fill hover:text-ink"
+              >
+                <span>{t('usage.aiStudioUsage')}</span>
+                <IconExternal size={12} className="shrink-0 opacity-75" />
+              </button>
+            )}
+          </div>
+          {keyCheck?.status === 'invalid' ? (
+            <div className="mt-1.5 rounded-md bg-danger-soft/80 px-2 py-1 text-[11px] text-danger">
+              {t('usage.geminiKeyInvalidDesc')}
+            </div>
+          ) : keyCheck?.status === 'network_error' ? (
+            <div
+              className="mt-1.5 truncate rounded-md bg-warn-soft/70 px-2 py-1 text-[11px] text-warn tabular-nums select-text"
+              title={keyCheck.error ?? undefined}
+            >
+              {keyCheck.error ? `${t('usage.geminiKeyCheckFailed')} · ${keyCheck.error}` : t('usage.geminiKeyCheckFailed')}
+            </div>
+          ) : null}
         </>
       ) : (
         <>

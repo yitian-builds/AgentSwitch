@@ -166,6 +166,17 @@ export function fmtTokens(v: number): string {
   return String(Math.round(v))
 }
 export const fmtCost = (v: number) => (v >= 100 ? `$${v.toFixed(0)}` : v >= 1 ? `$${v.toFixed(2)}` : `$${v.toFixed(3)}`)
+/**
+ * Formats local estimated API cost for display with `tabular-nums`:
+ *   - 0 / non-finite / negative -> `$0.00`
+ *   - non-zero < $0.01 -> `<$0.01`
+ *   - >= $0.01 -> `$X.XX` (e.g. `$0.42`, `$12.80`)
+ */
+export function fmtEstimatedCost(v: number | null | undefined): string {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return '$0.00'
+  if (v < 0.01) return '<$0.01'
+  return `$${v.toFixed(2)}`
+}
 const pad = (x: number) => String(x).padStart(2, '0')
 /** 16:40 today, 明天 09:00, 11-24 09:00 later. */
 export function fmtReset(ts: number): string {

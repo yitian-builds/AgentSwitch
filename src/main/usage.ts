@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import type { AccountBalance, AccountQuota, AccountUsage, BalanceErrorKind, DailyUsage, ModelPrice, OnlinePriceSource, PriceRate, ProfileConfig, ProfileId, ProfileKind, QuotaErrorKind, QuotaGroup, QuotaReport, QuotaWindow, Usage, UsageSnapshot, UsageTotals } from '@shared/types'
+import type { AccountBalance, AccountQuota, AccountUsage, BalanceErrorKind, DailyUsage, GeminiKeyCheck, ModelPrice, OnlinePriceSource, PriceRate, ProfileConfig, ProfileId, ProfileKind, QuotaErrorKind, QuotaGroup, QuotaReport, QuotaWindow, Usage, UsageSnapshot, UsageTotals } from '@shared/types'
 import { codexRolloutEventModel, runAgent } from './agentRunner'
 import { codexConfigDir, codexDefaultModel, readCodexConfig, resolveRunModel } from './models'
 import { cleanModelName } from '@shared/modelSpec'
@@ -19,6 +19,7 @@ import { claudeSessionLog } from './usageDelta'
 import { buildSpawnSpec, claudeCredentialService, clearProfileKeychainCache, getConfig, hasProfile, isLoggedIn, kindBinaryPath, listConfigs, resolveProfileDir, safeRealpath } from './profiles'
 import { DEEPSEEK, hasSubscriptionQuota } from './apiKey'
 import { fetchDeepSeekBalance, type DeepSeekBalanceFetch } from './deepseekBalance'
+import { checkGeminiApiKey, type GeminiKeyCheckFetch } from './geminiKeyCheck'
 import { readReasonixApiKey, readReasonixBalanceConfig, REASONIX_KEY_ENV } from './reasonix'
 import { secrets } from './secrets'
 import { getBaseEnv } from './shellEnv'
@@ -75,6 +76,7 @@ interface Stats {
 const statsFile = (): string => join(app.getPath('userData'), 'usage-stats.json')
 const quotaFile = (): string => join(app.getPath('userData'), 'quota-cache.json')
 const balanceFile = (): string => join(app.getPath('userData'), 'balance-cache.json')
+const keyCheckFile = (): string => join(app.getPath('userData'), 'key-check-cache.json')
 const accountMetaFile = (): string => join(app.getPath('userData'), 'account-meta-cache.json')
 const pricesFile = (): string => join(app.getPath('userData'), 'prices-cache.v2.json')
 const legacyPricesFile = (): string => join(app.getPath('userData'), 'prices-litellm.json')
@@ -301,6 +303,8 @@ let quotas: Record<ProfileId, AccountQuota> = loadQuota()
 let balances: Record<ProfileId, AccountBalance> = loadBalances()
 const balanceErrors: Record<ProfileId, { kind: BalanceErrorKind; message: string }> = {}
 const balancePending = new Map<ProfileId, { controller: AbortController; request: Promise<boolean> }>()
+let keyChecks: Record<ProfileId, GeminiKeyCheck> = loadKeyChecks()
+const keyCheckPending = new Map<ProfileId, { controller: AbortController; request: Promise<boolean> }>()
 const accountMeta = loadAccountMeta()
 let backfill: UsageSnapshot['backfill'] = 'idle'
 let listener: ((s: UsageSnapshot) => void) | null = null
@@ -363,6 +367,14 @@ function loadBalances(): Record<ProfileId, AccountBalance> {
     return {}
   }
 }
+function loadKeyChecks(): Record<ProfileId, GeminiKeyCheck> {
+  try {
+    const data = JSON.parse(readFileSync(keyCheckFile(), 'utf8'))
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : {}
+  } catch {
+    return {}
+  }
+}
 
 type CachedAccountMeta = AccountMeta & { dir: string }
 function loadAccountMeta(): Map<ProfileId, CachedAccountMeta> {
@@ -409,6 +421,7 @@ function persist(): void {
       writeFileSync(statsFile(), JSON.stringify(stats))
       writeFileSync(quotaFile(), JSON.stringify(quotas, null, 2))
       writeFileSync(balanceFile(), JSON.stringify(balances, null, 2), { mode: 0o600 })
+      writeFileSync(keyCheckFile(), JSON.stringify(keyChecks, null, 2), { mode: 0o600 })
     } catch {
       /* best effort */
     }
@@ -761,6 +774,7 @@ export function snapshot(): UsageSnapshot {
     const quota = dirMatches && identityMatches ? quotas[c.id] ?? null : null
     const balance = dirMatches && identityMatches ? balances[c.id] ?? null : null
     const balErr = balanceErrors[c.id]
+    const keyCheck = isGeminiApiKeyAccount(c) && dirMatches ? keyChecks[c.id] ?? null : null
     const a: AccountUsage = {
       today: zero(),
       week: zero(),
@@ -769,6 +783,7 @@ export function snapshot(): UsageSnapshot {
       balance,
       balanceError: balErr?.message ?? null,
       balanceErrorKind: balErr?.kind ?? null,
+      keyCheck,
       email: c.apiKey ? null : local.email ?? cached?.email ?? null,
       planType: c.apiKey ? null : local.planType ?? cached?.planType ?? normalizePlanType(quota?.plan),
       quotaError: err?.message ?? null,
@@ -997,12 +1012,15 @@ export function clearAccountUsageCache(id: ProfileId, opts?: { keepStats?: boole
   quotaPending.delete(id)
   balancePending.get(id)?.controller.abort()
   balancePending.delete(id)
+  keyCheckPending.get(id)?.controller.abort()
+  keyCheckPending.delete(id)
   claudeProbes.get(id)?.kill(true)
   claudeProbes.delete(id)
   delete quotas[id]
   delete quotaErrors[id]
   delete balances[id]
   delete balanceErrors[id]
+  delete keyChecks[id]
   delete stats.limitedAt[id]
   if (opts?.keepStats) {
     if (hasProfile(id) && getConfig(id).kind === 'codex') codexRolloutCutoff.set(id, Date.now())
@@ -1018,6 +1036,7 @@ export function clearAccountUsageCache(id: ProfileId, opts?: { keepStats?: boole
   if (accountMeta.delete(id)) persistAccountMeta()
   writeFileSync(quotaFile(), JSON.stringify(quotas, null, 2))
   writeFileSync(balanceFile(), JSON.stringify(balances, null, 2), { mode: 0o600 })
+  writeFileSync(keyCheckFile(), JSON.stringify(keyChecks, null, 2), { mode: 0o600 })
   // Convert legacy stats before writing the current format.
   migrate()
   writeFileSync(statsFile(), JSON.stringify(stats))
@@ -1752,6 +1771,59 @@ export function runBackfill(): Promise<void> {
 export const isDeepSeekBalanceAccount = (cfg: ProfileConfig): boolean =>
   cfg.kind === 'reasonix' || cfg.apiKey?.provider === 'deepseek'
 
+export const isGeminiApiKeyAccount = (cfg: ProfileConfig): boolean =>
+  cfg.kind === 'gemini' && !!cfg.apiKey
+
+function resolveGeminiKeyCheckBaseUrl(cfg: ProfileConfig): string | null {
+  return cfg.apiKey?.baseUrl?.trim() || cfg.extraEnv?.GOOGLE_GEMINI_BASE_URL?.trim() || null
+}
+
+export function refreshGeminiKeyCheck(id: ProfileId): Promise<boolean> {
+  if (!hasProfile(id) || quotaPaused.has(id)) return Promise.resolve(false)
+  const cfg = getConfig(id)
+  if (!isGeminiApiKeyAccount(cfg)) return Promise.resolve(false)
+  const pending = keyCheckPending.get(id)
+  if (pending) return pending.request
+  const controller = new AbortController()
+  const dir = safeRealpath(resolveProfileDir(cfg))
+  const request = Promise.resolve().then(async () => {
+    const isCurrent = () => {
+      if (controller.signal.aborted || !hasProfile(id)) return false
+      const current = getConfig(id)
+      return isGeminiApiKeyAccount(current) && safeRealpath(resolveProfileDir(current)) === dir
+    }
+    if (!isCurrent()) return false
+    const apiKey = secrets().get(cfg.id)?.trim() ?? ''
+    if (!apiKey) {
+      if (id in keyChecks) {
+        delete keyChecks[id]
+        changed()
+      }
+      return false
+    }
+    const res = await checkGeminiApiKey({
+      apiKey,
+      baseUrl: resolveGeminiKeyCheckBaseUrl(cfg),
+      fetchFn: net.fetch as unknown as GeminiKeyCheckFetch,
+      signal: controller.signal
+    })
+    if (!res || !isCurrent()) return false
+    const prev = keyChecks[id]
+    if (res.status === 'network_error') {
+      const lastValidAt = prev?.lastValidAt ?? (prev?.status === 'valid' ? prev.checkedAt : null)
+      keyChecks[id] = { ...res, lastValidAt }
+    } else {
+      keyChecks[id] = res
+    }
+    changed()
+    return res.status === 'valid'
+  }).finally(() => {
+    if (keyCheckPending.get(id)?.controller === controller) keyCheckPending.delete(id)
+  })
+  keyCheckPending.set(id, { controller, request })
+  return request
+}
+
 function resolveDeepSeekAccountCredentials(cfg: ProfileConfig): { apiKey: string; baseUrl: string | null } | null {
   if (cfg.kind === 'reasonix') {
     const dir = resolveProfileDir(cfg)
@@ -1842,6 +1914,7 @@ export function refreshAccountQuota(id: ProfileId): Promise<boolean> {
   if (!hasProfile(id)) return Promise.resolve(false)
   const cfg = getConfig(id)
   if (isDeepSeekBalanceAccount(cfg)) return refreshDeepSeekBalance(id)
+  if (isGeminiApiKeyAccount(cfg)) return refreshGeminiKeyCheck(id)
   switch (cfg.kind) {
     case 'claude': return refreshClaudeOauth(id)
     case 'codex': return refreshCodexLive(id)
@@ -1897,8 +1970,9 @@ export async function refreshUsage(probe: boolean): Promise<UsageSnapshot> {
       })
   )
   const deepseekTask = Promise.all(allConfigs.filter(isDeepSeekBalanceAccount).map((c) => refreshDeepSeekBalance(c.id)))
+  const geminiKeyTask = Promise.all(allConfigs.filter(isGeminiApiKeyAccount).map((c) => refreshGeminiKeyCheck(c.id)))
   void syncPrices()
-  await Promise.all([codexTask, agyTask, claudeTask, deepseekTask])
+  await Promise.all([codexTask, agyTask, claudeTask, deepseekTask, geminiKeyTask])
   void runBackfill()
   changed()
   return snapshot()
@@ -1913,6 +1987,10 @@ export function startUsage(): void {
         void refreshDeepSeekBalance(c.id)
         continue
       }
+      if (isGeminiApiKeyAccount(c)) {
+        void refreshGeminiKeyCheck(c.id)
+        continue
+      }
       if (!hasSubscriptionQuota(c)) continue
       // Skip `agy -p /usage` on startup: agy boots its full language server and user MCPs.
       if (c.kind === 'codex' && isLoggedIn(c.id)) void refreshCodexLive(c.id)
@@ -1924,6 +2002,9 @@ export function startUsage(): void {
   setInterval(() => void syncPrices(), 6 * 3600_000)
   setInterval(() => void runBackfill(), 30 * 60_000)
   setInterval(() => {
-    for (const c of listConfigs()) if (isDeepSeekBalanceAccount(c)) void refreshDeepSeekBalance(c.id)
+    for (const c of listConfigs()) {
+      if (isDeepSeekBalanceAccount(c)) void refreshDeepSeekBalance(c.id)
+      else if (isGeminiApiKeyAccount(c)) void refreshGeminiKeyCheck(c.id)
+    }
   }, 15 * 60_000)
 }

@@ -35,6 +35,7 @@ export type ProfileConnect = { apiKey: ApiKeyConfig; key: string } | ReasonixCon
 
 /** Where users create keys (opened from the add-account dialog). */
 const DEEPSEEK_KEY_PAGE = 'https://platform.deepseek.com/api_keys'
+export const GEMINI_AI_STUDIO_USAGE_URL = 'https://aistudio.google.com/usage'
 export const API_KEY_PAGES: Record<ProfileKind | 'deepseek', string> = {
   claude: 'https://platform.claude.com/settings/keys',
   codex: 'https://platform.openai.com/api-keys',
@@ -357,6 +358,19 @@ export interface AccountBalance {
 
 export type BalanceErrorKind = 'auth_invalid' | 'error'
 
+export type GeminiKeyStatus = 'valid' | 'invalid' | 'network_error' | 'unsupported'
+
+export interface GeminiKeyCheck {
+  status: GeminiKeyStatus
+  checkedAt: number
+  /** True when the account targets Google's official Gemini API endpoint. */
+  isOfficial: boolean
+  /** Last timestamp when the key was confirmed valid (preserved across transient network errors). */
+  lastValidAt?: number | null
+  /** Brief redacted error detail when status is 'network_error'. */
+  error?: string | null
+}
+
 export interface AccountUsage {
   email?: string | null
   planType?: string | null
@@ -370,6 +384,8 @@ export interface AccountUsage {
   balanceError?: string | null
   /** Classification of the last balance fetch error. */
   balanceErrorKind?: BalanceErrorKind | null
+  /** Zero-token API key connectivity check (Gemini API-key accounts). */
+  keyCheck?: GeminiKeyCheck | null
   /** Last quota probe error message, if any (cleared on next successful fetch). */
   quotaError?: string | null
   /** Classification of the last quota probe error ('rate_limited' on 429 / quota-exhausted). */
