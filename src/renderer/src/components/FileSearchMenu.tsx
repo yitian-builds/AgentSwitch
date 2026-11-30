@@ -45,7 +45,7 @@ export function FileSearchMenu({
   }, [active, items])
   const label = t('wb.fileSearch')
   return (
-    <div className={popover + ' flex max-h-[380px] w-[460px] max-w-full flex-col'} onMouseDown={(event) => event.preventDefault()}>
+    <div className={popover + ' flex max-h-[380px] w-fit min-w-[320px] max-w-[min(560px,100%,calc(100vw-32px))] flex-col'} onMouseDown={(event) => event.preventDefault()}>
       <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">
         <IconFile size={13} aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{label}</span>

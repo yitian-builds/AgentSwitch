@@ -146,9 +146,9 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
     <Modal onClose={onClose} width={640}>
       <div className="flex items-center gap-3.5 border-b border-hairline px-7 py-5">
         <ProfileAvatar profile={profile} size={36} />
-        <div className="flex-1">
-          <div className="text-[17px] font-semibold text-ink">{profile.name}</div>
-          <div className="text-[13px] text-ink-2">{t('cfg.subtitle', { cli: KIND_META[profile.kind].cli })}{profile.imported ? t('cfg.imported') : ''}</div>
+        <div className="min-w-0 flex-1">
+          <div className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{profile.name}</div>
+          <div className="min-w-0 text-[13px] break-words [overflow-wrap:anywhere] text-ink-2">{t('cfg.subtitle', { cli: KIND_META[profile.kind].cli })}{profile.imported ? t('cfg.imported') : ''}</div>
         </div>
         <button className="rounded-full p-1.5 text-ink-3 hover:bg-fill hover:text-ink" onClick={onClose}>
           <IconX size={16} />
@@ -263,7 +263,7 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
             </button>
           </div>
           {defSpec.opt?.efforts && defSpec.opt.efforts.length > 1 && (
-            <div className="-mx-2 mt-3 w-[340px]">
+            <div className="-mx-2 mt-3 w-full max-w-[340px]">
               <EffortBar reasonix={caps.supportsDisabledEffort} opt={defSpec.opt} effort={defSpec.effort} onChange={(e) => defSpec.model && set('defaultModel', withEffort(defSpec.opt, defSpec.model, e) ?? '')} />
             </div>
           )}

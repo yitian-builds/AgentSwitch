@@ -107,7 +107,7 @@ export function SevenDayQuotaDetails({ estimate, summary, now, children }: {
       </button>
       {open && createPortal(
         <div ref={panel} id={id} role="region" aria-labelledby={`${id}-title`}
-          className="no-drag fixed z-[70] w-[288px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl border border-editor-hairline bg-elevated px-3 py-2.5 text-[12px] leading-[1.5] tabular-nums shadow-[0_12px_32px_rgba(0,0,0,0.16)]"
+          className="no-drag fixed z-[70] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] overflow-y-auto rounded-xl border border-editor-hairline bg-elevated px-3 py-2.5 text-[12px] leading-[1.5] tabular-nums shadow-[0_12px_32px_rgba(0,0,0,0.16)]"
           style={position} onPointerEnter={cancelHide} onPointerLeave={leave}>
           <p id={`${id}-title`} className="font-medium text-ink">{describeEstimate(estimate, now)}</p>
           {summary && (

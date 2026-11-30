@@ -1226,10 +1226,10 @@ function RewindDialog({
   const blockedRestore = restoreFiles && hasUnavailable
 
   return (
-    <Modal onClose={onClose} width={460} escClose={!loading} closeOnCmdW={!loading}>
+    <Modal onClose={onClose} escClose={!loading} closeOnCmdW={!loading}>
       <div className="p-6" role="dialog" aria-modal="true">
-        <h2 className="text-[17px] font-semibold text-ink">{t('rewind.title')}</h2>
-        <p className="mt-2 text-[13.5px] leading-relaxed text-ink-2">{t('rewind.desc', { n: turnsCount })}</p>
+        <h2 className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('rewind.title')}</h2>
+        <p className="mt-2 min-w-0 text-[13.5px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">{t('rewind.desc', { n: turnsCount })}</p>
 
         {loading && !plan && !error && (
           <div className="mt-4 flex items-center gap-2 text-[13px] text-ink-3">
@@ -1262,7 +1262,7 @@ function RewindDialog({
           </div>
         )}
 
-        {error && <div className="mt-3 rounded-xl bg-danger-soft px-3 py-2 text-[12.5px] text-danger">{error}</div>}
+        {error && <div className="mt-3 min-w-0 rounded-xl bg-danger-soft px-3 py-2 text-[12.5px] break-words [overflow-wrap:anywhere] text-danger">{error}</div>}
 
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" className={btnSecondary} disabled={loading} onClick={onClose}>
@@ -1306,7 +1306,7 @@ function ParticipantsButton({ participants, driverId, onChange }: { participants
         <IconChevronDown size={13} className="hidden text-ink-3 @min-[420px]:block" />
       </button>
       {open && (
-        <div className={popover + ' absolute top-full right-1 z-30 mt-1 w-72 @min-[520px]:right-0'}>
+        <div className={popover + ' absolute top-full right-1 z-30 mt-1 w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] @min-[520px]:right-0'}>
           <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t('wb.participantsTitle')}</div>
           {accounts.map((p) => {
             const signedIn = isSignedIn(p)
@@ -1822,7 +1822,7 @@ function DriverPicker({ driver, onPick }: { driver: ProfileState | null; onPick:
         <IconChevronDown size={13} className="text-ink-3" />
       </button>
       {open && (
-        <div className={popover + ' absolute bottom-10 left-0 z-30 w-64'}>
+        <div className={popover + ' absolute bottom-10 left-0 z-30 w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))]'}>
           <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t('wb.driverAccount')}</div>
           {accounts.map((p) => (
             <AccountRow
@@ -1857,7 +1857,7 @@ function ModelRow({ m, active, hot, onClick, onHover }: { m: { id: string; label
       className={`flex w-full items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left transition-colors ${active || hot ? 'bg-accent/10' : 'hover:bg-black/[0.04]'}`}
     >
       <span className="min-w-0 flex-1">
-        <span className="block text-[14px] leading-5 break-words text-ink">{m.label}</span>
+        <span className="block text-[14px] leading-5 break-words [overflow-wrap:anywhere] text-ink">{m.label}</span>
         {m.label !== m.id && <span className="block truncate font-mono text-[10.5px] leading-4 text-ink-3/70">{m.id}</span>}
       </span>
       {active && <IconCheck size={15} className="shrink-0 text-accent" />}
@@ -1907,7 +1907,7 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
         <IconChevronDown size={12} className="shrink-0 text-ink-3" />
       </button>
       {open && (
-        <div className={popover + ' absolute bottom-9 left-0 z-30 flex max-h-[480px] w-80 flex-col'}>
+        <div className={popover + ' absolute bottom-9 left-0 z-30 flex max-h-[480px] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] flex-col'}>
           <div className="flex items-center gap-2 px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">
             <span className="min-w-0 flex-1 truncate">{t('wb.subModelOf', { name: account.name })}</span>
             <button onClick={refresh} disabled={loading} className="flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-black/[0.05] hover:text-ink disabled:opacity-60" title={t('wb.refetchModels')}>
@@ -2883,8 +2883,8 @@ function Composer({
           </div>
         )}
         {mention && (
-          <div className={`absolute bottom-full left-0 z-30 mb-2 flex items-end gap-2 ${expanded ? '[&>div]:max-h-[min(400px,calc(50dvh-4.5rem))] [&>div]:min-w-0' : ''}`}>
-            <div className={popover + ' max-h-[min(400px,calc(100dvh-12rem))] w-72 overflow-y-auto overscroll-contain'}>
+          <div className={`absolute bottom-full left-0 z-30 mb-2 flex max-w-[calc(100vw-32px)] items-end gap-2 ${expanded ? '[&>div]:max-h-[min(400px,calc(50dvh-4.5rem))] [&>div]:min-w-0' : ''}`}>
+            <div className={popover + ' max-h-[min(400px,calc(100dvh-12rem))] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] overflow-y-auto overscroll-contain'}>
               <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">
                 <IconAt size={13} /> {t('wb.inviteModels')} <span className="ml-auto">{t('wb.pickSubHint')}</span>
               </div>
@@ -2923,7 +2923,7 @@ function Composer({
               const hot = opts[mention.subIndex]
               const hotOpt = hot ? (findModel(hot, p.id)?.opt ?? null) : null
               return (
-                <div className={popover + ' flex max-h-[400px] w-80 flex-col'}>
+                <div className={popover + ' flex max-h-[400px] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] flex-col'}>
                   <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t('wb.subModelsOf', { name: p.name })}</div>
                   <EffortBar reasonix={getProviderCapabilities(p.kind).supportsDisabledEffort} opt={hotOpt} effort={subEffort} onChange={setSubEffort} />
                   <div className="min-h-0 flex-1 overflow-y-auto">

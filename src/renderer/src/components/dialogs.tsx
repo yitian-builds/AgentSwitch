@@ -92,7 +92,7 @@ function StandardAccountModal({ kind }: { kind: StandardKind }) {
   }
 
   return (
-    <Modal onClose={closeAddAccount} width={440}>
+    <Modal onClose={closeAddAccount}>
       <form
         className="p-7"
         onSubmit={(e) => {
@@ -102,9 +102,9 @@ function StandardAccountModal({ kind }: { kind: StandardKind }) {
       >
         <div className="flex items-start gap-3.5">
           <KindAvatar kind={kind} size={44} />
-          <div className="flex-1 pt-0.5">
-            <div className="text-[20px] leading-6 font-semibold tracking-tight text-ink">{t('add.title', { name: meta.name })}</div>
-            <div className="mt-1 text-[14px] leading-relaxed text-ink-2">{t('add.desc')}</div>
+          <div className="min-w-0 flex-1 pt-0.5">
+            <div className="min-w-0 text-[20px] leading-snug font-semibold tracking-tight break-words [overflow-wrap:anywhere] text-ink">{t('add.title', { name: meta.name })}</div>
+            <div className="mt-1 min-w-0 text-[14px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">{t('add.desc')}</div>
           </div>
           <button type="button" className="rounded-full p-1.5 text-ink-3 hover:bg-fill hover:text-ink" onClick={closeAddAccount}>
             <IconX size={16} />
@@ -176,7 +176,7 @@ function StandardAccountModal({ kind }: { kind: StandardKind }) {
           <div className="mt-1.5 text-[12px] text-ink-3">{t('add.nameHint')}</div>
         </div>
 
-        {error && <div className="mt-4 rounded-xl bg-danger-soft px-4 py-3 text-[13px] leading-relaxed text-danger">{error}</div>}
+        {error && <div className="mt-4 min-w-0 rounded-xl bg-danger-soft px-4 py-3 text-[13px] leading-relaxed break-words [overflow-wrap:anywhere] text-danger">{error}</div>}
 
         {!installed && (
           <div className="mt-4 rounded-xl bg-warn-soft px-4 py-3 text-[13px] leading-relaxed text-warn">
@@ -248,7 +248,7 @@ function ReasonixAccountModal() {
   }
 
   return (
-    <Modal onClose={closeAddAccount} width={440}>
+    <Modal onClose={closeAddAccount}>
       <form
         className="p-7"
         onSubmit={(e) => {
@@ -258,7 +258,7 @@ function ReasonixAccountModal() {
       >
         <div className="flex items-center gap-3.5">
           <KindAvatar kind="reasonix" size={44} />
-          <h2 className="flex-1 text-[20px] font-semibold text-ink">{t('add.title', { name: 'Reasonix' })}</h2>
+          <h2 className="min-w-0 flex-1 text-[20px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('add.title', { name: 'Reasonix' })}</h2>
           <button type="button" className={btnGhost} onClick={closeAddAccount} aria-label={t('common.close')}><IconX size={16} /></button>
         </div>
         <fieldset className="mt-5 space-y-1">
@@ -320,7 +320,7 @@ function ReasonixAccountModal() {
             </label>
           </div>
         )}
-        {error && <p role="alert" className="mt-4 text-[13px] text-danger">{error}</p>}
+        {error && <p role="alert" className="mt-4 min-w-0 text-[13px] break-words [overflow-wrap:anywhere] text-danger">{error}</p>}
         {!installed && (
           <div className="mt-4 rounded-xl bg-warn-soft px-4 py-3 text-[13px] text-warn">
             <p>{t('add.notInstalled', { cli: 'reasonix' })}</p>
@@ -362,7 +362,7 @@ export function ChangeKeyModal({ profile, onClose }: { profile: ProfileState; on
     }
   }
   return (
-    <Modal onClose={onClose} width={420}>
+    <Modal onClose={onClose}>
       <form
         className="p-7"
         onSubmit={(e) => {
@@ -372,9 +372,9 @@ export function ChangeKeyModal({ profile, onClose }: { profile: ProfileState; on
       >
         <div className="flex items-start gap-3.5">
           <ProfileAvatar profile={profile} size={36} />
-          <div className="flex-1">
-            <div className="text-[17px] font-semibold text-ink">{t('apikey.changeTitle', { name: profile.name })}</div>
-            <div className="mt-1 text-[13px] leading-relaxed text-ink-2">{t(canUseOAuthLogin(profile.kind) ? 'apikey.changeDesc' : 'reasonix.plaintext')}</div>
+          <div className="min-w-0 flex-1">
+            <div className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('apikey.changeTitle', { name: profile.name })}</div>
+            <div className="mt-1 min-w-0 text-[13px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">{t(canUseOAuthLogin(profile.kind) ? 'apikey.changeDesc' : 'reasonix.plaintext')}</div>
           </div>
         </div>
         <div className="mt-5">
@@ -397,7 +397,7 @@ export function ChangeKeyModal({ profile, onClose }: { profile: ProfileState; on
             spellCheck={false}
           />
         </div>
-        {error && <div className="mt-3 text-[13px] text-danger">{error}</div>}
+        {error && <div className="mt-3 min-w-0 text-[13px] break-words [overflow-wrap:anywhere] text-danger">{error}</div>}
         <div className="mt-6 flex justify-end gap-2.5">
           <button type="button" className={btnSecondary} onClick={onClose}>
             {t('common.cancel')}
@@ -420,10 +420,10 @@ export function ConfirmDialog() {
   }, [c])
   if (!c) return null
   return (
-    <Modal onClose={() => c.resolve(false)} width={400} native={c.native} label={c.title}>
+    <Modal onClose={() => c.resolve(false)} native={c.native} label={c.title}>
       <div className="p-7">
-        <div className="text-[17px] font-semibold text-ink">{c.title}</div>
-        <div className="mt-2 text-[14px] leading-relaxed text-ink-2">{c.message}</div>
+        <div className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{c.title}</div>
+        <div className="mt-2 min-w-0 text-[14px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">{c.message}</div>
         {c.option && (
           <label className="mt-4 flex cursor-default items-start gap-2.5 rounded-xl bg-fill px-3 py-2.5">
             <input
@@ -435,9 +435,9 @@ export function ConfirmDialog() {
                 c.option!.onChange(e.target.checked)
               }}
             />
-            <span>
-              <span className="block text-[13px] font-medium text-ink">{c.option.label}</span>
-              {c.option.hint && <span className="mt-0.5 block text-[12px] leading-relaxed text-ink-3">{c.option.hint}</span>}
+            <span className="min-w-0 flex-1">
+              <span className="block text-[13px] font-medium break-words [overflow-wrap:anywhere] text-ink">{c.option.label}</span>
+              {c.option.hint && <span className="mt-0.5 block text-[12px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-3">{c.option.hint}</span>}
             </span>
           </label>
         )}
@@ -495,7 +495,7 @@ export function CliConfigModal({ kind }: { kind: ProfileKind }) {
         <div>
           <div className="mb-1.5 text-[13px] font-medium text-ink">{t('cli.binary')}</div>
           <input className={mono} value={binary} onChange={(e) => setBinary(e.target.value)} />
-          <div className="mt-1.5 text-[12px] text-ink-3">{t('cli.binaryHint')}{k.binaryPath ? t('cli.binaryCurrent', { path: k.binaryPath }) : ''}</div>
+          <div className="mt-1.5 min-w-0 text-[12px] break-words [overflow-wrap:anywhere] text-ink-3">{t('cli.binaryHint')}{k.binaryPath ? t('cli.binaryCurrent', { path: k.binaryPath }) : ''}</div>
         </div>
         <div>
           <div className="mb-1.5 text-[13px] font-medium text-ink">{t('cli.installCmd')}</div>

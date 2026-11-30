@@ -4,6 +4,7 @@ import type { EditorDirEntry } from '@shared/editor'
 import type { FileChange } from '@shared/types'
 import { normalizedFilePathKey } from '@shared/fileResolve'
 import { useEscape } from '../lib/escStack'
+import { clampMenuPosition } from '../lib/floatingPosition'
 import { gitFileStatusTone } from '../lib/ui'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
 import { useApp } from '../state/AppContext'
@@ -80,9 +81,17 @@ export function EditorFileTree({
   useLayoutEffect(() => {
     const el = menuRef.current
     if (!menu || !el) return
-    const margin = 6
-    el.style.left = Math.max(margin, Math.min(menu.x, window.innerWidth - el.offsetWidth - margin)) + 'px'
-    el.style.top = Math.max(margin, Math.min(menu.y, window.innerHeight - el.offsetHeight - margin)) + 'px'
+    const pos = clampMenuPosition({
+      anchorX: menu.x,
+      anchorY: menu.y,
+      menuWidth: el.offsetWidth,
+      menuHeight: el.offsetHeight,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      margin: 8
+    })
+    el.style.left = `${pos.left}px`
+    el.style.top = `${pos.top}px`
     el.querySelector('button')?.focus({ preventScroll: true })
   }, [menu])
 
@@ -441,7 +450,7 @@ export function EditorFileTree({
         onResize={onResizeWidth} onReset={onResetWidth} />
       {menu && createPortal(
         <div ref={menuRef} role="menu" aria-label={t('editor.fileActions')} data-editor-panel
-          className="no-drag fixed z-[80] w-52 rounded-lg border border-editor-hairline bg-editor-elevated p-1 shadow-[0_8px_24px_rgba(0,0,0,0.16)]"
+          className="no-drag fixed z-[80] w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] rounded-lg border border-editor-hairline bg-editor-elevated p-1 shadow-[0_8px_24px_rgba(0,0,0,0.16)]"
           onContextMenu={(event) => event.preventDefault()}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) closeMenu(false)
@@ -459,14 +468,14 @@ export function EditorFileTree({
             items[(index + items.length + (event.key === 'ArrowDown' ? 1 : -1)) % items.length]?.focus()
           }}
         >
-          <button type="button" role="menuitem" className={menuItem} onClick={() => void runMenuAction('copy')}>
-            <IconCopy size={13} />{t('editor.copyRelPath')}
+          <button type="button" role="menuitem" title={t('editor.copyRelPath')} className={menuItem + ' whitespace-nowrap'} onClick={() => void runMenuAction('copy')}>
+            <IconCopy size={13} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{t('editor.copyRelPath')}</span>
           </button>
-          <button type="button" role="menuitem" className={menuItem} onClick={() => void runMenuAction('revealInFinder')}>
-            <IconFolder size={13} />{t('common.showInFinder')}
+          <button type="button" role="menuitem" title={t('common.showInFinder')} className={menuItem + ' whitespace-nowrap'} onClick={() => void runMenuAction('revealInFinder')}>
+            <IconFolder size={13} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{t('common.showInFinder')}</span>
           </button>
-          {!menu.entry.isDirectory && <button type="button" role="menuitem" className={menuItem} onClick={() => void runMenuAction('openExternal')}>
-            <IconExternal size={13} />{t('editor.openExternal')}
+          {!menu.entry.isDirectory && <button type="button" role="menuitem" title={t('editor.openExternal')} className={menuItem + ' whitespace-nowrap'} onClick={() => void runMenuAction('openExternal')}>
+            <IconExternal size={13} className="shrink-0" /><span className="min-w-0 flex-1 truncate">{t('editor.openExternal')}</span>
           </button>}
         </div>,
         document.body

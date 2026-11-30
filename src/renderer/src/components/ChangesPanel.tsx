@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { FileChange, FileChanges, GitCommitFile, GitStashDetail, GitStashEntry, GitStatus } from '@shared/types'
 import { buildChangesTree, splitStagedUnstaged, type ChangesTreeNode, type ChangesViewMode } from '../lib/changesTree'
 import { useEscape } from '../lib/escStack'
+import { clampMenuPosition } from '../lib/floatingPosition'
 import { EDITOR_CHAT_MIN_W } from '../lib/editorLayout'
 import type { Thread } from '../state/chat'
 import { fmtAgo, t } from '../state/i18n'
@@ -507,15 +508,44 @@ function FileContextMenu({ actions, point, close }: {
   point: { x: number; y: number }
   close: () => void
 }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   useEscape(close, true)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const fit = () => {
+      setPos(
+        clampMenuPosition({
+          anchorX: point.x,
+          anchorY: point.y,
+          menuWidth: el.offsetWidth,
+          menuHeight: el.offsetHeight,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          margin: 8
+        })
+      )
+    }
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [point.x, point.y, actions.length])
   return createPortal(
     <div className="fixed inset-0 z-40" onMouseDown={close} onContextMenu={(e) => { e.preventDefault(); close() }}>
-      <div className="absolute w-60 rounded-lg border border-editor-hairline bg-elevated p-1 shadow-lg"
-        style={{ left: point.x, top: point.y }} onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        ref={ref}
+        role="menu"
+        className="fixed w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] rounded-lg border border-editor-hairline bg-elevated p-1 shadow-lg"
+        style={{ left: pos?.left ?? point.x, top: pos?.top ?? point.y, visibility: pos ? 'visible' : 'hidden' }}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         {actions.map(({ label, run, destructive }, index) => (
-          <button key={label} type="button" autoFocus={index === 0}
-            className={gitButton + ` block min-h-7 w-full text-left ${destructive ? 'text-danger!' : ''}`}
-            onClick={() => { close(); run() }}>{label}</button>
+          <button key={label} type="button" role="menuitem" autoFocus={index === 0} title={label}
+            className={gitButton + ` flex min-h-7 w-full min-w-0 items-center text-left ${destructive ? 'text-danger!' : ''}`}
+            onClick={() => { close(); run() }}>
+            <span className="min-w-0 flex-1 truncate whitespace-nowrap">{label}</span>
+          </button>
         ))}
       </div>
     </div>,

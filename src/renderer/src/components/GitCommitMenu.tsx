@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { GitGraphCommit, GitResetMode } from '@shared/types'
 import { useLayer } from '../lib/escStack'
+import { clampMenuPosition } from '../lib/floatingPosition'
 import { btnPrimary, btnSecondary } from '../lib/ui'
 import { useApp } from '../state/AppContext'
 import { t } from '../state/i18n'
@@ -33,8 +34,17 @@ export function GitCommitMenu({ dir, tools, selection, host, onClose, onBranchFo
     const el = menu.current
     if (!el) return
     const fit = () => {
-      el.style.left = Math.max(8, Math.min(x, window.innerWidth - el.offsetWidth - 8)) + 'px'
-      el.style.top = Math.max(8, Math.min(y, window.innerHeight - el.offsetHeight - 8)) + 'px'
+      const pos = clampMenuPosition({
+        anchorX: x,
+        anchorY: y,
+        menuWidth: el.offsetWidth,
+        menuHeight: el.offsetHeight,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        margin: 8
+      })
+      el.style.left = `${pos.left}px`
+      el.style.top = `${pos.top}px`
     }
     const dismiss = (event: PointerEvent) => {
       if (!el.contains(event.target as Node)) onClose()
@@ -70,14 +80,14 @@ export function GitCommitMenu({ dir, tools, selection, host, onClose, onBranchFo
     await tools.run({ kind: 'reset', mode, hash: commit.hash })
   }
   const item = (label: string, action: () => void, disabled = false, destructive = false) => (
-    <button role="menuitem" type="button" key={label} tabIndex={-1} disabled={disabled} onClick={() => { close(); action() }}
-      className={`block w-full rounded-md px-2 py-1.5 text-left text-[12px] focus-visible:bg-surface-2 focus-visible:outline-none hover:bg-surface-2 disabled:opacity-45 ${destructive ? 'text-danger' : 'text-ink'}`}>
-      {label}
+    <button role="menuitem" type="button" key={label} tabIndex={-1} disabled={disabled} title={label} onClick={() => { close(); action() }}
+      className={`flex w-full min-w-0 items-center rounded-md px-2 py-1.5 text-left text-[12px] focus-visible:bg-surface-2 focus-visible:outline-none hover:bg-surface-2 disabled:opacity-45 ${destructive ? 'text-danger' : 'text-ink'}`}>
+      <span className="min-w-0 flex-1 truncate whitespace-nowrap">{label}</span>
     </button>
   )
   return createPortal(
     <div role="menu" aria-label={t('git.commitActions', { hash: commit.shortHash })} ref={menu}
-      className="fixed z-10 max-h-[calc(100vh-16px)] w-max max-w-[calc(100vw-16px)] overflow-y-auto rounded-lg border border-editor-hairline bg-elevated p-1 shadow-lg"
+      className="fixed z-10 max-h-[calc(100vh-16px)] w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] overflow-y-auto rounded-lg border border-editor-hairline bg-elevated p-1 shadow-lg"
       onContextMenu={(event) => event.preventDefault()}
       onKeyDown={(event) => {
         if (event.key === 'Tab') {
@@ -117,13 +127,13 @@ export function GitBranchFromCommitForm({ commit, disabled, run, onClose }: {
 }) {
   const [name, setName] = useState('')
   return (
-    <Modal width={400} onClose={onClose}>
+    <Modal onClose={onClose}>
       <form className="space-y-3 p-5" onSubmit={async (event) => {
         event.preventDefault()
         if (disabled || !name.trim()) return
         if ((await run({ kind: 'createBranch', name: name.trim(), startPoint: commit.hash })).ok) onClose()
       }}>
-        <h2 className="text-[16px] font-semibold">{t('git.branchBase', { name: commit.shortHash })}</h2>
+        <h2 className="min-w-0 text-[16px] leading-snug font-semibold break-words [overflow-wrap:anywhere]">{t('git.branchBase', { name: commit.shortHash })}</h2>
         <label className="block space-y-1 text-[12px] text-ink-2">{t('git.branchName')}
           <input className={gitInput} value={name} onChange={(event) => setName(event.target.value)} autoFocus required />
         </label>

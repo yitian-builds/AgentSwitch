@@ -377,19 +377,21 @@ function RowMenu({ items }: { items: { label: string; run: () => void; destructi
         </svg>
       </button>
       {open && (
-        <div className="absolute top-9 right-0 z-20 w-44 rounded-xl border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
+        <div role="menu" className="absolute top-9 right-0 z-20 w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] rounded-xl border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
           {items.map((it, i) => (
             <div key={it.label}>
               {it.destructive && i > 0 && <div className="mx-2 my-1 h-px bg-hairline" />}
               <button
+                role="menuitem"
+                title={it.label}
                 disabled={it.disabled}
-                className={`flex h-8 w-full items-center rounded-md px-2.5 text-left text-[13px] disabled:opacity-40 ${it.destructive ? 'text-danger hover:bg-danger-soft' : 'text-ink enabled:hover:bg-accent enabled:hover:text-white'}`}
+                className={`flex h-8 w-full min-w-0 items-center rounded-md px-2.5 text-left text-[13px] disabled:opacity-40 ${it.destructive ? 'text-danger hover:bg-danger-soft' : 'text-ink enabled:hover:bg-accent enabled:hover:text-white'}`}
                 onClick={() => {
                   setOpen(false)
                   it.run()
                 }}
               >
-                {it.label}
+                <span className="min-w-0 flex-1 truncate whitespace-nowrap">{it.label}</span>
               </button>
             </div>
           ))}

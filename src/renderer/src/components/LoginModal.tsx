@@ -286,7 +286,7 @@ export function LoginModal({ profileId }: { profileId: ProfileId }) {
   if (drawer.open) {
     return (
       <div
-        className="fixed right-5 z-50 w-[440px] overflow-y-auto rounded-xl border border-editor-hairline bg-elevated shadow-[0_24px_64px_rgba(0,0,0,0.18)]"
+        className="fixed right-5 z-50 w-fit min-w-[min(400px,calc(100vw-40px))] max-w-[min(560px,calc(100vw-40px))] overflow-y-auto rounded-xl border border-editor-hairline bg-elevated shadow-[0_24px_64px_rgba(0,0,0,0.18)]"
         style={{ bottom: drawerHeight + 20, maxHeight: `calc(100vh - ${drawerHeight + 40}px)` }}
       >
         {body}
@@ -294,7 +294,7 @@ export function LoginModal({ profileId }: { profileId: ProfileId }) {
     )
   }
   return (
-    <Modal onClose={cancel} width={500} escClose={false} closeOnCmdW={true} backdropClose={false}>
+    <Modal onClose={cancel} escClose={false} closeOnCmdW={true} backdropClose={false}>
       {body}
     </Modal>
   )

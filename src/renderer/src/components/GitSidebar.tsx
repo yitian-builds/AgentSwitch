@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { GitBranch, GitMutation, GitRemote, GitStashEntry, GitTag } from '@shared/types'
 import { useEscape } from '../lib/escStack'
+import { clampMenuPosition } from '../lib/floatingPosition'
 import { buildBranchTree, filterBranches, type BranchTreeNode, type BranchViewMode } from '../lib/gitBranches'
 import {
   buildLocalBranchMenuItems,
@@ -248,11 +249,7 @@ export function GitSidebar({
     const rect = event.currentTarget.getBoundingClientRect()
     const x = event.type === 'contextmenu' ? event.clientX : rect.right
     const y = event.type === 'contextmenu' ? event.clientY : rect.bottom + 2
-    setMenu({
-      target,
-      x: Math.max(8, Math.min(x, window.innerWidth - 230)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 260))
-    })
+    setMenu({ target, x, y })
   }
 
   const runContextAction = async (id: GitSidebarActionId) => {
@@ -799,7 +796,29 @@ function SidebarContextMenu({
   onSelect: (id: GitSidebarActionId) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   useEscape(onClose, true)
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const fit = () => {
+      setPos(
+        clampMenuPosition({
+          anchorX: menu.x,
+          anchorY: menu.y,
+          menuWidth: el.offsetWidth,
+          menuHeight: el.offsetHeight,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          margin: 8
+        })
+      )
+    }
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [menu.x, menu.y, menu.target])
 
   useEffect(() => {
     const onDown = (event: globalThis.MouseEvent) => {
@@ -866,28 +885,36 @@ function SidebarContextMenu({
     <div
       ref={ref}
       role="menu"
-      style={{ left: menu.x, top: menu.y }}
-      className="fixed z-50 min-w-[196px] max-w-[260px] rounded-lg border border-hairline bg-elevated p-1 text-[12px] shadow-[0_10px_28px_rgba(0,0,0,0.16)]"
+      style={{
+        left: pos?.left ?? menu.x,
+        top: pos?.top ?? menu.y,
+        visibility: pos ? 'visible' : 'hidden'
+      }}
+      className="fixed z-50 w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] rounded-lg border border-hairline bg-elevated p-1 text-[12px] shadow-[0_10px_28px_rgba(0,0,0,0.16)]"
     >
       {items.map((entry, idx) =>
         entry.kind === 'divider' ? (
           <div key={`div:${idx}`} className="my-1 h-px bg-hairline" />
-        ) : (
-          <button
-            key={entry.id}
-            type="button"
-            role="menuitem"
-            disabled={isActionDisabled(entry.id)}
-            onClick={() => onSelect(entry.id)}
-            className={`flex w-full items-center rounded-md px-2.5 py-1.5 text-left transition-colors disabled:opacity-40 ${
-              entry.destructive
-                ? 'text-danger hover:bg-danger-soft'
-                : 'text-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
-            }`}
-          >
-            <span className="truncate">{labelFor(entry.id)}</span>
-          </button>
-        )
+        ) : (() => {
+          const text = labelFor(entry.id)
+          return (
+            <button
+              key={entry.id}
+              type="button"
+              role="menuitem"
+              title={text}
+              disabled={isActionDisabled(entry.id)}
+              onClick={() => onSelect(entry.id)}
+              className={`flex w-full min-w-0 items-center rounded-md px-2.5 py-1.5 text-left transition-colors disabled:opacity-40 ${
+                entry.destructive
+                  ? 'text-danger hover:bg-danger-soft'
+                  : 'text-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+              }`}
+            >
+              <span className="min-w-0 flex-1 truncate whitespace-nowrap">{text}</span>
+            </button>
+          )
+        })()
       )}
     </div>,
     document.body

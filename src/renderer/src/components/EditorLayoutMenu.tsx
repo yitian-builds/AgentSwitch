@@ -49,7 +49,7 @@ export function EditorLayoutMenu({ dockPosition, treePosition, onDock, onTree }:
       className="no-drag flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-ink hover:bg-fill focus-visible:bg-fill"
       onClick={() => { choose(); close() }}>
       <Icon size={14} className="shrink-0 text-ink-3" />
-      <span className="min-w-0 flex-1">{t(label)}</span>
+      <span className="min-w-0 flex-1 truncate whitespace-nowrap">{t(label)}</span>
       {selected && <IconCheck size={13} className="shrink-0 text-accent" />}
     </button>
   )
@@ -65,7 +65,7 @@ export function EditorLayoutMenu({ dockPosition, treePosition, onDock, onTree }:
         <IconLayout size={15} />
       </button>
       {open && (
-        <div className={`no-drag absolute right-1 z-30 w-[min(192px,calc(100%-8px))] overflow-y-auto rounded-lg border border-editor-hairline bg-editor-elevated p-1
+        <div className={`no-drag absolute right-1 z-30 w-fit min-w-[200px] max-w-[min(320px,calc(100vw-24px))] overflow-y-auto rounded-lg border border-editor-hairline bg-editor-elevated p-1
           shadow-[0_8px_24px_rgba(0,0,0,0.16)] ${dockPosition === 'bottom'
             ? 'bottom-full mb-1 max-h-[200px]' : 'top-full mt-1 max-h-[min(300px,calc(100vh-64px))]'}`}>
           <div role="group" aria-label={t('editor.layoutPanelGroup')}>

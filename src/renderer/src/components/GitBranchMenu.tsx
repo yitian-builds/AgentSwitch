@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { GitBranch, GitMutation, GitPullStrategy, GitStatus } from '@shared/types'
 import { useEscape } from '../lib/escStack'
+import { clampAnchoredPopoverPosition } from '../lib/floatingPosition'
 import { desktopToolbarButton } from '../lib/ui'
 import { useApp } from '../state/AppContext'
 import { t } from '../state/i18n'
@@ -97,7 +99,7 @@ export function GitSyncBar({
             <IconGear size={14} />
           </button>
           {options && (
-            <div className={`absolute right-0 z-40 w-56 space-y-2 rounded-xl border border-editor-hairline bg-elevated p-2.5 text-[12px] shadow-[0_12px_32px_rgba(0,0,0,0.14)] ${compact ? 'top-full right-1 mt-1 @min-[520px]:right-0' : 'bottom-12 mr-2'}`}>
+            <div className={`absolute right-0 z-40 w-fit min-w-[240px] max-w-[min(360px,calc(100vw-32px))] space-y-2 rounded-xl border border-editor-hairline bg-elevated p-2.5 text-[12px] shadow-[0_12px_32px_rgba(0,0,0,0.14)] ${compact ? 'top-full right-1 mt-1 @min-[520px]:right-0' : 'bottom-12 mr-2'}`}>
               <label className="flex items-center gap-2 px-1 text-ink">
                 <input type="checkbox" checked={gitFetchPrune} onChange={(e) => setSetting('gitFetchPrune', e.target.checked)} />
                 {t('git.fetchPrune')}
@@ -140,13 +142,16 @@ export function GitBranchMenu({
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const [panelPos, setPanelPos] = useState<{ left: number; top: number } | null>(null)
   const ref = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
 
   const close = () => {
     setOpen(false)
     setQuery('')
+    setPanelPos(null)
   }
 
   useEscape(() => {
@@ -157,7 +162,8 @@ export function GitBranchMenu({
   useEffect(() => {
     if (!open) return
     const onDown = (event: MouseEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) close()
+      const target = event.target as Node
+      if (!ref.current?.contains(target) && !panelRef.current?.contains(target)) close()
     }
     window.addEventListener('mousedown', onDown)
     return () => window.removeEventListener('mousedown', onDown)
@@ -207,7 +213,7 @@ export function GitBranchMenu({
         }}
       >
         <IconBranch size={13} className={`shrink-0 ${active ? 'text-accent' : 'text-ink-3'}`} aria-hidden="true" />
-        <span className={`min-w-0 flex-1 truncate ${active ? 'font-medium text-ink' : ''}`}>{branch.name}</span>
+        <span className={`min-w-0 flex-1 truncate whitespace-nowrap ${active ? 'font-medium text-ink' : ''}`}>{branch.name}</span>
         {alreadyLocal && <span className="shrink-0 text-[10.5px] text-ink-3">{t('git.alreadyLocal')}</span>}
         {active && (
           <span className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium text-accent">
@@ -222,6 +228,29 @@ export function GitBranchMenu({
   const uncommittedCount = status.staged + status.unstaged + status.untracked
   const networkAction = syncActions.find((action) => action.kind === pending)
   const progressLabel = networkAction && t(networkAction.progress)
+
+  useLayoutEffect(() => {
+    if (!open) return
+    const fit = () => {
+      const anchor = trigger.current?.getBoundingClientRect()
+      const panel = panelRef.current
+      if (!anchor || !panel) return
+      const pos = clampAnchoredPopoverPosition({
+        anchor,
+        popoverWidth: panel.offsetWidth,
+        popoverHeight: panel.offsetHeight,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        placement: 'top-end',
+        gap: 6,
+        margin: 12
+      })
+      setPanelPos({ left: pos.left, top: pos.top })
+    }
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [open, branches.length, expanded])
 
   return (
     <div ref={ref} className="ml-1 flex min-w-0 max-w-[55%] shrink-0">
@@ -245,8 +274,16 @@ export function GitBranchMenu({
         <IconChevronDown size={12} className="shrink-0 text-ink-3" />
       </button>
       <span className="sr-only" role="status">{progressLabel}</span>
-      {open && (
-        <div className="absolute bottom-full right-0 z-30 mb-1.5 w-[312px] max-w-full rounded-xl border border-editor-hairline bg-elevated p-2 shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
+      {open && createPortal(
+        <div
+          ref={panelRef}
+          style={{
+            left: panelPos?.left ?? 0,
+            top: panelPos?.top ?? 0,
+            visibility: panelPos ? 'visible' : 'hidden'
+          }}
+          className="no-drag fixed z-[60] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] rounded-xl border border-editor-hairline bg-elevated p-2 shadow-[0_12px_32px_rgba(0,0,0,0.14)]"
+        >
           <label className="flex h-8 min-w-0 items-center gap-1.5 rounded-[10px] border border-hairline bg-surface-2/70 px-2.5 transition-colors focus-within:border-accent focus-within:bg-surface">
             <IconSearch size={13} className="shrink-0 text-ink-3" aria-hidden="true" />
             <input
@@ -324,7 +361,8 @@ export function GitBranchMenu({
             <span className="min-w-0 flex-1 truncate">{t('git.branchesAndHistory')}</span>
             <IconArrowRight size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
           </button>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

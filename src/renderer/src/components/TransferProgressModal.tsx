@@ -51,11 +51,11 @@ export function TransferProgressModal({ progress, onClose }: { progress: Transfe
               event.clientY < rect.top || event.clientY > rect.bottom) onClose()
         }
       }}
-      className="no-drag sheet-in fixed inset-0 z-[70] m-auto w-[440px] max-w-[92vw] rounded-xl border border-editor-hairline bg-elevated p-0 text-ink shadow-[0_24px_64px_rgba(0,0,0,0.18)] backdrop:bg-(--scrim-soft)"
+      className="no-drag sheet-in fixed inset-0 z-[70] m-auto w-fit min-w-[min(400px,calc(100vw-48px))] max-w-[min(640px,calc(100vw-48px))] rounded-xl border border-editor-hairline bg-elevated p-0 text-ink shadow-[0_24px_64px_rgba(0,0,0,0.18)] backdrop:bg-(--scrim-soft)"
     >
       <div className="space-y-4 p-5">
         <div className="flex items-start justify-between gap-3">
-          <h2 id="transfer-progress-title" autoFocus={running} tabIndex={-1} className="text-[15px] font-semibold outline-none">{title}</h2>
+          <h2 id="transfer-progress-title" autoFocus={running} tabIndex={-1} className="min-w-0 text-[15px] leading-snug font-semibold break-words [overflow-wrap:anywhere] outline-none">{title}</h2>
           {!running && (
             <button type="button" onClick={onClose} aria-label={t('common.close')} className="-mt-1 grid size-7 shrink-0 place-items-center rounded-lg text-ink-3 hover:bg-fill hover:text-ink">
               <IconX size={14} />
@@ -88,7 +88,7 @@ export function TransferProgressModal({ progress, onClose }: { progress: Transfe
           <p className="text-[13px] text-ink-2">{t('xfer.exportSkipped', { n: exported.manifest.attachments.skippedCount })}</p>
         )}
         {imported && <p className="text-[13px] text-ink-2">{t('xfer.importSkipped', { n: imported.skippedCount ?? 0 })}</p>}
-        {failed && <p id="transfer-error" role="alert" className="max-h-[35vh] overflow-auto text-[13px] break-words text-ink-2 select-text">{error}</p>}
+        {failed && <p id="transfer-error" role="alert" className="max-h-[35vh] min-w-0 overflow-auto text-[13px] break-words [overflow-wrap:anywhere] text-ink-2 select-text">{error}</p>}
         {!running && (
           <div className="flex flex-wrap justify-end gap-2">
             {exported && (

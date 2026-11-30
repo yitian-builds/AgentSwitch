@@ -5,6 +5,7 @@ import { canUseSubscriptionQuota } from '@shared/providerCapabilities'
 import { activeQuotaLimitResetAt, isProfileRateLimited, isQuotaErrorRateLimitedActive, quotaWindowLimitResetAt } from '@shared/rateLimit'
 import { estimateSevenDayUsage, formatSevenDayEstimateTime, type SevenDayEstimate } from '../lib/sevenDayEstimate'
 import { useLayer } from '../lib/escStack'
+import { clampAnchoredPopoverPosition } from '../lib/floatingPosition'
 import { KIND_META, accountBadge, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
 import { useApp } from '../state/AppContext'
 import { currentLocale, t, tNode } from '../state/i18n'
@@ -367,13 +368,20 @@ function BankedResetsPopover({ resets, now }: { resets: BankedResets; now: numbe
   useLayoutEffect(() => {
     if (!open || !trigger.current || !panel.current) return
     const anchor = trigger.current.getBoundingClientRect()
-    const below = window.innerHeight - anchor.bottom - 14
-    const above = anchor.top - 14
-    const flip = panel.current.scrollHeight > below && above > below
+    const pos = clampAnchoredPopoverPosition({
+      anchor,
+      popoverWidth: panel.current.offsetWidth,
+      popoverHeight: panel.current.scrollHeight,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      placement: 'bottom-end',
+      gap: 6,
+      margin: 8
+    })
     setPosition({
-      right: Math.max(8, window.innerWidth - anchor.right),
-      ...(flip ? { bottom: window.innerHeight - anchor.top + 6 } : { top: anchor.bottom + 6 }),
-      maxHeight: Math.max(0, flip ? above : below)
+      left: pos.left,
+      top: pos.top,
+      maxHeight: pos.maxHeight
     })
   }, [open, resets.items.length])
 
@@ -415,7 +423,7 @@ function BankedResetsPopover({ resets, now }: { resets: BankedResets; now: numbe
           ref={panel}
           role="region"
           aria-labelledby={`${id}-title`}
-          className="fixed z-[70] w-[288px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl border border-editor-hairline bg-elevated px-3 py-2.5 text-[12px] shadow-[0_12px_32px_rgba(0,0,0,0.16)]"
+          className="fixed z-[70] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] overflow-y-auto rounded-xl border border-editor-hairline bg-elevated px-3 py-2.5 text-[12px] shadow-[0_12px_32px_rgba(0,0,0,0.16)]"
           style={position}
         >
           <div className="flex items-baseline justify-between gap-2">
@@ -810,10 +818,10 @@ function CustomPriceModal({ target, onClose }: { target: PriceEditTarget; onClos
 
   const def = target.defaultRate
   return (
-    <Modal onClose={onClose} width={460}>
+    <Modal onClose={onClose}>
       <div className="p-6" role="dialog" aria-modal="true">
-        <div className="text-[17px] font-semibold text-ink">{t('usage.priceEditTitle')}</div>
-        <div className="mt-1 text-[12.5px] text-ink-3">{t('usage.priceUnitHint')}</div>
+        <div className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('usage.priceEditTitle')}</div>
+        <div className="mt-1 min-w-0 text-[12.5px] break-words [overflow-wrap:anywhere] text-ink-3">{t('usage.priceUnitHint')}</div>
 
         <div className="mt-4 space-y-3">
           <div>
@@ -827,7 +835,7 @@ function CustomPriceModal({ target, onClose }: { target: PriceEditTarget; onClos
                 className={inputCls + ' w-full font-mono text-[13px]'}
               />
             ) : (
-              <div className="rounded-lg bg-fill px-3 py-2 font-mono text-[13px] text-ink">{target.model}</div>
+              <div className="min-w-0 rounded-lg bg-fill px-3 py-2 font-mono text-[13px] break-words [overflow-wrap:anywhere] text-ink">{target.model}</div>
             )}
           </div>
 
@@ -1423,13 +1431,13 @@ export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | n
         <span className={`h-2 w-2 rounded-full ${dot}`} />
       </button>
       {open && (
-        <div className="absolute bottom-10 left-0 z-30 w-64 rounded-xl border border-editor-hairline bg-elevated p-3 text-[12.5px] shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
-          <div className={`font-medium ${level === 'danger' ? 'text-danger' : level === 'warn' ? 'text-warn' : known ? 'text-ok' : 'text-ink-2'}`}>
+        <div className="absolute bottom-10 left-0 z-30 w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] rounded-xl border border-editor-hairline bg-elevated p-3 text-[12.5px] shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
+          <div className={`min-w-0 font-medium break-words [overflow-wrap:anywhere] ${level === 'danger' ? 'text-danger' : level === 'warn' ? 'text-warn' : known ? 'text-ok' : 'text-ink-2'}`}>
             {driver.name} · {status}
           </div>
-          {eff.group && <div className="mt-0.5 text-ink-3">{t('usage.group', { name: eff.group.name })}</div>}
+          {eff.group && <div className="mt-0.5 min-w-0 break-words [overflow-wrap:anywhere] text-ink-3">{t('usage.group', { name: eff.group.name })}</div>}
           {detail.map((d) => (
-            <div key={d} className="mt-0.5 text-ink-3">
+            <div key={d} className="mt-0.5 min-w-0 break-words [overflow-wrap:anywhere] text-ink-3">
               {d}
             </div>
           ))}

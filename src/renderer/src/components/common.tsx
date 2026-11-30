@@ -99,7 +99,7 @@ export function Segmented<T extends string>({
 export function Modal({
   children,
   onClose,
-  width = 500,
+  width = 'auto',
   escClose = true,
   closeOnCmdW = true,
   backdropClose = true,
@@ -109,7 +109,7 @@ export function Modal({
 }: {
   children: ReactNode
   onClose: () => void
-  width?: number
+  width?: number | 'auto'
   escClose?: boolean
   closeOnCmdW?: boolean
   backdropClose?: boolean
@@ -126,11 +126,15 @@ export function Modal({
     modal.showModal()
     return () => modal.close()
   }, [native])
-  const surface = 'max-h-[88vh] overflow-y-auto ' + (surfaceClassName ?? 'rounded-xl border border-editor-hairline bg-elevated shadow-[0_24px_64px_rgba(0,0,0,0.18)]')
+  const widthClass = width === 'auto'
+    ? 'w-fit min-w-[min(400px,calc(100vw-48px))] max-w-[min(640px,calc(100vw-48px))]'
+    : 'max-w-[calc(100vw-48px)]'
+  const widthStyle = typeof width === 'number' ? { width } : undefined
+  const surface = 'min-w-0 max-h-[88vh] overflow-y-auto ' + (surfaceClassName ?? 'rounded-xl border border-editor-hairline bg-elevated shadow-[0_24px_64px_rgba(0,0,0,0.18)]')
   if (native) {
     return (
-      <dialog ref={dialog} aria-label={label} className="no-drag fixed inset-0 m-auto max-w-[calc(100vw-32px)] overflow-visible rounded-2xl bg-transparent text-ink backdrop:bg-(--scrim)"
-        style={{ width }}
+      <dialog ref={dialog} aria-label={label} className={`no-drag fixed inset-0 m-auto ${widthClass} overflow-visible rounded-2xl bg-transparent text-ink backdrop:bg-(--scrim)`}
+        style={widthStyle}
         onCancel={(event) => { event.preventDefault(); if (escClose) onClose() }}
         onMouseDown={(event) => { if (backdropClose && event.target === dialog.current) onClose() }}>
         <div className={surface}>{children}</div>
@@ -143,8 +147,8 @@ export function Modal({
       onMouseDown={() => backdropClose && onClose()}
     >
       <div
-        className={surface}
-        style={{ width }}
+        className={`${widthClass} ${surface}`}
+        style={widthStyle}
         onMouseDown={(e) => e.stopPropagation()}
       >
         {children}

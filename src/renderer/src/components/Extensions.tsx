@@ -789,7 +789,7 @@ export function QuickSkillsPopover({
           <aside className="hidden min-h-0 min-w-0 flex-col border-l border-hairline bg-editor-chrome @[560px]:flex">
             <div key={`${effectiveTab}:${active}:${extensionPinKey(selected)}`} tabIndex={-1} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3.5 py-3">
               <div className="flex items-start justify-between gap-2">
-                <h2 className={`min-w-0 text-[15px] font-semibold break-words text-ink ${selected.type === 'skills' || selected.type === 'rules' ? 'font-mono' : ''}`}>{capabilityLabel(selected)}</h2>
+                <h2 className={`min-w-0 text-[15px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink ${selected.type === 'skills' || selected.type === 'rules' ? 'font-mono' : ''}`}>{capabilityLabel(selected)}</h2>
                 {kind && <CapabilityPin kind={kind} pinKey={extensionPinKey(selected)} pinned={pins.includes(extensionPinKey(selected))} onToggle={() => onHover(active)} />}
               </div>
               <CapabilityInfo entry={selected} original={original} quick />

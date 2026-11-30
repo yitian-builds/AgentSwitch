@@ -5,6 +5,7 @@ import { useApp } from '../state/AppContext'
 import { activeThread, archiveThread, chatMarkdown, clearUnread, deleteThread, importedThreadOf, isThreadBusy, openHistory, renameThread, selectThread, stop, togglePin, unarchiveThread, useChat, type Thread } from '../state/chat'
 import { TRAFFIC_LIGHT_SAFE_LEFT_PX } from '../lib/editorLayout'
 import { useEscape } from '../lib/escStack'
+import { clampMenuPosition } from '../lib/floatingPosition'
 import { formatFullLocalTime, formatListTime } from '../lib/listTime'
 import { getSidebarGroups, loadCollapsedProjects, saveCollapsedProjects } from '../lib/sidebarGroups'
 import { useStartThread } from '../state/threads'
@@ -831,15 +832,19 @@ function RowMenu({ at, onClose, children }: { at: MenuAt; onClose: () => void; c
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    const m = 8
-    const w = el.offsetWidth
-    const h = el.offsetHeight
-    let left = at.alignRight ? at.x - w : at.x
-    let top = at.y
-    if (top + h > window.innerHeight - m) top = at.flipY !== undefined ? at.flipY - h : at.y - h
-    left = Math.min(Math.max(m, left), window.innerWidth - w - m)
-    top = Math.min(Math.max(m, top), window.innerHeight - h - m)
-    setPos({ left, top })
+    setPos(
+      clampMenuPosition({
+        anchorX: at.x,
+        anchorY: at.y,
+        menuWidth: el.offsetWidth,
+        menuHeight: el.offsetHeight,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        margin: 8,
+        alignRight: at.alignRight,
+        flipY: at.flipY
+      })
+    )
   }, [at])
   useEffect(() => {
     const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose()
@@ -861,7 +866,7 @@ function RowMenu({ at, onClose, children }: { at: MenuAt; onClose: () => void; c
       role="menu"
       onContextMenu={(e) => e.preventDefault()}
       style={{ position: 'fixed', left: pos?.left ?? at.x, top: pos?.top ?? at.y, visibility: pos ? 'visible' : 'hidden' }}
-      className="no-drag z-50 w-56 rounded-lg border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]"
+      className="no-drag z-50 w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] rounded-lg border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]"
     >
       <MenuClose.Provider value={onClose}>{children}</MenuClose.Provider>
     </div>,
@@ -871,16 +876,18 @@ function RowMenu({ at, onClose, children }: { at: MenuAt; onClose: () => void; c
 
 function MenuItem({ onClick, danger = false, children }: { onClick: () => void; danger?: boolean; children: ReactNode }) {
   const close = useContext(MenuClose)
+  const labelTitle = typeof children === 'string' ? children : undefined
   return (
     <button
       role="menuitem"
-      className={`flex h-8 w-full items-center rounded-md px-2.5 text-left text-[13px] ${danger ? 'text-danger hover:bg-danger-soft' : 'text-ink hover:bg-accent hover:text-white'}`}
+      title={labelTitle}
+      className={`flex h-8 w-full min-w-0 items-center rounded-md px-2.5 text-left text-[13px] ${danger ? 'text-danger hover:bg-danger-soft' : 'text-ink hover:bg-accent hover:text-white'}`}
       onClick={() => {
         close()
         onClick()
       }}
     >
-      <span className="min-w-0 flex-1 truncate">{children}</span>
+      <span className="min-w-0 flex-1 truncate whitespace-nowrap">{children}</span>
     </button>
   )
 }
