@@ -5,7 +5,7 @@ import { IPC, type ThemeMode, type ThemeState } from '@shared/types'
 
 /**
  * Appearance: 'system' (default) follows macOS; 'light' / 'dark' pin it. nativeTheme.themeSource
- * drives the window chrome, vibrancy and native menus; the renderer toggles its `.dark` class
+ * drives the window chrome and native menus; the renderer toggles its `.dark` class
  * from the ThemeState broadcast on every change (incl. macOS switching appearance).
  */
 
@@ -24,9 +24,17 @@ function loadMode(): ThemeMode {
 let mode: ThemeMode = 'system'
 export const themeState = (): ThemeState => ({ mode, dark: nativeTheme.shouldUseDarkColors })
 
+export function windowBackgroundColor(dark: boolean): string {
+  return dark ? '#18181b' : '#f7f7f8'
+}
+
 function broadcast(): void {
   const s = themeState()
-  for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.themeChanged, s)
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w.isDestroyed()) continue
+    w.setBackgroundColor(windowBackgroundColor(s.dark))
+    w.webContents.send(IPC.themeChanged, s)
+  }
 }
 
 export function initTheme(): void {

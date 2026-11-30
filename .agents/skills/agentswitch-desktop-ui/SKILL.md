@@ -12,7 +12,7 @@ Use this specification for every renderer UI, CSS token, icon, and Electron wind
 ## 1. Core Desktop Principles
 
 - **Light & Dark Parity**: Every surface, border, icon tint, and semantic badge must define tuned values for both `:root` (light) and `.dark` (dark), maintaining readable WCAG AA contrast.
-- **No Cheap CSS Blur (`backdrop-blur`)**: Never use `backdrop-blur` / `backdrop-filter: blur(...)` on modal scrims, popovers, or drawers.
+- **No CSS Backdrop Blur**: Never use `backdrop-blur` or `backdrop-filter` anywhere in the app.
 - **No Card-in-Card (严禁「框套框」)**: Prefer flat structural hairlines (`--hairline` / `--editor-hairline`), subtle fills (`--fill`), and clean spacing over nested bordered boxes.
 - **Restrained Desktop Density**: Use native macOS proportions, tabular numerals (`tabular-nums`), hairline dividers, and calm hover states. Keep traffic-light safe areas (`TRAFFIC_LIGHT_SAFE_LEFT_PX`), full-screen sync, and window drag regions (`.drag` / `.no-drag`) intact.
 - **Adaptive Overlays & Wrapping**: Popovers, context menus, and confirmation/form modals scale with content within viewport-clamped bounds and apply `min-w-0 break-words [overflow-wrap:anywhere]` to dynamic titles/paths. Large workspace sheets (`WorkspaceSheetModal`) keep their fixed unified frame.
@@ -21,10 +21,11 @@ Use this specification for every renderer UI, CSS token, icon, and Electron wind
 
 ## 2. macOS Window Chrome & Surface Separation
 
-- **Main Window (`src/main/index.ts`)**: Use standard Electron macOS chrome (`titleBarStyle: 'hiddenInset'`, `trafficLightPosition: { x: 20, y: 19 }`, `vibrancy: 'sidebar'`, `visualEffectState: 'followWindow'`, `backgroundColor: '#00000000'`). Do not add custom `NSGlassEffectView` / Liquid Glass transparency washes on the sidebar or top header.
-- **Solid Surfaces**:
-  - **Sidebar & Top Header (`NavRail`, chat top bar)**: Paint with `bg-sidebar` (`var(--sidebar)` — `#f7f7f8` light / `#18181b` dark) and hairline borders (`border-editor-hairline`).
-  - **Main Content Surfaces**: Main chat canvas (`--chat-canvas`), code editor (`--editor-canvas`), Git workbench, terminal, and Settings sheet content remain **100% opaque** for crisp text and code legibility.
+- **Main Window (`src/main/index.ts`)** uses standard Electron macOS chrome with `titleBarStyle: 'hiddenInset'` and `trafficLightPosition: { x: 20, y: 19 }`. Initialize the theme before creating the window. Set its solid `backgroundColor` to `#f7f7f8` in light mode and `#18181b` in dark mode, and update it whenever the effective theme changes.
+- **Three opaque surface tiers** apply in both themes. Keep the window and all three tiers 100% opaque. Native glass effects, transparent window backgrounds, and CSS backdrop blur are prohibited.
+  - **Tier 0 · Window chrome** uses `--sidebar` and `--editor-chrome` for the sidebar and top bars, with `--editor-hairline` dividers.
+  - **Tier 1 · Main content** uses `--canvas` for the renderer root and `--chat-canvas` and `--editor-canvas` for the chat, editor, and Git workbench.
+  - **Tier 2 · Overlays** uses `--surface`, `--elevated`, and `--surface-2` for dialogs, Settings, popovers, and menus.
 
 ---
 

@@ -222,8 +222,7 @@ body,
 #root {
   height: 100%;
   margin: 0;
-  /* transparent so the macOS sidebar vibrancy shows through */
-  background: transparent;
+  background: var(--canvas);
   color: var(--ink);
   font-family: var(--font-sans);
   font-size: 14px;

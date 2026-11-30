@@ -11,7 +11,7 @@ import { registerIpc } from './ipc'
 import type { EditorFileWatcher } from './editorFiles'
 import { initShellEnv } from './shellEnv'
 import { handleFileProtocol, registerFileScheme } from './fileProtocol'
-import { initTheme } from './theme'
+import { initTheme, themeState, windowBackgroundColor } from './theme'
 import { initI18n, t } from './i18n'
 import { buildMenu } from './menu'
 import { agyAcpPool } from './acp/pool'
@@ -190,13 +190,10 @@ function createWindow(editorWatcher: EditorFileWatcher): void {
     ...(saved.x !== undefined && saved.y !== undefined ? { x: saved.x, y: saved.y } : {}),
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
-    // Transparent so the sidebar's native vibrancy shows through; the main canvas paints itself.
-    backgroundColor: '#00000000',
+    backgroundColor: windowBackgroundColor(themeState().dark),
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 20, y: 19 },
     ...(saved.fullScreen ? { fullscreen: true } : {}),
-    vibrancy: 'sidebar',
-    visualEffectState: 'followWindow',
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -245,7 +242,7 @@ app.whenReady().then(async () => {
     const devIcon = join(__dirname, '../../build/icon.png')
     if (existsSync(devIcon)) app.dock?.setIcon(nativeImage.createFromPath(devIcon))
   }
-  // appearance (system / light / dark): window chrome, vibrancy and menus follow nativeTheme
+  // Initialize the saved theme before creating the window so its background matches the renderer.
   initTheme()
   // UI language (system / pinned): the menu is rebuilt when it changes
   initI18n(() => buildMenu(() => mainWindow))
