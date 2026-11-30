@@ -368,3 +368,10 @@ export const IconWrapText = (p: P) => (
     <path d="m16 16-2 2 2 2" />
   </svg>
 )
+export const IconMinimap = (p: P) => (
+  <svg {...base(p)}>
+    <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+    <path d="M15 4.5v15" />
+    <path d="M17.2 8h1.3M17.2 11h1.3M17.2 14h1.3" />
+  </svg>
+)

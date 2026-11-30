@@ -400,6 +400,44 @@ export function buildEditorThemeExtension(dark: boolean): Extension {
         padding: '8px 10px',
         fontSize: '11.5px',
         color: 'var(--ink-3)'
+      },
+      '&.cm-has-minimap .cm-content': {
+        paddingRight: '88px'
+      },
+      '.cm-minimap': {
+        position: 'absolute',
+        right: '0',
+        top: '0',
+        width: '80px',
+        overflow: 'hidden',
+        backgroundColor: 'var(--editor-canvas)',
+        borderLeft: '1px solid var(--editor-hairline)',
+        userSelect: 'none',
+        touchAction: 'none',
+        cursor: 'default',
+        zIndex: '4'
+      },
+      '.cm-minimap-canvas': {
+        display: 'block',
+        width: '80px',
+        height: '100%',
+        pointerEvents: 'none'
+      },
+      '.cm-minimap-slider': {
+        position: 'absolute',
+        left: '0',
+        right: '0',
+        top: '0',
+        backgroundColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)',
+        transition: 'background-color 140ms ease',
+        willChange: 'transform',
+        pointerEvents: 'none'
+      },
+      '.cm-minimap:hover .cm-minimap-slider': {
+        backgroundColor: dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.11)'
+      },
+      '.cm-minimap.cm-minimap-dragging .cm-minimap-slider': {
+        backgroundColor: dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(0, 0, 0, 0.16)'
       }
     },
     { dark }

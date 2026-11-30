@@ -5,6 +5,7 @@ import type { FileChange, GitFileBaselineResult } from '@shared/types'
 import { detectIndentInfo } from '../lib/codeEditorTheme'
 import { computeGitDiff, findAdjacentHunk, type GitDiffSummary } from '../lib/editorGitDiff'
 import { resolveEditorSafeAreaTarget, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorDockPosition, type EditorFileTreePosition } from '../lib/editorLayout'
+import { loadEditorMinimap, saveEditorMinimap } from '../lib/editorMinimap'
 import { loadEditorWordWrap, saveEditorWordWrap } from '../lib/editorWordWrap'
 import { escLayers, useFocusCloseHandler } from '../lib/escStack'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
@@ -31,6 +32,7 @@ import {
   IconFolder,
   IconFolderTree,
   IconMaximize,
+  IconMinimap,
   IconMinimize,
   IconRefresh,
   IconSidebar,
@@ -205,6 +207,7 @@ export function CodeEditorPanel({
   const editorOwnsSafeArea = safeAreaTarget === 'editor'
   const toolbarHeight = needsTrafficLightSafeArea ? 'h-[44px]' : 'h-[38px]'
   const [wordWrap, setWordWrap] = useState<boolean>(() => loadEditorWordWrap())
+  const [minimap, setMinimap] = useState<boolean>(() => loadEditorMinimap())
   const [cursor, setCursor] = useState<EditorCursorStatus>({ line: 1, col: 1, selectedLines: 0, selectedChars: 0 })
   const [gitBaseline, setGitBaseline] = useState<{ tabId: string; result: GitFileBaselineResult }>({ tabId: '', result: EMPTY_BASELINE })
   const [gitDiff, setGitDiff] = useState<GitDiffSummary>(EMPTY_GIT_DIFF)
@@ -214,6 +217,14 @@ export function CodeEditorPanel({
     setWordWrap((prev) => {
       const next = !prev
       saveEditorWordWrap(next)
+      return next
+    })
+  }, [])
+
+  const toggleMinimap = useCallback(() => {
+    setMinimap((prev) => {
+      const next = !prev
+      saveEditorMinimap(next)
       return next
     })
   }, [])
@@ -669,16 +680,30 @@ export function CodeEditorPanel({
                 </button>
               )}
               {activeTab?.status === 'ready' && !showingImage && !showingPreview && (
-                <button
-                  type="button"
-                  onClick={toggleWordWrap}
-                  aria-pressed={wordWrap}
-                  title={`${t(wordWrap ? 'editor.wordWrapDisable' : 'editor.wordWrapEnable')} (${window.agentswitch.sys.platform === 'darwin' ? '⌥Z' : 'Alt+Z'})`}
-                  aria-label={t(wordWrap ? 'editor.wordWrapDisable' : 'editor.wordWrapEnable')}
-                  className={`${iconBtn} ${wordWrap ? 'bg-accent/12 text-accent' : ''}`}
-                >
-                  <IconWrapText size={14} />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={toggleWordWrap}
+                    aria-pressed={wordWrap}
+                    title={`${t(wordWrap ? 'editor.wordWrapDisable' : 'editor.wordWrapEnable')} (${window.agentswitch.sys.platform === 'darwin' ? '⌥Z' : 'Alt+Z'})`}
+                    aria-label={t(wordWrap ? 'editor.wordWrapDisable' : 'editor.wordWrapEnable')}
+                    className={`${iconBtn} ${wordWrap ? 'bg-accent/12 text-accent' : ''}`}
+                  >
+                    <IconWrapText size={14} />
+                  </button>
+                  {!showingDiff && (
+                    <button
+                      type="button"
+                      onClick={toggleMinimap}
+                      aria-pressed={minimap}
+                      title={t(minimap ? 'editor.minimapHide' : 'editor.minimapShow')}
+                      aria-label={t(minimap ? 'editor.minimapHide' : 'editor.minimapShow')}
+                      className={`${iconBtn} ${minimap ? 'bg-accent/12 text-accent' : ''}`}
+                    >
+                      <IconMinimap size={14} />
+                    </button>
+                  )}
+                </>
               )}
               {canExternalAction && !showingImage && (
                 <>
@@ -854,6 +879,7 @@ export function CodeEditorPanel({
                 syncVersion={activeTab.syncVersion}
                 focusToken={focusToken}
                 wordWrap={wordWrap}
+                minimap={minimap}
                 onToggleWordWrap={toggleWordWrap}
                 onChange={(next) => onChangeContent(activeTab.id, next)}
                 onSave={() => onSaveTab(activeTab.id)}

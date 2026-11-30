@@ -16,6 +16,7 @@ import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/sea
 import type { FileLineRange } from '@shared/fileReferences'
 import { buildGitGutterExtension, setGitDiffHunksEffect, type GitGutterLabels } from '../lib/codeEditorGitGutter'
 import { resolveCodeMirrorLanguage } from '../lib/codeEditorLanguages'
+import { buildMinimapExtension, reconfigureMinimap } from '../lib/codeEditorMinimap'
 import { buildEditorThemeExtension } from '../lib/codeEditorTheme'
 import type { GitDiffHunk } from '../lib/editorGitDiff'
 import { buildWordWrapExtension, reconfigureWordWrap } from '../lib/editorWordWrap'
@@ -41,6 +42,7 @@ export interface CodeEditorProps {
   focusToken?: number
   readOnly?: boolean
   wordWrap?: boolean
+  minimap?: boolean
   onToggleWordWrap?: () => void
   onChange: (nextValue: string) => void
   onSave?: () => void
@@ -94,6 +96,7 @@ export function CodeEditor({
   focusToken = 0,
   readOnly = false,
   wordWrap = true,
+  minimap = true,
   onToggleWordWrap,
   onChange,
   onSave,
@@ -115,6 +118,7 @@ export function CodeEditor({
   const languageCompartment = useRef(new Compartment())
   const readOnlyCompartment = useRef(new Compartment())
   const wordWrapCompartment = useRef(new Compartment())
+  const minimapCompartment = useRef(new Compartment())
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
   const onToggleWordWrapRef = useRef(onToggleWordWrap)
@@ -129,6 +133,7 @@ export function CodeEditor({
   const languageRef = useRef(language)
   const readOnlyRef = useRef(readOnly)
   const wordWrapRef = useRef(wordWrap)
+  const minimapRef = useRef(minimap)
 
   onChangeRef.current = onChange
   onSaveRef.current = onSave
@@ -143,6 +148,7 @@ export function CodeEditor({
   languageRef.current = language
   readOnlyRef.current = readOnly
   wordWrapRef.current = wordWrap
+  minimapRef.current = minimap
 
   const hideReference = () => {
     referenceDismissed.current = true
@@ -280,7 +286,8 @@ export function CodeEditor({
         languageCompartment.current.of(resolveCodeMirrorLanguage(languageRef.current)),
         themeCompartment.current.of(buildEditorThemeExtension(darkRef.current)),
         readOnlyCompartment.current.of(EditorState.readOnly.of(readOnlyRef.current)),
-        wordWrapCompartment.current.of(buildWordWrapExtension(wordWrapRef.current))
+        wordWrapCompartment.current.of(buildWordWrapExtension(wordWrapRef.current)),
+        minimapCompartment.current.of(buildMinimapExtension({ dark: darkRef.current, enabled: minimapRef.current }))
       ]
     })
 
@@ -344,6 +351,14 @@ export function CodeEditor({
     }
     view.requestMeasure()
   }, [wordWrap])
+
+  // Sync minimap live via Compartment without rebuilding EditorView or disturbing cursor / undo stack.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({ effects: reconfigureMinimap(minimapCompartment.current, { dark, enabled: minimap }) })
+    view.requestMeasure()
+  }, [minimap, dark])
 
   // Apply external reload (silent refresh or explicit reload after conflict) in place.
   useEffect(() => {
