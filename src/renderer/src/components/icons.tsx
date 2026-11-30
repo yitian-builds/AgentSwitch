@@ -362,3 +362,9 @@ export const IconDiff = (p: P) => (
     <path d="M6.5 12h3M14.5 10.5h3M16 9v3" />
   </svg>
 )
+export const IconWrapText = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M3 6h18M3 12h15a3 3 0 1 1 0 6h-4M3 18h6" />
+    <path d="m16 16-2 2 2 2" />
+  </svg>
+)

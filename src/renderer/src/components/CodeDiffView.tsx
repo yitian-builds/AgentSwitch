@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { EditorState } from '@codemirror/state'
+import { Compartment, EditorState } from '@codemirror/state'
 import { selectAll } from '@codemirror/commands'
 import { search, searchKeymap } from '@codemirror/search'
 import { drawSelection, EditorView, highlightSpecialChars, keymap, lineNumbers } from '@codemirror/view'
 import { MergeView, unifiedMergeView } from '@codemirror/merge'
 import { resolveCodeMirrorLanguage } from '../lib/codeEditorLanguages'
 import { buildEditorThemeExtension } from '../lib/codeEditorTheme'
+import { buildWordWrapExtension, reconfigureWordWrap } from '../lib/editorWordWrap'
 import { useTheme } from '../state/theme'
 import { t } from '../state/i18n'
 import { Spinner } from './icons'
@@ -15,6 +16,7 @@ export interface CodeDiffViewProps {
   original: string
   modified: string
   language: string
+  wordWrap?: boolean
   saving?: boolean
   onAcceptDisk?: () => void
   onKeepMineAndSave?: () => void
@@ -26,6 +28,7 @@ export function CodeDiffView({
   original,
   modified,
   language,
+  wordWrap = true,
   saving = false,
   onAcceptDisk,
   onKeepMineAndSave,
@@ -34,6 +37,10 @@ export function CodeDiffView({
   const { dark } = useTheme()
   const [layout, setLayout] = useState<'unified' | 'split'>('unified')
   const hostRef = useRef<HTMLDivElement>(null)
+  const wordWrapCompartment = useRef(new Compartment())
+  const viewsRef = useRef<EditorView[]>([])
+  const wordWrapRef = useRef(wordWrap)
+  wordWrapRef.current = wordWrap
 
   useEffect(() => {
     const host = hostRef.current
@@ -49,8 +56,16 @@ export function CodeDiffView({
       search({ top: true }),
       keymap.of([{ key: 'Mod-a', run: selectAll, preventDefault: true }, ...searchKeymap]),
       resolveCodeMirrorLanguage(language),
-      buildEditorThemeExtension(dark)
+      buildEditorThemeExtension(dark),
+      wordWrapCompartment.current.of(buildWordWrapExtension(wordWrapRef.current))
     ]
+
+    const resizeObserver = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          for (const view of viewsRef.current) view.requestMeasure()
+        })
+      : null
+    resizeObserver?.observe(host)
 
     if (layout === 'unified') {
       const view = new EditorView({
@@ -69,7 +84,12 @@ export function CodeDiffView({
           ]
         })
       })
-      return () => view.destroy()
+      viewsRef.current = [view]
+      return () => {
+        resizeObserver?.disconnect()
+        viewsRef.current = []
+        view.destroy()
+      }
     }
 
     const merge = new MergeView({
@@ -80,8 +100,23 @@ export function CodeDiffView({
       gutter: true,
       collapseUnchanged: { margin: 3, minSize: 4 }
     })
-    return () => merge.destroy()
+    viewsRef.current = [merge.a, merge.b]
+    return () => {
+      resizeObserver?.disconnect()
+      viewsRef.current = []
+      merge.destroy()
+    }
   }, [layout, original, modified, language, dark])
+
+  useEffect(() => {
+    for (const view of viewsRef.current) {
+      view.dispatch({ effects: reconfigureWordWrap(wordWrapCompartment.current, wordWrap) })
+      if (wordWrap) {
+        view.scrollDOM.scrollLeft = 0
+      }
+      view.requestMeasure()
+    }
+  }, [wordWrap])
 
   const originalLabel = mode === 'conflict' ? t('editor.diffDiskLabel') : mode === 'git' ? t('editor.diffHeadLabel') : t('editor.diffSavedLabel')
   const modifiedLabel = t('editor.diffCurrentLabel')
@@ -164,7 +199,7 @@ export function CodeDiffView({
       {/* Diff Editor Host */}
       <div
         ref={hostRef}
-        className="cm-agentswitch-host cm-agentswitch-diff min-h-0 flex-1 overflow-hidden select-text"
+        className="cm-agentswitch-host cm-agentswitch-diff min-h-0 min-w-0 w-full flex-1 overflow-hidden select-text"
       />
     </div>
   )

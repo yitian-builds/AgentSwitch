@@ -81,6 +81,8 @@ export function buildEditorThemeExtension(dark: boolean): Extension {
     {
       '&': {
         height: '100%',
+        width: '100%',
+        minWidth: '0',
         backgroundColor: 'var(--editor-canvas)',
         color: 'var(--ink)',
         fontSize: '13px',

@@ -18,6 +18,7 @@ import { buildGitGutterExtension, setGitDiffHunksEffect, type GitGutterLabels } 
 import { resolveCodeMirrorLanguage } from '../lib/codeEditorLanguages'
 import { buildEditorThemeExtension } from '../lib/codeEditorTheme'
 import type { GitDiffHunk } from '../lib/editorGitDiff'
+import { buildWordWrapExtension, reconfigureWordWrap } from '../lib/editorWordWrap'
 import { useTheme } from '../state/theme'
 
 export type EditorSelectionRange = FileLineRange
@@ -39,6 +40,8 @@ export interface CodeEditorProps {
   /** Increment to request focusing the editor (e.g. clicking an already-open tab). */
   focusToken?: number
   readOnly?: boolean
+  wordWrap?: boolean
+  onToggleWordWrap?: () => void
   onChange: (nextValue: string) => void
   onSave?: () => void
   onReferenceToChat?: (selection: EditorSelectionRange | null) => void
@@ -90,6 +93,8 @@ export function CodeEditor({
   syncVersion,
   focusToken = 0,
   readOnly = false,
+  wordWrap = true,
+  onToggleWordWrap,
   onChange,
   onSave,
   onReferenceToChat,
@@ -109,8 +114,10 @@ export function CodeEditor({
   const themeCompartment = useRef(new Compartment())
   const languageCompartment = useRef(new Compartment())
   const readOnlyCompartment = useRef(new Compartment())
+  const wordWrapCompartment = useRef(new Compartment())
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
+  const onToggleWordWrapRef = useRef(onToggleWordWrap)
   const onReferenceRef = useRef(onReferenceToChat)
   const onCursorChangeRef = useRef(onCursorChange)
   const onNavigateHunkRef = useRef(onNavigateHunk)
@@ -121,9 +128,11 @@ export function CodeEditor({
   const darkRef = useRef(dark)
   const languageRef = useRef(language)
   const readOnlyRef = useRef(readOnly)
+  const wordWrapRef = useRef(wordWrap)
 
   onChangeRef.current = onChange
   onSaveRef.current = onSave
+  onToggleWordWrapRef.current = onToggleWordWrap
   onReferenceRef.current = onReferenceToChat
   onCursorChangeRef.current = onCursorChange
   onNavigateHunkRef.current = onNavigateHunk
@@ -133,6 +142,7 @@ export function CodeEditor({
   darkRef.current = dark
   languageRef.current = language
   readOnlyRef.current = readOnly
+  wordWrapRef.current = wordWrap
 
   const hideReference = () => {
     referenceDismissed.current = true
@@ -217,6 +227,15 @@ export function CodeEditor({
               return true
             }
           },
+          {
+            key: 'Alt-z',
+            preventDefault: true,
+            run: () => {
+              if (!onToggleWordWrapRef.current) return false
+              onToggleWordWrapRef.current()
+              return true
+            }
+          },
           ...defaultKeymap,
           ...searchKeymap,
           ...historyKeymap,
@@ -260,7 +279,8 @@ export function CodeEditor({
         }),
         languageCompartment.current.of(resolveCodeMirrorLanguage(languageRef.current)),
         themeCompartment.current.of(buildEditorThemeExtension(darkRef.current)),
-        readOnlyCompartment.current.of(EditorState.readOnly.of(readOnlyRef.current))
+        readOnlyCompartment.current.of(EditorState.readOnly.of(readOnlyRef.current)),
+        wordWrapCompartment.current.of(buildWordWrapExtension(wordWrapRef.current))
       ]
     })
 
@@ -272,11 +292,19 @@ export function CodeEditor({
     }
     onCursorChangeRef.current?.(readCursorStatus(view.state))
 
+    const resizeObserver = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          if (viewRef.current === view) view.requestMeasure()
+        })
+      : null
+    resizeObserver?.observe(host)
+
     const raf = requestAnimationFrame(() => {
       if (viewRef.current === view) view.focus()
     })
 
     return () => {
+      resizeObserver?.disconnect()
       cancelAnimationFrame(raf)
       cancelAnimationFrame(measureFrame)
       view.destroy()
@@ -305,6 +333,17 @@ export function CodeEditor({
     if (!view) return
     view.dispatch({ effects: readOnlyCompartment.current.reconfigure(EditorState.readOnly.of(readOnly)) })
   }, [readOnly])
+
+  // Sync wordWrap live via Compartment without rebuilding EditorView or disturbing cursor / undo stack.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({ effects: reconfigureWordWrap(wordWrapCompartment.current, wordWrap) })
+    if (wordWrap) {
+      view.scrollDOM.scrollLeft = 0
+    }
+    view.requestMeasure()
+  }, [wordWrap])
 
   // Apply external reload (silent refresh or explicit reload after conflict) in place.
   useEffect(() => {
@@ -354,7 +393,7 @@ export function CodeEditor({
   return (
     <div
       ref={hostRef}
-      className="cm-agentswitch-host relative h-full w-full min-h-0 overflow-hidden select-text"
+      className="cm-agentswitch-host relative h-full min-h-0 min-w-0 w-full overflow-hidden select-text"
       onScrollCapture={hideReference}
       onKeyDownCapture={(event) => {
         if (event.key !== 'Escape' || event.nativeEvent.isComposing || !referencePosition) return
@@ -373,6 +412,11 @@ export function CodeEditor({
           event.preventDefault()
           event.stopPropagation()
           onSaveRef.current?.()
+        }
+        if (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.code === 'KeyZ' && onToggleWordWrapRef.current) {
+          event.preventDefault()
+          event.stopPropagation()
+          onToggleWordWrapRef.current()
         }
       }}
     >

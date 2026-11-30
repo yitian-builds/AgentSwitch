@@ -5,6 +5,7 @@ import type { FileChange, GitFileBaselineResult } from '@shared/types'
 import { detectIndentInfo } from '../lib/codeEditorTheme'
 import { computeGitDiff, findAdjacentHunk, type GitDiffSummary } from '../lib/editorGitDiff'
 import { resolveEditorSafeAreaTarget, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorDockPosition, type EditorFileTreePosition } from '../lib/editorLayout'
+import { loadEditorWordWrap, saveEditorWordWrap } from '../lib/editorWordWrap'
 import { escLayers, useFocusCloseHandler } from '../lib/escStack'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
 import { btnPrimary, btnSecondary } from '../lib/ui'
@@ -33,6 +34,7 @@ import {
   IconMinimize,
   IconRefresh,
   IconSidebar,
+  IconWrapText,
   IconX,
   Spinner
 } from './icons'
@@ -202,10 +204,19 @@ export function CodeEditorPanel({
   const sidebarToggleInTree = showSidebarToggle && treeOpen && fileTreePosition === 'left'
   const editorOwnsSafeArea = safeAreaTarget === 'editor'
   const toolbarHeight = needsTrafficLightSafeArea ? 'h-[44px]' : 'h-[38px]'
+  const [wordWrap, setWordWrap] = useState<boolean>(() => loadEditorWordWrap())
   const [cursor, setCursor] = useState<EditorCursorStatus>({ line: 1, col: 1, selectedLines: 0, selectedChars: 0 })
   const [gitBaseline, setGitBaseline] = useState<{ tabId: string; result: GitFileBaselineResult }>({ tabId: '', result: EMPTY_BASELINE })
   const [gitDiff, setGitDiff] = useState<GitDiffSummary>(EMPTY_GIT_DIFF)
   const [jumpToLineRequest, setJumpToLineRequest] = useState<{ line: number; seq: number } | null>(null)
+
+  const toggleWordWrap = useCallback(() => {
+    setWordWrap((prev) => {
+      const next = !prev
+      saveEditorWordWrap(next)
+      return next
+    })
+  }, [])
   const baselineSeqRef = useRef(0)
   const cursorLineRef = useRef(1)
   cursorLineRef.current = cursor.line
@@ -321,6 +332,14 @@ export function CodeEditorPanel({
       if (activeTab && activeTab.diffMode !== 'none') {
         event.preventDefault()
         onExitDiff(activeTab.id)
+      }
+      return
+    }
+    if (event.altKey && !mod && !event.shiftKey && event.code === 'KeyZ' && !textInput) {
+      if (activeTab?.status === 'ready' && !showingImage && !showingPreview) {
+        event.preventDefault()
+        event.stopPropagation()
+        toggleWordWrap()
       }
       return
     }
@@ -649,6 +668,18 @@ export function CodeEditorPanel({
                   <IconDiff size={14} />
                 </button>
               )}
+              {activeTab?.status === 'ready' && !showingImage && !showingPreview && (
+                <button
+                  type="button"
+                  onClick={toggleWordWrap}
+                  aria-pressed={wordWrap}
+                  title={`${t(wordWrap ? 'editor.wordWrapDisable' : 'editor.wordWrapEnable')} (${window.agentswitch.sys.platform === 'darwin' ? '⌥Z' : 'Alt+Z'})`}
+                  aria-label={t(wordWrap ? 'editor.wordWrapDisable' : 'editor.wordWrapEnable')}
+                  className={`${iconBtn} ${wordWrap ? 'bg-accent/12 text-accent' : ''}`}
+                >
+                  <IconWrapText size={14} />
+                </button>
+              )}
               {canExternalAction && !showingImage && (
                 <>
                   <button type="button" onClick={revealInFinder} className={iconBtn} title={t('common.showInFinder')} aria-label={t('common.showInFinder')}>
@@ -792,6 +823,7 @@ export function CodeEditorPanel({
                 }
                 modified={activeTab.content}
                 language={activeTab.language}
+                wordWrap={wordWrap}
                 saving={activeTab.saving}
                 onAcceptDisk={activeTab.diffMode === 'conflict' ? () => onReloadTab(activeTab.id) : undefined}
                 onKeepMineAndSave={activeTab.diffMode === 'conflict' ? () => onSaveTab(activeTab.id, { force: true }) : undefined}
@@ -821,6 +853,8 @@ export function CodeEditorPanel({
                 language={activeTab.language}
                 syncVersion={activeTab.syncVersion}
                 focusToken={focusToken}
+                wordWrap={wordWrap}
+                onToggleWordWrap={toggleWordWrap}
                 onChange={(next) => onChangeContent(activeTab.id, next)}
                 onSave={() => onSaveTab(activeTab.id)}
                 onCursorChange={setCursor}
