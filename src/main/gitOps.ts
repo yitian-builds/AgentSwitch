@@ -1036,6 +1036,7 @@ function isMutation(value: unknown): value is GitMutation {
     case 'unstage': return typeof op.path === 'string'
     case 'stagePaths':
     case 'unstagePaths': return Array.isArray(op.paths) && op.paths.length > 0 && op.paths.every((p) => typeof p === 'string')
+    case 'applyPatch': return typeof op.patch === 'string' && op.patch.length > 0 && op.patch.length <= 2 * 1024 * 1024 && !op.patch.includes('\0') && ['stage', 'unstage', 'discard'].includes(op.mode)
     case 'discard': return typeof op.path === 'string' && typeof op.untracked === 'boolean'
     case 'ignore': return typeof op.path === 'string' && ['file', 'dir', 'ext'].includes(op.mode)
     case 'stageAndCommit':
@@ -1327,6 +1328,17 @@ export async function gitMutate(dir: unknown, op: unknown, isBusy?: (root: strin
           const relPaths = await Promise.all(op.paths.map((p) => validatePath(root, worktree.dir, p)))
           await checkBusy()
           await unstage(root, relPaths)
+          break
+        }
+        case 'applyPatch': {
+          await checkBusy()
+          const args = op.mode === 'stage'
+            ? ['apply', '--cached', '--unidiff-zero', '-']
+            : op.mode === 'unstage'
+              ? ['apply', '--cached', '-R', '--unidiff-zero', '-']
+              : ['apply', '-R', '--unidiff-zero', '-']
+          const payload = op.patch.endsWith('\n') ? op.patch : op.patch + '\n'
+          await gitBytes(root, args, { input: Buffer.from(payload, 'utf8') })
           break
         }
         case 'stageAll':

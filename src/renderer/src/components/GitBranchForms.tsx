@@ -244,3 +244,95 @@ export function RemoteForm({ remote, run, disabled, onClose, onSaved }: {
     </Modal>
   )
 }
+
+export function MergeBranchSelectForm({ status, run, disabled, onClose }: {
+  status: RepoStatus; run: RunGit; disabled: boolean; onClose: () => void
+}) {
+  const candidates = status.branches.filter((b) => !(b.remote === null && b.name === status.branch))
+  const [selectedName, setSelectedName] = useState(candidates[0]?.name ?? '')
+  const [mode, setMode] = useState<GitMergeMode>('default')
+  const picked = candidates.find((b) => b.name === selectedName) ?? candidates[0] ?? null
+
+  return (
+    <Modal onClose={onClose} width={430}>
+      <form className="space-y-3 p-5" onSubmit={async (event) => {
+        event.preventDefault()
+        if (disabled || !picked || !status.branch) return
+        const res = await run({ kind: 'merge', branch: picked.name, remote: picked.remote, mode })
+        if (res.ok) onClose()
+      }}>
+        <h2 className="text-[16px] font-semibold text-ink">{t('git.mergeInto', { name: status.branch ?? '' })}</h2>
+        {candidates.length > 0 ? (
+          <>
+            <label className={label}>
+              {t('git.mergeBranchSelect')}
+              <select className={gitInput} value={selectedName} onChange={(e) => setSelectedName(e.target.value)} autoFocus>
+                {candidates.map((b) => <option key={b.name} value={b.name}>{b.name}</option>)}
+              </select>
+            </label>
+            {picked && status.branch && (
+              <div className="rounded-lg border border-hairline bg-surface-2 px-3 py-2 text-[12px] text-ink">
+                <span className="break-all font-mono font-medium">{picked.name}</span>
+                <span className="mx-2 text-ink-3">→</span>
+                <span className="break-all font-mono font-medium text-accent">{status.branch}</span>
+              </div>
+            )}
+            <select className={gitInput} value={mode} onChange={(e) => setMode(e.target.value as GitMergeMode)}>
+              <option value="default">{t('git.mergeDefault')}</option>
+              <option value="no-ff">{t('git.mergeNoFf')}</option>
+              <option value="squash">{t('git.mergeSquash')}</option>
+            </select>
+          </>
+        ) : (
+          <p className="text-[12px] text-ink-3">{t('git.noBranches')}</p>
+        )}
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" className={btnSecondary} onClick={onClose}>{t('common.cancel')}</button>
+          <button type="submit" className={btnPrimary} disabled={disabled || !picked || !status.branch}>{t('git.mergeAction')}</button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+export function StashPushForm({ run, disabled, onClose, onSaved }: {
+  run: RunGit; disabled: boolean; onClose: () => void; onSaved?: () => void
+}) {
+  const [message, setMessage] = useState('')
+  const [includeUntracked, setIncludeUntracked] = useState(true)
+
+  return (
+    <Modal onClose={onClose} width={410}>
+      <form className="space-y-3 p-5" onSubmit={async (event) => {
+        event.preventDefault()
+        if (disabled) return
+        const res = await run({
+          kind: 'stashPush',
+          message: message.trim() || undefined,
+          includeUntracked
+        })
+        if (res.ok) { onSaved?.(); onClose() }
+      }}>
+        <h2 className="text-[16px] font-semibold text-ink">{t('git.stashNow')}</h2>
+        <label className={label}>
+          {t('git.stashMessage')}
+          <input
+            className={gitInput}
+            autoFocus
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder={t('git.stashMessage')}
+          />
+        </label>
+        <label className="flex items-center gap-2 text-[12px] text-ink">
+          <input type="checkbox" checked={includeUntracked} onChange={(e) => setIncludeUntracked(e.target.checked)} />
+          {t('git.stashUntracked')}
+        </label>
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" className={btnSecondary} onClick={onClose}>{t('common.cancel')}</button>
+          <button type="submit" className={btnPrimary} disabled={disabled}>{t('git.stashNow')}</button>
+        </div>
+      </form>
+    </Modal>
+  )
+}

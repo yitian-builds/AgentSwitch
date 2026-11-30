@@ -3,6 +3,7 @@ import type { GitBranch } from '@shared/types'
 import {
   buildLocalBranchMenuItems,
   buildRemoteBranchMenuItems,
+  buildStashMenuItems,
   buildTagMenuItems,
   groupRemoteBranchTrees,
   shouldTriggerDoubleClickSwitch
@@ -40,6 +41,12 @@ describe('SourceTree sidebar context menu permissions', () => {
   it('builds tag menu with optional pushTag when remotes exist', () => {
     expect(itemIds(buildTagMenuItems(true))).toEqual(['checkoutTag', 'createBranchFromTag', 'copyName', 'pushTag', 'deleteTag'])
     expect(itemIds(buildTagMenuItems(false))).toEqual(['checkoutTag', 'createBranchFromTag', 'copyName', 'deleteTag'])
+  })
+
+  it('builds stash menu with apply, pop, and destructive drop', () => {
+    const items = buildStashMenuItems()
+    expect(itemIds(items)).toEqual(['stashApply', 'stashPop', 'stashDrop'])
+    expect(items.find((i) => i.kind === 'item' && i.id === 'stashDrop')).toMatchObject({ destructive: true })
   })
 })
 

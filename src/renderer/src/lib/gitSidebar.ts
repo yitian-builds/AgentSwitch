@@ -17,6 +17,9 @@ export type GitSidebarActionId =
   | 'deleteTag'
   | 'editRemote'
   | 'removeRemote'
+  | 'stashApply'
+  | 'stashPop'
+  | 'stashDrop'
 
 export type GitSidebarMenuItem =
   | { kind: 'item'; id: GitSidebarActionId; destructive?: boolean }
@@ -69,6 +72,16 @@ export function buildTagMenuItems(hasRemotes: boolean): GitSidebarMenuItem[] {
   if (hasRemotes) items.push({ kind: 'item', id: 'pushTag' })
   items.push({ kind: 'item', id: 'deleteTag', destructive: true })
   return items
+}
+
+/** Builds context menu items for a Git stash entry. */
+export function buildStashMenuItems(): GitSidebarMenuItem[] {
+  return [
+    { kind: 'item', id: 'stashApply' },
+    { kind: 'item', id: 'stashPop' },
+    { kind: 'divider' },
+    { kind: 'item', id: 'stashDrop', destructive: true }
+  ]
 }
 
 /** Returns true if double-clicking this branch row should trigger a branch switch / remote checkout. */

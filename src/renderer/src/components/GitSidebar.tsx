@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { GitBranch, GitMutation, GitRemote, GitTag } from '@shared/types'
+import type { GitBranch, GitMutation, GitRemote, GitStashEntry, GitTag } from '@shared/types'
 import { useEscape } from '../lib/escStack'
 import { buildBranchTree, filterBranches, type BranchTreeNode, type BranchViewMode } from '../lib/gitBranches'
 import {
   buildLocalBranchMenuItems,
   buildRemoteBranchMenuItems,
+  buildStashMenuItems,
   buildTagMenuItems,
   groupRemoteBranchTrees,
   shouldTriggerDoubleClickSwitch,
@@ -16,9 +17,9 @@ import { useApp } from '../state/AppContext'
 import { t } from '../state/i18n'
 import type { ProjectGitTools } from '../state/useProjectGit'
 import { EditorResizeHandle } from './EditorResizeHandle'
-import { BranchActionForm, CreateBranchForm, GitTagForm, RemoteForm, type BranchFormAction } from './GitBranchForms'
+import { BranchActionForm, CreateBranchForm, GitTagForm, RemoteForm, StashPushForm, type BranchFormAction } from './GitBranchForms'
 import { gitOperationReason } from './GitConflicts'
-import { IconBranch, IconCheck, IconChevronDown, IconFile, IconFolder, IconFolderTree, IconPlus, IconSearch, IconTag, IconX } from './icons'
+import { IconArchive, IconBranch, IconCheck, IconChevronDown, IconFile, IconFolder, IconFolderTree, IconPlus, IconSearch, IconTag, IconX } from './icons'
 
 const SIDEBAR_WIDTH_KEY = 'agentswitch.gitGraph.sidebarWidth'
 const SIDEBAR_VIEW_KEY = 'agentswitch.gitGraph.sidebarView'
@@ -42,17 +43,21 @@ function readSidebarView(): BranchViewMode {
   }
 }
 
+export type GitWorkbenchView = 'working-copy' | 'history'
+
 type ContextTarget =
   | { kind: 'localBranch'; branch: GitBranch }
   | { kind: 'remoteBranch'; branch: GitBranch }
   | { kind: 'tag'; tag: GitTag }
   | { kind: 'remote'; remote: GitRemote }
+  | { kind: 'stash'; stash: GitStashEntry }
 
 type SidebarModal =
   | { kind: 'createBranch'; baseBranch?: string; startPoint?: string; startLabel?: string }
   | { kind: 'branchAction'; action: BranchFormAction; branch: GitBranch }
   | { kind: 'createTag' }
   | { kind: 'remote'; remote?: GitRemote }
+  | { kind: 'stashPush' }
 
 const rowBase =
   'group flex h-[27px] w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-[12px] transition-colors select-none'
@@ -71,10 +76,11 @@ function DotsIcon() {
 
 export interface GitSidebarProps {
   dir: string
+  activeView: GitWorkbenchView
+  onSelectView: (view: GitWorkbenchView) => void
   allBranchesRef: string
   selectedRef: string
   onSelectRef: (ref: string) => void
-  onViewChanges: () => void
   uncommittedCount: number
   tools: ProjectGitTools | null
   gitRevision: number
@@ -83,10 +89,11 @@ export interface GitSidebarProps {
 
 export function GitSidebar({
   dir,
+  activeView,
+  onSelectView,
   allBranchesRef,
   selectedRef,
   onSelectRef,
-  onViewChanges,
   uncommittedCount,
   tools,
   gitRevision,
@@ -100,6 +107,7 @@ export function GitSidebar({
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set())
   const [tags, setTags] = useState<GitTag[]>([])
   const [remotes, setRemotes] = useState<GitRemote[]>([])
+  const [stashes, setStashes] = useState<GitStashEntry[]>([])
   const [menu, setMenu] = useState<{ target: ContextTarget; x: number; y: number } | null>(null)
   const [modal, setModal] = useState<SidebarModal | null>(null)
   const [metaTick, setMetaTick] = useState(0)
@@ -130,6 +138,9 @@ export function GitSidebar({
     }).catch(() => {})
     void window.agentswitch.git.remotes(dir).then((res) => {
       if (active && res.ok) setRemotes(res.remotes)
+    }).catch(() => {})
+    void window.agentswitch.git.stashes(dir).then((res) => {
+      if (active && res.ok) setStashes(res.stashes)
     }).catch(() => {})
     return () => { active = false }
   }, [dir, gitRevision, metaTick])
@@ -322,20 +333,44 @@ export function GitSidebar({
         }
       }
     }
+
+    if (target.kind === 'stash' && tools) {
+      const { stash } = target
+      if (id === 'stashApply') {
+        const res = await tools.run({ kind: 'stashApply', ref: stash.ref, expectedHash: stash.hash })
+        if (res.ok) setMetaTick((n) => n + 1)
+        return
+      }
+      if (id === 'stashPop') {
+        const res = await tools.run({ kind: 'stashPop', ref: stash.ref, expectedHash: stash.hash })
+        if (res.ok) setMetaTick((n) => n + 1)
+        return
+      }
+      if (id === 'stashDrop') {
+        const title = t('git.stashDropAction')
+        if (await confirm({ title, confirmLabel: title, message: `${stash.ref}: ${stash.message}`, destructive: true })) {
+          const res = await tools.run({ kind: 'stashDrop', ref: stash.ref, expectedHash: stash.hash })
+          if (res.ok) setMetaTick((n) => n + 1)
+        }
+      }
+    }
   }
 
   const renderBranchRow = (branch: GitBranch, displayLabel: string, depth: number): ReactNode => {
     const isLocal = branch.remote === null
     const isCurrent = isLocal && branch.name === currentBranch
     const refValue = isLocal ? `refs/heads/${branch.name}` : `refs/remotes/${branch.name}`
-    const selected = selectedRef === refValue
+    const selected = activeView === 'history' && selectedRef === refValue
     const target: ContextTarget = isLocal ? { kind: 'localBranch', branch } : { kind: 'remoteBranch', branch }
 
     return (
       <div
         key={branch.name}
         style={depth > 0 ? { paddingLeft: 8 + depth * 14 } : undefined}
-        onClick={() => onSelectRef(refValue)}
+        onClick={() => {
+          onSelectView('history')
+          onSelectRef(refValue)
+        }}
         onDoubleClick={() => void switchBranch(branch)}
         onContextMenu={(e) => openMenuAt(e, target)}
         title={branch.name}
@@ -480,7 +515,7 @@ export function GitSidebar({
           </button>
         </div>
 
-        {/* 4 collapsible SourceTree sections */}
+        {/* 5 collapsible SourceTree sections */}
         <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-1.5 py-2">
           {/* 1. Workspace */}
           <div>
@@ -489,28 +524,35 @@ export function GitSidebar({
               <div className="mt-0.5 space-y-px">
                 <button
                   type="button"
-                  onClick={() => onSelectRef(allBranchesRef)}
+                  onClick={() => onSelectView('working-copy')}
                   className={`${rowBase} ${
-                    selectedRef === allBranchesRef
+                    activeView === 'working-copy'
                       ? 'bg-accent/14 font-medium text-ink'
                       : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]'
                   }`}
                 >
-                  <IconBranch size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
-                  <span className="min-w-0 flex-1 truncate">{t('git.graphAllBranches')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onViewChanges}
-                  className={`${rowBase} text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]`}
-                >
                   <IconFile size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
-                  <span className="min-w-0 flex-1 truncate">{t('git.sidebarUncommitted')}</span>
+                  <span className="min-w-0 flex-1 truncate">{t('git.fileStatus')}</span>
                   {uncommittedCount > 0 && (
                     <span className="shrink-0 rounded-full bg-warn-soft px-1.5 py-px text-[10.5px] font-medium tabular-nums text-warn">
                       {uncommittedCount}
                     </span>
                   )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectView('history')
+                    if (selectedRef !== allBranchesRef) onSelectRef(allBranchesRef)
+                  }}
+                  className={`${rowBase} ${
+                    activeView === 'history' && selectedRef === allBranchesRef
+                      ? 'bg-accent/14 font-medium text-ink'
+                      : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <IconBranch size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{t('git.historyView')}</span>
                 </button>
               </div>
             )}
@@ -535,7 +577,55 @@ export function GitSidebar({
             )}
           </div>
 
-          {/* 3. Remotes */}
+          {/* 3. Tags */}
+          <div>
+            {sectionHeader(
+              'tags',
+              t('git.tags'),
+              filteredTags.length,
+              status?.headCommit ? { title: t('git.createTag'), run: () => setModal({ kind: 'createTag' }) } : undefined
+            )}
+            {(searching || !collapsedSections.has('tags')) && (
+              <div className="mt-0.5 space-y-px">
+                {filteredTags.length > 0 ? filteredTags.map((tag) => {
+                  const refValue = `refs/tags/${tag.name}`
+                  const selected = activeView === 'history' && selectedRef === refValue
+                  const target: ContextTarget = { kind: 'tag', tag }
+                  return (
+                    <div
+                      key={tag.name}
+                      onClick={() => {
+                        onSelectView('history')
+                        onSelectRef(refValue)
+                      }}
+                      onContextMenu={(e) => openMenuAt(e, target)}
+                      title={[tag.name, tag.shortHash, tag.message].filter(Boolean).join(' · ')}
+                      className={`${rowBase} cursor-default ${
+                        selected
+                          ? 'bg-accent/14 font-medium text-ink'
+                          : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      <IconTag size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{tag.name}</span>
+                      {tools && (
+                        <button
+                          type="button"
+                          className={moreBtn}
+                          aria-label={tag.name}
+                          onClick={(e) => openMenuAt(e, target)}
+                        >
+                          <DotsIcon />
+                        </button>
+                      )}
+                    </div>
+                  )
+                }) : <p className="px-2 py-1 text-[11.5px] text-ink-3">{t('git.noTags')}</p>}
+              </div>
+            )}
+          </div>
+
+          {/* 4. Remotes */}
           <div>
             {sectionHeader(
               'remotes',
@@ -589,39 +679,32 @@ export function GitSidebar({
             )}
           </div>
 
-          {/* 4. Tags */}
+          {/* 5. Stashes */}
           <div>
             {sectionHeader(
-              'tags',
-              t('git.tags'),
-              filteredTags.length,
-              status?.headCommit ? { title: t('git.createTag'), run: () => setModal({ kind: 'createTag' }) } : undefined
+              'stashes',
+              t('git.stashesSection'),
+              stashes.length,
+              uncommittedCount > 0 ? { title: t('git.stashNow'), run: () => setModal({ kind: 'stashPush' }) } : undefined
             )}
-            {(searching || !collapsedSections.has('tags')) && (
+            {(searching || !collapsedSections.has('stashes')) && (
               <div className="mt-0.5 space-y-px">
-                {filteredTags.length > 0 ? filteredTags.map((tag) => {
-                  const refValue = `refs/tags/${tag.name}`
-                  const selected = selectedRef === refValue
-                  const target: ContextTarget = { kind: 'tag', tag }
+                {stashes.length > 0 ? stashes.map((stash) => {
+                  const target: ContextTarget = { kind: 'stash', stash }
                   return (
                     <div
-                      key={tag.name}
-                      onClick={() => onSelectRef(refValue)}
+                      key={stash.ref + ':' + stash.hash}
                       onContextMenu={(e) => openMenuAt(e, target)}
-                      title={[tag.name, tag.shortHash, tag.message].filter(Boolean).join(' · ')}
-                      className={`${rowBase} cursor-default ${
-                        selected
-                          ? 'bg-accent/14 font-medium text-ink'
-                          : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]'
-                      }`}
+                      title={`${stash.ref}: ${stash.message}`}
+                      className={`${rowBase} cursor-default text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]`}
                     >
-                      <IconTag size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
-                      <span className="min-w-0 flex-1 truncate">{tag.name}</span>
+                      <IconArchive size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{stash.message || stash.ref}</span>
                       {tools && (
                         <button
                           type="button"
                           className={moreBtn}
-                          aria-label={tag.name}
+                          aria-label={stash.ref}
                           onClick={(e) => openMenuAt(e, target)}
                         >
                           <DotsIcon />
@@ -629,7 +712,7 @@ export function GitSidebar({
                       )}
                     </div>
                   )
-                }) : <p className="px-2 py-1 text-[11.5px] text-ink-3">{t('git.noTags')}</p>}
+                }) : <p className="px-2 py-1 text-[11.5px] text-ink-3">{t('git.noStashes')}</p>}
               </div>
             )}
           </div>
@@ -686,6 +769,14 @@ export function GitSidebar({
           onClose={() => setModal(null)}
         />
       )}
+      {tools && modal?.kind === 'stashPush' && (
+        <StashPushForm
+          run={tools.run}
+          disabled={branchDisabled}
+          onSaved={() => setMetaTick((n) => n + 1)}
+          onClose={() => setModal(null)}
+        />
+      )}
     </>
   )
 }
@@ -725,10 +816,12 @@ function SidebarContextMenu({
         ? buildRemoteBranchMenuItems(currentBranch)
         : menu.target.kind === 'tag'
           ? buildTagMenuItems(hasRemotes)
-          : [
-              { kind: 'item', id: 'editRemote' },
-              { kind: 'item', id: 'removeRemote', destructive: true }
-            ]
+          : menu.target.kind === 'stash'
+            ? buildStashMenuItems()
+            : [
+                { kind: 'item', id: 'editRemote' },
+                { kind: 'item', id: 'removeRemote', destructive: true }
+              ]
 
   const labelFor = (id: GitSidebarActionId): string => {
     const targetName =
@@ -736,7 +829,9 @@ function SidebarContextMenu({
         ? menu.target.branch.name
         : menu.target.kind === 'tag'
           ? menu.target.tag.name
-          : menu.target.remote.name
+          : menu.target.kind === 'stash'
+            ? menu.target.stash.ref
+            : menu.target.remote.name
     switch (id) {
       case 'switch': return t('git.switchToBranch', { name: targetName })
       case 'checkoutRemote': return t('git.checkoutAsLocal')
@@ -753,12 +848,15 @@ function SidebarContextMenu({
       case 'deleteTag': return t('git.deleteTag')
       case 'editRemote': return t('git.editRemote')
       case 'removeRemote': return t('git.removeRemote')
+      case 'stashApply': return t('git.stashApplyAction')
+      case 'stashPop': return t('git.stashPopAction')
+      case 'stashDrop': return t('git.stashDropAction')
     }
   }
 
   const isActionDisabled = (id: GitSidebarActionId): boolean => {
     if (id === 'copyName') return false
-    if (['switch', 'checkoutRemote', 'createBranch', 'merge', 'checkoutTag', 'createBranchFromTag'].includes(id)) {
+    if (['switch', 'checkoutRemote', 'createBranch', 'merge', 'checkoutTag', 'createBranchFromTag', 'stashApply', 'stashPop'].includes(id)) {
       return branchDisabled
     }
     return disabled

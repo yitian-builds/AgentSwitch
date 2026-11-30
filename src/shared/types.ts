@@ -1355,6 +1355,7 @@ export type GitMutation =
   | { kind: 'stageAll' | 'stageTracked' | 'stageUntracked' | 'unstageAll' | 'discardAll' | 'cleanAll' }
   | { kind: 'stage' | 'unstage'; path: string }
   | { kind: 'stagePaths' | 'unstagePaths'; paths: string[] }
+  | { kind: 'applyPatch'; patch: string; mode: 'stage' | 'unstage' | 'discard' }
   | { kind: 'discard'; path: string; untracked: boolean }
   | { kind: 'ignore'; path: string; mode: 'file' | 'dir' | 'ext' }
   | { kind: 'commit' | 'stageAndCommit'; message: string; amend?: boolean }
