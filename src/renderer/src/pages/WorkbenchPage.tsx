@@ -293,11 +293,13 @@ export function WorkbenchPage() {
   const panelWidth = layout.panelWidth === null
     ? defaultPanelWidth(layoutSize?.width)
     : clampPanelWidth(layout.panelWidth, layoutSize?.width)
+  const editorCollapsedByWidth = editorOnSide && layoutSize !== undefined && panelWidth <= 0
+  const effectiveEditorOnSide = editorOnSide && !editorCollapsedByWidth
   const panelHeight = clampPanelHeight(layout.panelHeight, layoutSize?.height)
-  const treeContainerWidth = editorOnSide ? panelWidth - 1 : layoutSize?.width
+  const treeContainerWidth = effectiveEditorOnSide ? panelWidth - 1 : layoutSize?.width
   const treeWidth = clampFileTreeWidth(layout.fileTreeWidth, treeContainerWidth)
   const changesOverlay = layoutSize !== undefined
-    && layoutSize.width - (editorOnSide ? panelWidth : 0) < EDITOR_CHAT_MIN_W + CHANGES_PANEL_MIN_W
+    && layoutSize.width - (effectiveEditorOnSide ? panelWidth : 0) < EDITOR_CHAT_MIN_W + CHANGES_PANEL_MIN_W
 
   useLayoutEffect(() => {
     setWorkspaceEditorOpen(codeEditor.open)
@@ -693,7 +695,7 @@ export function WorkbenchPage() {
               <IconSidebar size={16} strokeWidth={1.7} />
             </button>
           )}
-          <div className="min-w-0 truncate text-[14px] font-semibold text-ink" title={thread?.title}>
+          <div className="min-w-0 truncate text-[14px] font-semibold whitespace-nowrap text-ink" title={thread?.title}>
             {thread && !thread.preview ? thread.title : t('nav.newChat')}
           </div>
           <div className="flex-1" />
@@ -706,12 +708,12 @@ export function WorkbenchPage() {
               </div>
             </div>
           )}
-          <div className="no-drag flex items-center gap-0.5 @min-[520px]:min-w-0 @min-[520px]:gap-1.5">
+          <div className="no-drag flex items-center gap-0.5 whitespace-nowrap @min-[520px]:min-w-0 @min-[520px]:gap-1.5">
             {showGitTools && git.status && <GitSyncBar key={ctx.projectDir} status={git.status} disabled={git.disabled}
               pending={git.pending} run={git.run} compact />}
             {!changesOpen && conflictLabel && <button type="button" onClick={() => setChangesVisible(true)}
-              className="flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium text-danger hover:bg-danger-soft"
-              title={conflictLabel}><IconAlert size={14} /><span className="hidden @min-[520px]:inline">{conflictLabel}</span></button>}
+              className="flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium whitespace-nowrap text-danger hover:bg-danger-soft"
+              title={conflictLabel}><IconAlert size={14} className="shrink-0" /><span className="hidden @min-[520px]:inline">{conflictLabel}</span></button>}
             <ParticipantsButton participants={participants} driverId={driverP?.id ?? null} onChange={(ids) => update({ participants: ids })} />
             {showDebugTerminal && (
               <button
@@ -1090,7 +1092,7 @@ export function WorkbenchPage() {
 
   return (
     <div ref={layoutRef} className={`relative flex h-full min-h-0 min-w-0 ${editorOnBottom ? 'flex-col' : ''}`}>
-      <div className={`relative min-h-0 min-w-0 flex-1 ${editorMaximized ? 'hidden' : 'flex'} ${editorOnLeft ? 'order-1' : ''}`}>
+      <div className={`relative min-h-0 flex-1 ${effectiveEditorOnSide ? 'min-w-[480px]' : 'min-w-0'} ${editorMaximized ? 'hidden' : 'flex'} ${editorOnLeft ? 'order-1' : ''}`}>
         {chatPanel}
         {changesOpen && !editorMaximized && (
           <ChangesPanel key={ctx.projectDir} changes={fc.changes} loading={fc.loading} readFailed={fc.readFailed} dir={ctx.projectDir}
@@ -1113,6 +1115,7 @@ export function WorkbenchPage() {
           panelWidth={panelWidth}
           panelHeight={panelHeight}
           fileTreeWidth={treeWidth}
+          collapsed={editorCollapsedByWidth}
           needsTrafficLightSafeArea={trafficLightOwner === 'editor'}
           showSidebarToggle={editorMaximized || (!sidebarOpen && editorOnLeft)}
           onShowSidebar={toggleSidebar}
@@ -1816,15 +1819,17 @@ function DriverPicker({ driver, onPick }: { driver: ProfileState | null; onPick:
   const ref = useOutside<HTMLDivElement>(open, () => setOpen(false))
   useEscape(() => setOpen(false), open)
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative min-w-0 shrink">
       <button
         onClick={() => setOpen((o) => !o)}
-        className={`flex h-8 items-center gap-2 rounded-full pr-2 pl-1 text-[13px] font-medium text-ink transition-colors hover:bg-fill ${open ? 'bg-fill' : ''}`}
-        title={t('wb.driverHint')}
+        className={`flex h-8 max-w-full min-w-0 items-center gap-1.5 rounded-full pr-2 pl-1 text-[13px] font-medium whitespace-nowrap text-ink transition-colors hover:bg-fill ${open ? 'bg-fill' : ''}`}
+        title={driver ? `${driver.name} · ${t('wb.driverHint')}` : t('wb.driverHint')}
       >
-        {driver ? <ProfileAvatar profile={driver} size={22} /> : <span className="h-[22px] w-[22px] rounded-[6px] border border-dashed border-black/20" />}
-        <span className="max-w-[150px] truncate">{driver?.name ?? t('wb.pickModel')}</span>
-        <IconChevronDown size={13} className="text-ink-3" />
+        <span className="shrink-0">
+          {driver ? <ProfileAvatar profile={driver} size={22} /> : <span className="block h-[22px] w-[22px] rounded-[6px] border border-dashed border-black/20 dark:border-white/25" />}
+        </span>
+        <span className="min-w-0 max-w-[110px] truncate @min-[620px]:max-w-[150px]">{driver?.name ?? t('wb.pickModel')}</span>
+        <IconChevronDown size={13} className="shrink-0 text-ink-3" />
       </button>
       {open && (
         <div className={popover + ' absolute bottom-10 left-0 z-30 w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))]'}>
@@ -1902,13 +1907,13 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
   )
   const SOURCE = { catalog: t('wb.srcCatalog'), command: t('wb.srcCommand'), cache: t('wb.srcCache'), static: t('wb.srcStatic') }
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative min-w-0 shrink">
       <button
         onClick={() => setOpen((o) => !o)}
-        className={`flex h-7 max-w-[260px] items-center gap-1 rounded-full pr-2 pl-2.5 text-[12px] font-medium transition-colors hover:text-ink ${ENGINE_TONE[account.kind].soft} ${ENGINE_TONE[account.kind].text} ${open ? 'ring-1 ring-current' : ''}`}
+        className={`flex h-7 max-w-full min-w-0 items-center gap-1 rounded-full pr-2 pl-2.5 text-[12px] font-medium whitespace-nowrap transition-colors hover:text-ink ${ENGINE_TONE[account.kind].soft} ${ENGINE_TONE[account.kind].text} ${open ? 'ring-1 ring-current' : ''}`}
         title={model || defaultModel || t('wb.subModelHint')}
       >
-        <span className="truncate">{model ? modelLabel(model, account.id) : defaultModel ? t('wb.defaultResolved', { model: modelLabel(defaultModel, account.id) }) : t('common.default')}</span>
+        <span className="min-w-0 max-w-[120px] truncate @min-[620px]:max-w-[200px] @min-[720px]:max-w-[260px]">{model ? modelLabel(model, account.id) : defaultModel ? t('wb.defaultResolved', { model: modelLabel(defaultModel, account.id) }) : t('common.default')}</span>
         <IconChevronDown size={12} className="shrink-0 text-ink-3" />
       </button>
       {open && (
@@ -2839,10 +2844,10 @@ function Composer({
 
   const completionPopover = `absolute bottom-full left-0 z-30 mb-2 ${expanded ? '[&>div]:max-h-[min(380px,calc(50dvh-4.5rem))]' : ''}`
   return (
-    <div ref={wrap} className={`pointer-events-none absolute inset-x-0 bottom-0 flex flex-col px-8 pt-8 pb-6 [interpolate-size:allow-keywords] transition-[height] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+    <div ref={wrap} className={`pointer-events-none absolute inset-x-0 bottom-0 flex flex-col px-4 pt-8 pb-6 [interpolate-size:allow-keywords] transition-[height] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @min-[540px]:px-6 @min-[680px]:px-8 ${
       expanded ? 'z-30 h-[clamp(260px,50%,calc(100%-3.5rem))] bg-[linear-gradient(to_bottom,transparent,var(--chat-canvas)_48px)]' : 'h-auto bg-[linear-gradient(to_bottom,transparent,var(--chat-canvas)_42%)]'
     }`}>
-      <div className="pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[820px] flex-1 flex-col">
+      <div className="@container pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[820px] flex-1 flex-col">
         {notice}
         {queue}
         {slash && slashGroups && (
@@ -3087,7 +3092,7 @@ function Composer({
             />
           </div>
 
-          <div className="flex shrink-0 items-center gap-1 px-3 pt-1 pb-3">
+          <div className="flex min-w-0 shrink-0 items-center gap-1 px-3 pt-1 pb-3">
             <DriverPicker driver={driver} onPick={(id) => onDriver(id, null)} />
             <QuotaDot driver={driver} model={driverModel} onSwitch={(id) => onDriver(id, null)} />
             {driver && <ModelCapsule account={driver} model={driverModel} onPick={(m) => onDriver(driver.id, m)} />}
@@ -3104,10 +3109,10 @@ function Composer({
                 setSlash({ mode: 'picker', query: '', tab: lastPickerTab, tabLocked: false, index: 0 })
               }}
             />
-            <div className="mx-1.5 h-4 w-px bg-black/[0.08]" />
+            <div className="mx-1 h-4 w-px shrink-0 bg-black/[0.08] dark:bg-white/[0.10] @min-[540px]:mx-1.5" />
             <button
               onClick={() => fileInput.current?.click()}
-              className="flex h-8 w-8 items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-fill hover:text-ink"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap text-ink-2 transition-colors hover:bg-fill hover:text-ink"
               title={t('wb.attachHint')}
             >
               <IconPlus size={17} />
@@ -3122,38 +3127,42 @@ function Composer({
                 e.target.value = ''
               }}
             />
-            <div className="flex-1" />
+            <div className="min-w-0 flex-1" />
             <button
               type="button"
               onClick={runCompact}
               disabled={!canCompact || compacting}
-              className="flex h-7 items-center gap-1 rounded-full bg-black/[0.045] px-2.5 text-[12px] font-medium text-ink-2 transition-colors enabled:hover:bg-black/[0.07] enabled:hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+              aria-label={t('wb.compactBtn')}
+              className="flex h-7 shrink-0 items-center justify-center gap-1 rounded-full bg-black/[0.045] px-2 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors enabled:hover:bg-black/[0.07] enabled:hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 dark:bg-white/[0.06] dark:enabled:hover:bg-white/[0.10] @min-[540px]:px-2.5"
               title={
                 busy
                   ? t('wb.compactBusy')
                   : canCompact
-                    ? `${t('wb.ctxCompactHint')}${contextTokens > 0 && contextWindow > 0 ? `\n${fmtTokens(contextTokens)} / ${fmtTokens(contextWindow)} (${Math.round((contextTokens / contextWindow) * 100)}%)` : ''}`
-                    : t('wb.compactBtnEmpty')
+                    ? `${t('wb.compactBtn')} · ${t('wb.ctxCompactHint')}${contextTokens > 0 && contextWindow > 0 ? `\n${fmtTokens(contextTokens)} / ${fmtTokens(contextWindow)} (${Math.round((contextTokens / contextWindow) * 100)}%)` : ''}`
+                    : `${t('wb.compactBtn')} · ${t('wb.compactBtnEmpty')}`
               }
             >
               <IconCompact size={13} className="shrink-0 text-ink-3" />
-              <span>{t('wb.compactBtn')}</span>
+              <span className="hidden @min-[540px]:inline">{t('wb.compactBtn')}</span>
               {canCompact && contextTokens > 0 && (
-                <span className="text-ink-3 tabular-nums">· {fmtTokens(contextTokens)}</span>
+                <span className="text-ink-3 tabular-nums">
+                  <span className="hidden @min-[540px]:inline">· </span>
+                  {fmtTokens(contextTokens)}
+                </span>
               )}
             </button>
             {busy && (
-              <button onClick={onStop} className="flex h-8 w-8 items-center justify-center rounded-full bg-ink text-canvas transition-transform active:scale-95" title={t('common.stop')}>
+              <button onClick={onStop} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-ink text-canvas transition-transform active:scale-95" title={t('common.stop')}>
                 <IconStop size={14} />
               </button>
             )}
             <button
               onClick={doSend}
               disabled={!canSend}
-              className={`flex h-8 items-center justify-center rounded-full bg-accent text-white shadow-[0_1px_2px_rgba(0,122,255,0.35)] transition-all hover:bg-accent-hover active:scale-95 disabled:text-ink-3 disabled:shadow-none ${busy ? 'gap-1.5 px-3 text-[13px] font-medium disabled:bg-fill' : 'w-8 disabled:bg-black/[0.08]'}`}
+              className={`flex h-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-accent text-white shadow-[0_1px_2px_rgba(0,122,255,0.35)] transition-all hover:bg-accent-hover active:scale-95 disabled:text-ink-3 disabled:shadow-none ${busy ? 'gap-1.5 px-3 text-[13px] font-medium disabled:bg-fill' : 'w-8 disabled:bg-black/[0.08]'}`}
               title={t(busy ? 'wb.queueHint' : 'wb.sendHint', { key: sendKeys(sendKey).send })}
             >
-              {busy ? <><IconClock size={15} /> {t('wb.queueSend')}</> : <IconArrowUp size={17} strokeWidth={2.2} />}
+              {busy ? <><IconClock size={15} className="shrink-0" /> {t('wb.queueSend')}</> : <IconArrowUp size={17} strokeWidth={2.2} />}
             </button>
           </div>
         </div>

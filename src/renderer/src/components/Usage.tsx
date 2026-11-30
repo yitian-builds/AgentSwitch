@@ -1510,11 +1510,11 @@ export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | n
           ? 'bg-green shadow-[0_0_0_3px_rgba(52,199,89,0.16)]'
           : 'bg-ink-3/45'
   return (
-    <div ref={ref} className="relative">
+    <div ref={ref} className="relative shrink-0">
       <button
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => setOpen((o) => !o)}
-        className="flex h-8 w-6 items-center justify-center rounded-full hover:bg-fill"
+        className="flex h-8 w-6 shrink-0 items-center justify-center rounded-full whitespace-nowrap hover:bg-fill"
         title={[`${driver.name}: ${status}`, ...detail, alt ? t('usage.canSwitch', { name: alt.name }) : ''].filter(Boolean).join('\n')}
         aria-label={`${driver.name}: ${status}`}
       >

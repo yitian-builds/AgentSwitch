@@ -78,14 +78,16 @@ describe('workspace split sizes', () => {
     { containerWidth: 1280, expectedDefault: 640, expectedReset: 704, expectedMax: 1280 - EDITOR_CHAT_MIN_W },
     { containerWidth: 1440, expectedDefault: 720, expectedReset: 792, expectedMax: 1440 - EDITOR_CHAT_MIN_W },
     { containerWidth: 1920, expectedDefault: 960, expectedReset: 1056, expectedMax: 1920 - EDITOR_CHAT_MIN_W }
-  ])('computes wide default, 55% reset, and >= 70% dynamic drag ceiling at $containerWidth px', ({
+  ])('keeps chat >= EDITOR_CHAT_MIN_W when dragging editor to ceiling at $containerWidth px', ({
     containerWidth, expectedDefault, expectedReset, expectedMax
   }) => {
+    expect(EDITOR_CHAT_MIN_W).toBeGreaterThanOrEqual(460)
     expect(defaultPanelWidth(containerWidth)).toBe(expectedDefault)
     expect(defaultPanelWidth(containerWidth, EDITOR_PANEL_RESET_RATIO)).toBe(expectedReset)
     expect(maxPanelWidth(containerWidth)).toBe(expectedMax)
-    expect(clampPanelWidth(3000, containerWidth)).toBe(expectedMax)
-    expect(expectedMax / containerWidth).toBeGreaterThanOrEqual(0.7)
+    const draggedMax = clampPanelWidth(3000, containerWidth)
+    expect(draggedMax).toBe(expectedMax)
+    expect(containerWidth - draggedMax).toBeGreaterThanOrEqual(EDITOR_CHAT_MIN_W)
   })
 
   it('clamps panelWidth safely when window shrinks or inputs are invalid', () => {
@@ -95,7 +97,11 @@ describe('workspace split sizes', () => {
     expect(clampPanelWidth(Infinity)).toBe(EDITOR_PANEL_DEFAULT_W)
     // Wide saved preference survives load without containerWidth and clamps cleanly on narrow windows
     expect(clampPanelWidth(1500)).toBe(1500)
-    expect(clampPanelWidth(1500, 960)).toBe(960 - EDITOR_CHAT_MIN_W)
+    for (const shrunkWidth of [1440, 1280, 960, 720, EDITOR_CHAT_MIN_W + EDITOR_PANEL_MIN_W - 20, EDITOR_CHAT_MIN_W]) {
+      const clamped = clampPanelWidth(1500, shrunkWidth)
+      expect(clamped).toBe(shrunkWidth - EDITOR_CHAT_MIN_W)
+      expect(shrunkWidth - clamped).toBeGreaterThanOrEqual(EDITOR_CHAT_MIN_W)
+    }
     expect(clampPanelWidth(640, EDITOR_CHAT_MIN_W + EDITOR_PANEL_MIN_W - 20)).toBe(EDITOR_PANEL_MIN_W - 20)
     expect(clampPanelWidth(640, EDITOR_CHAT_MIN_W - 10)).toBe(0)
   })
@@ -141,6 +147,20 @@ describe('editor layout preferences', () => {
     expect(loadEditorLayoutPrefs(storage).panelWidth).toBe(620)
     storage.setItem(EDITOR_LAYOUT_STORAGE_KEY, '{}')
     expect(loadEditorLayoutPrefs(storage).panelWidth).toBeNull()
+  })
+
+  it('clamps oversized cached localStorage widths to preserve chat min width', () => {
+    const legacyStorage = makeStorage({ 'agentswitch.editorWidth': '1100' })
+    const legacyLoaded = loadEditorLayoutPrefs(legacyStorage, 1280)
+    expect(legacyLoaded.panelWidth).toBe(1280 - EDITOR_CHAT_MIN_W)
+    expect(1280 - (legacyLoaded.panelWidth ?? 0)).toBeGreaterThanOrEqual(EDITOR_CHAT_MIN_W)
+
+    const v1Storage = makeStorage({
+      [EDITOR_LAYOUT_STORAGE_KEY]: JSON.stringify({ dockPosition: 'right', panelWidth: 980 })
+    })
+    const v1Loaded = loadEditorLayoutPrefs(v1Storage, 1280)
+    expect(v1Loaded.panelWidth).toBe(1280 - EDITOR_CHAT_MIN_W)
+    expect(clampPanelWidth(loadEditorLayoutPrefs(v1Storage).panelWidth!, 960)).toBe(960 - EDITOR_CHAT_MIN_W)
   })
 
   it('handles malformed JSON, invalid fields and storage errors', () => {

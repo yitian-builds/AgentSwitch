@@ -533,13 +533,14 @@ export function QuickSkillsButton({ open, onToggle }: { open: boolean; onToggle:
       type="button"
       data-quick-skills-toggle
       aria-expanded={open}
-      title={t('ext.quickSkillsTip')}
+      aria-label={t('ext.quickSkills')}
+      title={`${t('ext.quickSkills')} · ${t('ext.quickSkillsTip')}`}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onToggle}
-      className={`flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium hover:bg-fill hover:text-ink ${open ? 'bg-accent/10 text-accent' : 'text-ink-2'}`}
+      className={`flex h-7 shrink-0 items-center justify-center gap-1 rounded-full px-2 text-[12px] font-medium whitespace-nowrap transition-colors hover:bg-fill hover:text-ink @min-[540px]:px-2.5 ${open ? 'bg-accent/10 text-accent' : 'text-ink-2'}`}
     >
-      <IconSlash size={13} />
-      {t('ext.quickSkills')}
+      <IconSlash size={13} className="shrink-0" />
+      <span className="hidden @min-[540px]:inline">{t('ext.quickSkills')}</span>
     </button>
   )
 }

@@ -115,6 +115,7 @@ export interface CodeEditorPanelProps {
   panelWidth: number
   panelHeight: number
   fileTreeWidth: number
+  collapsed?: boolean
   needsTrafficLightSafeArea: boolean
   showSidebarToggle: boolean
   onShowSidebar: () => void
@@ -165,6 +166,7 @@ export function CodeEditorPanel({
   panelWidth,
   panelHeight,
   fileTreeWidth,
+  collapsed = false,
   needsTrafficLightSafeArea,
   showSidebarToggle,
   onShowSidebar,
@@ -459,7 +461,7 @@ export function CodeEditorPanel({
       data-editor-panel
       tabIndex={-1}
       onKeyDown={onPanelKeyDown}
-      className={`relative flex min-h-0 min-w-0 flex-col border-editor-hairline bg-editor-canvas outline-none ${{
+      className={`relative min-h-0 min-w-0 flex-col border-editor-hairline bg-editor-canvas outline-none ${collapsed ? 'hidden' : 'flex'} ${{
         left: 'shrink-0 border-r',
         right: 'shrink-0 border-l',
         bottom: 'order-1 shrink-0 border-t',

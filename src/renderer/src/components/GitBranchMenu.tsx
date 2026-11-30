@@ -253,14 +253,14 @@ export function GitBranchMenu({
   }, [open, branches.length, expanded])
 
   return (
-    <div ref={ref} className="ml-1 flex min-w-0 max-w-[55%] shrink-0">
+    <div ref={ref} className="ml-1 flex min-w-0 max-w-[45%] shrink-0">
       <button
         ref={trigger}
         type="button"
         aria-expanded={open}
         aria-label={`${t('git.branch')} ${branchLabel}`}
         title={[branchLabel, status.upstream, progressLabel].filter(Boolean).join(' · ')}
-        className={`flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-ink transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.07] ${open ? 'bg-black/[0.05] dark:bg-white/[0.07]' : ''}`}
+        className={`flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] whitespace-nowrap text-ink transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.07] ${open ? 'bg-black/[0.05] dark:bg-white/[0.07]' : ''}`}
         onClick={() => (open ? close() : setOpen(true))}
       >
         {progressLabel ? <Spinner size={13} className="shrink-0 text-accent" /> : <IconBranch size={14} className="shrink-0 text-accent" />}

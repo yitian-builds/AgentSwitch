@@ -65,21 +65,21 @@ export function ProjectBar({
   }
 
   return (
-    <div className="relative mt-2 flex items-center px-2">
-      <div ref={ref} className="min-w-0">
+    <div className="relative mt-2 flex min-w-0 items-center gap-1 px-2 whitespace-nowrap">
+      <div ref={ref} className="min-w-0 flex-1">
         <button
           onClick={() => setOpen((o) => !o)}
-          className={`flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.07] ${open ? 'bg-black/[0.05] dark:bg-white/[0.07]' : ''}`}
+          className={`flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] whitespace-nowrap transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.07] ${open ? 'bg-black/[0.05] dark:bg-white/[0.07]' : ''}`}
           title={[dir ?? t('wb.projectHint'), projectMissing ? t(dir ? 'proj.missing' : 'proj.unlinked') : null, locked ? t('proj.lockedHint') : null].filter(Boolean).join('\n')}
         >
           <IconFolder size={14} className={`shrink-0 ${projectMissing ? 'text-warn' : dir ? 'text-accent' : 'text-ink-3'}`} />
           {dir ? (
             <>
-              <span className={`max-w-[12rem] shrink-0 truncate font-medium ${projectMissing ? 'text-warn' : 'text-ink'}`}>{baseName(dir)}</span>
-              <span className="min-w-0 truncate text-ink-3">{tildePath(dir)}</span>
+              <span className={`max-w-[12rem] min-w-0 shrink truncate font-medium ${projectMissing ? 'text-warn' : 'text-ink'}`}>{baseName(dir)}</span>
+              <span className="hidden min-w-0 truncate text-ink-3 @min-[480px]:inline">{tildePath(dir)}</span>
             </>
           ) : (
-            <span className={projectMissing ? 'text-warn' : 'text-ink-3'}>{t('nav.noProject')}</span>
+            <span className={`min-w-0 truncate ${projectMissing ? 'text-warn' : 'text-ink-3'}`}>{t('nav.noProject')}</span>
           )}
           {locked ? <IconLock size={11} className="shrink-0 text-ink-3" /> : <IconChevronDown size={12} className="shrink-0 text-ink-3" />}
         </button>

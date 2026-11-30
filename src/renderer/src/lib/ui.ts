@@ -5,7 +5,7 @@ import { t } from '../state/i18n'
 export const popover = 'rounded-xl border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]'
 
 export const desktopToolbarButton =
-  'no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md text-[12.5px] font-medium text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] aria-pressed:bg-black/[0.07] aria-expanded:bg-black/[0.07] dark:aria-pressed:bg-white/[0.10] dark:aria-expanded:bg-white/[0.10]'
+  'no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md text-[12.5px] font-medium whitespace-nowrap text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] aria-pressed:bg-black/[0.07] aria-expanded:bg-black/[0.07] dark:aria-pressed:bg-white/[0.10] dark:aria-expanded:bg-white/[0.10]'
 
 export const underlineTab = (active: boolean) =>
   `no-drag flex h-full items-center gap-1 border-b-[1.5px] whitespace-nowrap text-[12px] ${active

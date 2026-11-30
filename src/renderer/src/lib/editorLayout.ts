@@ -23,7 +23,7 @@ export const EDITOR_PANEL_RESET_RATIO = 0.55
 export const EDITOR_PANEL_MIN_H = 200
 export const EDITOR_PANEL_DEFAULT_H = 340
 export const EDITOR_PANEL_MAX_H = 900
-export const EDITOR_CHAT_MIN_W = 320
+export const EDITOR_CHAT_MIN_W = 480
 export const EDITOR_CHAT_MIN_H = 220
 export const EDITOR_TREE_MIN_W = 160
 export const EDITOR_TREE_DEFAULT_W = 204
@@ -115,7 +115,7 @@ export function toggleEditorMaximized(prefs: EditorLayoutPrefs): EditorLayoutPre
 
 type LayoutStorage = Pick<Storage, 'getItem' | 'setItem'>
 
-export function loadEditorLayoutPrefs(storage?: LayoutStorage): EditorLayoutPrefs {
+export function loadEditorLayoutPrefs(storage?: LayoutStorage, containerWidth?: number): EditorLayoutPrefs {
   let saved: Partial<EditorLayoutPrefs> = {}
   let legacyWidth = NaN
   try {
@@ -145,7 +145,7 @@ export function loadEditorLayoutPrefs(storage?: LayoutStorage): EditorLayoutPref
       ? saved.previousDockPosition : dockPosition === 'maximized' ? 'right' : dockPosition,
     fileTreePosition: saved.fileTreePosition === 'right' ? 'right' : 'left',
     fileTreeVisible: typeof saved.fileTreeVisible === 'boolean' ? saved.fileTreeVisible : true,
-    panelWidth: rawPanelWidth !== null ? clampPanelWidth(rawPanelWidth) : null,
+    panelWidth: rawPanelWidth !== null ? clampPanelWidth(rawPanelWidth, containerWidth) : null,
     panelHeight: clampPanelHeight(saved.panelHeight ?? EDITOR_PANEL_DEFAULT_H),
     fileTreeWidth: clampFileTreeWidth(saved.fileTreeWidth ?? EDITOR_TREE_DEFAULT_W)
   }
