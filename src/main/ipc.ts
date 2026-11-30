@@ -103,7 +103,7 @@ import { clearAccountRateLimitState, clearAccountUsageCache, getAccountQuotaRate
 import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from './requestLog'
 import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind } from './models'
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
-import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags } from './gitOps'
+import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags } from './gitOps'
 import { invalidateFileIndex, searchProjectFiles } from './fileSearch'
 import { allowFile, allowRoot, attachmentsDir, fileAccessSnapshot, isAllowedEditorAttachment, isAllowedEditorWorkspace, isAllowedPath } from './fileProtocol'
 import { EditorFileWatcher, listEditorDir, readEditorFile, resolveAuthorizedEditorPath, saveEditorFile } from './editorFiles'
@@ -517,6 +517,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   ipcMain.handle(IPC.gitStashes, (_e, dir: unknown) => gitStashes(dir))
   ipcMain.handle(IPC.gitStashDetail, (_e, dir: unknown, ref: unknown) => gitStashDetail(dir, ref))
   ipcMain.handle(IPC.gitConflictFile, (_e, dir: unknown, path: unknown, repoRelative: unknown) => gitConflictFile(dir, path, repoRelative === true))
+  ipcMain.handle(IPC.gitGetFileBaseline, (_e, dir: unknown, relPath: unknown) => gitFileBaseline(dir, relPath))
   ipcMain.handle(IPC.gitTags, (_e, dir: unknown, remote?: unknown, pushDestination?: unknown) => gitTags(dir, remote, pushDestination === true))
   ipcMain.handle(IPC.gitRemotes, (_e, dir: unknown) => gitRemotes(dir))
   ipcMain.handle(IPC.gitCommandLog, (_e, dir?: unknown) => gitCommandLog(dir))

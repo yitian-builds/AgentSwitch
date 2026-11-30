@@ -4,7 +4,8 @@ import { constants, realpathSync } from 'node:fs'
 import { lstat, open, realpath, rename, stat, unlink } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
-import type { GitBranch, GitCommandLogEntry, GitCommit, GitConflictFile, GitGraphCommit, GitGraphData, GitGraphOptions, GitGraphRef, GitHeadCommit, GitInProgressOp, GitMutation, GitMutationResult, GitPullStrategy, GitRemote, GitResult, GitStashEntry, GitStatus, GitTag } from '@shared/types'
+import type { GitBranch, GitCommandLogEntry, GitCommit, GitConflictFile, GitFileBaselineResult, GitGraphCommit, GitGraphData, GitGraphOptions, GitGraphRef, GitHeadCommit, GitInProgressOp, GitMutation, GitMutationResult, GitPullStrategy, GitRemote, GitResult, GitStashEntry, GitStatus, GitTag } from '@shared/types'
+import { isKnownBinaryPath } from '@shared/editor'
 import { applyConflictChoice, inspectGitConflicts } from '@shared/gitConflicts'
 import { classifyGitError } from '@shared/gitErrors'
 import { matchesGitCommit, normalizeGitCommitQuery } from '@shared/gitCommitMatch'
@@ -736,6 +737,43 @@ export async function gitConflictFile(dir: unknown, path: unknown, repoRelative 
       nonRegular: snapshot.nonRegular, version: snapshot.version } }
   } catch (error) {
     return gitFailure(error)
+  }
+}
+
+export const GIT_BASELINE_MAX_BYTES = 500 * 1024
+
+export async function gitFileBaseline(dir: unknown, filePath: unknown): Promise<GitFileBaselineResult> {
+  if (typeof filePath !== 'string' || !filePath.trim()) return { status: 'not-a-repo', baseline: null }
+  const worktree = await gitWorktree(dir)
+  if (!worktree) return { status: 'not-a-repo', baseline: null }
+  let rel: string
+  try {
+    rel = await validatePath(worktree.root, worktree.dir, filePath)
+  } catch {
+    return { status: 'not-a-repo', baseline: null }
+  }
+  if (isKnownBinaryPath(rel)) return { status: 'binary-or-too-large', baseline: null }
+  try {
+    const abs = resolve(worktree.root, rel)
+    const disk = await lstatIfPresent(abs)
+    if (disk && disk.isFile() && disk.size > GIT_BASELINE_MAX_BYTES) {
+      return { status: 'binary-or-too-large', baseline: null }
+    }
+  } catch {
+    // Ignore disk stat failures; fall through to git show HEAD.
+  }
+  try {
+    const buf = await gitBytes(worktree.root, ['show', `HEAD:${rel}`])
+    if (buf.length > GIT_BASELINE_MAX_BYTES || buf.subarray(0, 8192).includes(0)) {
+      return { status: 'binary-or-too-large', baseline: null }
+    }
+    return { status: 'modified', baseline: buf.toString('utf8') }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    if (/does not exist in|exists on disk, but not in|ambiguous argument 'HEAD|unknown revision|bad revision|invalid object name|not a valid object name/i.test(msg)) {
+      return { status: 'untracked', baseline: '' }
+    }
+    return { status: 'not-a-repo', baseline: null }
   }
 }
 

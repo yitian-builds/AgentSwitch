@@ -1145,6 +1145,7 @@ export function WorkbenchPage() {
           onDismissExternalChange={codeEditor.dismissExternalChange}
           onOpenConflictDiff={(id) => void codeEditor.openConflictDiff(id)}
           onToggleUnsavedDiff={codeEditor.toggleUnsavedDiff}
+          onToggleGitDiff={codeEditor.toggleGitDiff}
           onExitDiff={codeEditor.exitDiff}
           onResolvePendingClose={(action) => void codeEditor.resolvePendingClose(action)}
           onReferenceToChat={({ path, realPath, lineRange }) => {

@@ -246,6 +246,149 @@ export function buildEditorThemeExtension(dark: boolean): Extension {
         fontFamily: 'var(--font-sans)',
         fontSize: '11.5px',
         cursor: 'default'
+      },
+      '.cm-git-gutter': {
+        width: '6px',
+        minWidth: '6px',
+        padding: '0',
+        marginRight: '2px'
+      },
+      '.cm-git-gutter .cm-gutterElement': {
+        position: 'relative',
+        padding: '0',
+        display: 'flex',
+        alignItems: 'stretch',
+        justifyContent: 'center',
+        cursor: 'pointer'
+      },
+      '.cm-git-bar': {
+        display: 'block',
+        width: '3px',
+        borderRadius: '1px',
+        transition: 'opacity 120ms ease'
+      },
+      '.cm-git-bar-added': {
+        height: '100%',
+        backgroundColor: dark ? 'rgba(63, 185, 80, 0.85)' : 'rgba(45, 164, 78, 0.82)'
+      },
+      '.cm-git-bar-modified': {
+        height: '100%',
+        backgroundColor: dark ? 'rgba(88, 166, 255, 0.88)' : 'rgba(9, 105, 218, 0.82)'
+      },
+      '.cm-git-bar-deleted': {
+        position: 'absolute',
+        left: '1px',
+        bottom: '-3px',
+        width: '0',
+        height: '0',
+        borderRadius: '0',
+        borderTop: '4px solid transparent',
+        borderBottom: '4px solid transparent',
+        borderLeft: dark ? '5px solid rgba(248, 81, 73, 0.92)' : '5px solid rgba(207, 34, 46, 0.88)',
+        zIndex: '2'
+      },
+      '.cm-git-bar-deleted-top': {
+        bottom: 'auto',
+        top: '-3px'
+      },
+      '.cm-git-peek': {
+        margin: '6px 12px 6px 4px',
+        borderRadius: '8px',
+        border: '1px solid var(--editor-hairline)',
+        backgroundColor: 'var(--editor-elevated)',
+        boxShadow: dark ? '0 8px 24px rgba(0, 0, 0, 0.35)' : '0 6px 18px rgba(0, 0, 0, 0.08)',
+        overflow: 'hidden',
+        fontFamily: 'var(--font-sans)'
+      },
+      '.cm-git-peek-header': {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '8px',
+        padding: '5px 10px',
+        backgroundColor: 'var(--editor-chrome)',
+        borderBottom: '1px solid var(--editor-hairline)',
+        fontSize: '11.5px'
+      },
+      '.cm-git-peek-meta': {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '6px',
+        minWidth: '0'
+      },
+      '.cm-git-peek-title': {
+        fontWeight: '600',
+        color: 'var(--ink)'
+      },
+      '.cm-git-peek-range': {
+        fontFamily: 'var(--font-mono)',
+        fontVariantNumeric: 'tabular-nums',
+        fontSize: '11px',
+        color: 'var(--ink-3)'
+      },
+      '.cm-git-peek-actions': {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '4px',
+        flexShrink: '0'
+      },
+      '.cm-git-peek-btn': {
+        border: '1px solid var(--editor-hairline)',
+        backgroundColor: 'var(--editor-canvas)',
+        color: 'var(--ink-2)',
+        borderRadius: '5px',
+        padding: '2px 8px',
+        fontSize: '11px',
+        fontWeight: '500',
+        lineHeight: '1.4',
+        cursor: 'pointer'
+      },
+      '.cm-git-peek-btn:hover': {
+        color: 'var(--ink)',
+        backgroundColor: 'var(--fill)'
+      },
+      '.cm-git-peek-btn-revert': {
+        color: 'var(--danger)',
+        borderColor: dark ? 'rgba(255, 69, 58, 0.32)' : 'rgba(215, 0, 21, 0.22)',
+        backgroundColor: 'var(--danger-soft)'
+      },
+      '.cm-git-peek-btn-revert:hover': {
+        color: 'var(--danger)',
+        opacity: '0.9'
+      },
+      '.cm-git-peek-body': {
+        maxHeight: '220px',
+        overflow: 'auto',
+        backgroundColor: 'var(--editor-canvas)'
+      },
+      '.cm-git-peek-code': {
+        margin: '0',
+        padding: '4px 0',
+        fontFamily: 'var(--font-mono)',
+        fontSize: '12px',
+        lineHeight: '1.55'
+      },
+      '.cm-git-peek-line': {
+        display: 'flex',
+        alignItems: 'flex-start',
+        padding: '0 10px',
+        backgroundColor: dark ? 'rgba(248, 81, 73, 0.12)' : 'rgba(207, 34, 46, 0.08)',
+        color: 'var(--ink)'
+      },
+      '.cm-git-peek-prefix': {
+        width: '14px',
+        flexShrink: '0',
+        userSelect: 'none',
+        color: dark ? '#ff6961' : '#cf222e'
+      },
+      '.cm-git-peek-text': {
+        whiteSpace: 'pre',
+        minWidth: '0'
+      },
+      '.cm-git-peek-empty': {
+        padding: '8px 10px',
+        fontSize: '11.5px',
+        color: 'var(--ink-3)'
       }
     },
     { dark }

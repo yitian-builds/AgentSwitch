@@ -745,6 +745,7 @@ export const IPC = {
   gitStashes: 'git:stashes',
   gitStashDetail: 'git:stash-detail',
   gitConflictFile: 'git:conflict-file',
+  gitGetFileBaseline: 'git:getFileBaseline',
   gitTags: 'git:tags',
   gitRemotes: 'git:remotes',
   gitCommandLog: 'git:command-log',
@@ -1168,6 +1169,13 @@ export interface GitConflictHunk {
   current: string
   base?: string
   incoming: string
+}
+
+export type GitFileBaselineStatus = 'modified' | 'untracked' | 'not-a-repo' | 'binary-or-too-large'
+
+export interface GitFileBaselineResult {
+  status: GitFileBaselineStatus
+  baseline: string | null
 }
 
 export interface GitConflictFile {

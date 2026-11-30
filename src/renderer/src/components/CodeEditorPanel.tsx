@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { openSearchPanel } from '@codemirror/search'
 import { EditorView } from '@codemirror/view'
-import type { FileChange } from '@shared/types'
+import type { FileChange, GitFileBaselineResult } from '@shared/types'
 import { detectIndentInfo } from '../lib/codeEditorTheme'
+import { computeGitDiff, findAdjacentHunk, type GitDiffSummary } from '../lib/editorGitDiff'
 import { resolveEditorSafeAreaTarget, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorDockPosition, type EditorFileTreePosition } from '../lib/editorLayout'
 import { escLayers, useFocusCloseHandler } from '../lib/escStack'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
@@ -20,6 +21,7 @@ import { Markdown, MarkdownBase } from './Markdown'
 import { Modal } from './common'
 import {
   IconAlert,
+  IconArrowUp,
   IconCheck,
   IconChevronRight,
   IconDiff,
@@ -84,6 +86,17 @@ function breadcrumbSegments(filePath: string, projectDir: string | null): string
   return ['…', ...parts.slice(-3)]
 }
 
+function relativePathForGit(filePath: string, workspaceDir: string | null): string | null {
+  if (!workspaceDir) return null
+  const normFile = filePath.replace(/\\/g, '/')
+  const normProj = workspaceDir.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (!normFile.startsWith(normProj + '/')) return null
+  return normFile.slice(normProj.length + 1) || null
+}
+
+const EMPTY_GIT_DIFF: GitDiffSummary = { hunks: [], addedCount: 0, deletedCount: 0 }
+const EMPTY_BASELINE: GitFileBaselineResult = { status: 'not-a-repo', baseline: null }
+
 const iconBtn =
   'no-drag grid size-[22px] shrink-0 place-items-center rounded-md text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08] disabled:opacity-40'
 
@@ -126,6 +139,7 @@ export interface CodeEditorPanelProps {
   onDismissExternalChange: (tabId: string) => void
   onOpenConflictDiff: (tabId: string) => void
   onToggleUnsavedDiff: (tabId: string) => void
+  onToggleGitDiff: (tabId: string) => void
   onExitDiff: (tabId: string) => void
   onResolvePendingClose: (action: 'save' | 'discard' | 'cancel') => void
   onReferenceToChat?: (payload: {
@@ -175,6 +189,7 @@ export function CodeEditorPanel({
   onDismissExternalChange,
   onOpenConflictDiff,
   onToggleUnsavedDiff,
+  onToggleGitDiff,
   onExitDiff,
   onResolvePendingClose,
   onReferenceToChat
@@ -188,11 +203,84 @@ export function CodeEditorPanel({
   const editorOwnsSafeArea = safeAreaTarget === 'editor'
   const toolbarHeight = needsTrafficLightSafeArea ? 'h-[44px]' : 'h-[38px]'
   const [cursor, setCursor] = useState<EditorCursorStatus>({ line: 1, col: 1, selectedLines: 0, selectedChars: 0 })
+  const [gitBaseline, setGitBaseline] = useState<{ tabId: string; result: GitFileBaselineResult }>({ tabId: '', result: EMPTY_BASELINE })
+  const [gitDiff, setGitDiff] = useState<GitDiffSummary>(EMPTY_GIT_DIFF)
+  const [jumpToLineRequest, setJumpToLineRequest] = useState<{ line: number; seq: number } | null>(null)
+  const baselineSeqRef = useRef(0)
+  const cursorLineRef = useRef(1)
+  cursorLineRef.current = cursor.line
 
   // Reset cursor readout when switching tabs.
   useEffect(() => {
     setCursor({ line: 1, col: 1, selectedLines: 0, selectedChars: 0 })
+    setJumpToLineRequest(null)
   }, [activeTab?.id])
+
+  // Fetch HEAD baseline for the active file on open, save, external reload, or Git refresh.
+  const activeWorkspace = activeTab?.workspaceDir ?? projectDir
+  const activeRelPath = activeTab?.status === 'ready'
+    ? relativePathForGit(activeTab.realPath ?? activeTab.path, activeWorkspace)
+    : null
+
+  useEffect(() => {
+    const tabId = activeTab?.id ?? ''
+    if (!activeTab || activeTab.status !== 'ready' || !activeWorkspace || !activeRelPath) {
+      setGitBaseline({ tabId, result: EMPTY_BASELINE })
+      return
+    }
+    const seq = ++baselineSeqRef.current
+    const fn = window.agentswitch.git?.getFileBaseline
+    if (!fn) {
+      setGitBaseline({ tabId, result: EMPTY_BASELINE })
+      return
+    }
+    void fn(activeWorkspace, activeRelPath)
+      .then((result) => {
+        if (baselineSeqRef.current === seq) setGitBaseline({ tabId, result })
+      })
+      .catch(() => {
+        if (baselineSeqRef.current === seq) setGitBaseline({ tabId, result: EMPTY_BASELINE })
+      })
+  }, [activeTab?.id, activeTab?.status, activeTab?.syncVersion, activeTab?.mtimeMs, activeWorkspace, activeRelPath, changedFiles])
+
+  // Debounced line-level Git diff calculation (180ms while typing, immediate on baseline/reload).
+  const activeBaseline = activeTab && gitBaseline.tabId === activeTab.id ? gitBaseline.result : EMPTY_BASELINE
+  const lastImmediateKeyRef = useRef('')
+  useEffect(() => {
+    if (!activeTab || activeTab.status !== 'ready') {
+      setGitDiff(EMPTY_GIT_DIFF)
+      return
+    }
+    const immediateKey = `${activeTab.id}:${activeTab.syncVersion}:${activeTab.mtimeMs}:${activeBaseline.status}:${activeBaseline.baseline?.length ?? -1}`
+    const run = () => setGitDiff(computeGitDiff(activeBaseline.baseline, activeTab.content, activeBaseline.status))
+    if (lastImmediateKeyRef.current !== immediateKey) {
+      lastImmediateKeyRef.current = immediateKey
+      run()
+      return
+    }
+    const timer = window.setTimeout(run, 180)
+    return () => window.clearTimeout(timer)
+  }, [activeTab?.id, activeTab?.status, activeTab?.content, activeTab?.syncVersion, activeTab?.mtimeMs, activeBaseline])
+
+  const navigateHunk = useCallback(
+    (direction: 'prev' | 'next') => {
+      const target = findAdjacentHunk(gitDiff.hunks, cursorLineRef.current, direction)
+      if (!target) return
+      setJumpToLineRequest((prev) => ({ line: target.startLine, seq: (prev?.seq ?? 0) + 1 }))
+    },
+    [gitDiff.hunks]
+  )
+
+  const gitGutterLabels = useMemo(
+    () => ({
+      beforeChange: t('editor.gitBeforeChange'),
+      revertHunk: t('editor.gitRevertHunk'),
+      close: t('common.close'),
+      addedOnlyHint: t('editor.gitAddedOnlyHint')
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeTab?.id]
+  )
 
   const closeActive = () => {
     if (activeTab) onCloseTab(activeTab.id)
@@ -486,6 +574,53 @@ export function CodeEditorPanel({
                   </Fragment>
                 ))}
               </div>
+              {activeTab?.status === 'ready' && !showingImage && !showingPreview && (gitDiff.hunks.length > 0 || activeTab.diffMode === 'git') && (
+                <div className="flex shrink-0 items-center gap-1 pr-1">
+                  {gitDiff.hunks.length > 0 && (
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] font-medium tabular-nums select-none">
+                      {gitDiff.addedCount > 0 && <span className="text-ok">+{gitDiff.addedCount}</span>}
+                      {gitDiff.deletedCount > 0 && <span className="text-danger">-{gitDiff.deletedCount}</span>}
+                    </span>
+                  )}
+                  {gitDiff.hunks.length > 0 && activeTab.diffMode !== 'git' && (
+                    <div className="flex items-center">
+                      <button
+                        type="button"
+                        onClick={() => navigateHunk('prev')}
+                        className={iconBtn}
+                        title={`${t('editor.gitPrevChange')} (⇧F7)`}
+                        aria-label={t('editor.gitPrevChange')}
+                      >
+                        <IconArrowUp size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigateHunk('next')}
+                        className={iconBtn}
+                        title={`${t('editor.gitNextChange')} (F7)`}
+                        aria-label={t('editor.gitNextChange')}
+                      >
+                        <IconArrowUp size={12} className="rotate-180" />
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onToggleGitDiff(activeTab.id)}
+                    aria-pressed={activeTab.diffMode === 'git'}
+                    title={t(activeTab.diffMode === 'git' ? 'editor.gitDiffExit' : 'editor.gitDiffToggle')}
+                    className={`no-drag inline-flex h-[22px] shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium transition-colors ${
+                      activeTab.diffMode === 'git'
+                        ? 'border-accent/40 bg-accent/12 text-accent'
+                        : 'border-editor-hairline bg-editor-chrome text-ink-2 hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <IconDiff size={12} />
+                    <span>{t(activeTab.diffMode === 'git' ? 'editor.gitDiffExit' : 'editor.gitDiffToggle')}</span>
+                  </button>
+                  <span className="mx-0.5 h-3.5 w-px bg-editor-hairline" aria-hidden />
+                </div>
+              )}
               {activeTab?.status === 'ready' && (
                 <button
                   type="button"
@@ -647,8 +782,14 @@ export function CodeEditorPanel({
               />
             ) : showingDiff ? (
               <CodeDiffView
-                mode={activeTab.diffMode === 'conflict' ? 'conflict' : 'unsaved'}
-                original={activeTab.diffMode === 'conflict' ? (activeTab.diskContent ?? activeTab.savedContent) : activeTab.savedContent}
+                mode={activeTab.diffMode === 'conflict' ? 'conflict' : activeTab.diffMode === 'git' ? 'git' : 'unsaved'}
+                original={
+                  activeTab.diffMode === 'conflict'
+                    ? (activeTab.diskContent ?? activeTab.savedContent)
+                    : activeTab.diffMode === 'git'
+                      ? (activeBaseline.baseline ?? '')
+                      : activeTab.savedContent
+                }
                 modified={activeTab.content}
                 language={activeTab.language}
                 saving={activeTab.saving}
@@ -684,6 +825,10 @@ export function CodeEditorPanel({
                 onSave={() => onSaveTab(activeTab.id)}
                 onCursorChange={setCursor}
                 addToChatLabel={t('editor.addToChat')}
+                gitHunks={gitDiff.hunks}
+                gitGutterLabels={gitGutterLabels}
+                jumpToLineRequest={jumpToLineRequest}
+                onNavigateHunk={navigateHunk}
                 onReferenceToChat={onReferenceToChat && ((lineRange) => onReferenceToChat({
                   path: activeTab.path,
                   realPath: activeTab.realPath,

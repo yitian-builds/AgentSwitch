@@ -14,8 +14,10 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { bracketMatching, indentOnInput } from '@codemirror/language'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import type { FileLineRange } from '@shared/fileReferences'
+import { buildGitGutterExtension, setGitDiffHunksEffect, type GitGutterLabels } from '../lib/codeEditorGitGutter'
 import { resolveCodeMirrorLanguage } from '../lib/codeEditorLanguages'
 import { buildEditorThemeExtension } from '../lib/codeEditorTheme'
+import type { GitDiffHunk } from '../lib/editorGitDiff'
 import { useTheme } from '../state/theme'
 
 export type EditorSelectionRange = FileLineRange
@@ -42,6 +44,10 @@ export interface CodeEditorProps {
   onReferenceToChat?: (selection: EditorSelectionRange | null) => void
   onCursorChange?: (status: EditorCursorStatus) => void
   addToChatLabel?: string
+  gitHunks?: readonly GitDiffHunk[]
+  gitGutterLabels?: GitGutterLabels
+  jumpToLineRequest?: { line: number; seq: number } | null
+  onNavigateHunk?: (direction: 'prev' | 'next') => void
 }
 
 function selectedLines(state: EditorState): EditorSelectionRange | null {
@@ -70,6 +76,13 @@ function readCursorStatus(state: EditorState): EditorCursorStatus {
   }
 }
 
+const DEFAULT_GUTTER_LABELS: GitGutterLabels = {
+  beforeChange: 'Before',
+  revertHunk: 'Revert Hunk',
+  close: 'Close',
+  addedOnlyHint: 'Added lines (not in HEAD)'
+}
+
 export function CodeEditor({
   fileKey,
   value,
@@ -81,7 +94,11 @@ export function CodeEditor({
   onSave,
   onReferenceToChat,
   onCursorChange,
-  addToChatLabel
+  addToChatLabel,
+  gitHunks = [],
+  gitGutterLabels = DEFAULT_GUTTER_LABELS,
+  jumpToLineRequest = null,
+  onNavigateHunk
 }: CodeEditorProps) {
   const { dark } = useTheme()
   const hostRef = useRef<HTMLDivElement>(null)
@@ -96,6 +113,9 @@ export function CodeEditor({
   const onSaveRef = useRef(onSave)
   const onReferenceRef = useRef(onReferenceToChat)
   const onCursorChangeRef = useRef(onCursorChange)
+  const onNavigateHunkRef = useRef(onNavigateHunk)
+  const gitGutterLabelsRef = useRef(gitGutterLabels)
+  const gitHunksRef = useRef(gitHunks)
   const initialValueRef = useRef(value)
   const lastSyncRef = useRef({ fileKey, syncVersion })
   const darkRef = useRef(dark)
@@ -106,6 +126,9 @@ export function CodeEditor({
   onSaveRef.current = onSave
   onReferenceRef.current = onReferenceToChat
   onCursorChangeRef.current = onCursorChange
+  onNavigateHunkRef.current = onNavigateHunk
+  gitGutterLabelsRef.current = gitGutterLabels
+  gitHunksRef.current = gitHunks
   initialValueRef.current = value
   darkRef.current = dark
   languageRef.current = language
@@ -136,6 +159,7 @@ export function CodeEditor({
       doc: initialValueRef.current,
       extensions: [
         lineNumbers(),
+        buildGitGutterExtension(() => gitGutterLabelsRef.current),
         highlightActiveLineGutter(),
         highlightSpecialChars(),
         history(),
@@ -149,6 +173,42 @@ export function CodeEditor({
         keymap.of([
           { key: 'Mod-l', preventDefault: true, run: referenceToChat },
           { key: 'Mod-Shift-l', preventDefault: true, run: referenceToChat },
+          {
+            key: 'F7',
+            preventDefault: true,
+            run: () => {
+              if (!onNavigateHunkRef.current) return false
+              onNavigateHunkRef.current('next')
+              return true
+            }
+          },
+          {
+            key: 'Shift-F7',
+            preventDefault: true,
+            run: () => {
+              if (!onNavigateHunkRef.current) return false
+              onNavigateHunkRef.current('prev')
+              return true
+            }
+          },
+          {
+            key: 'Alt-F5',
+            preventDefault: true,
+            run: () => {
+              if (!onNavigateHunkRef.current) return false
+              onNavigateHunkRef.current('next')
+              return true
+            }
+          },
+          {
+            key: 'Shift-Alt-F5',
+            preventDefault: true,
+            run: () => {
+              if (!onNavigateHunkRef.current) return false
+              onNavigateHunkRef.current('prev')
+              return true
+            }
+          },
           {
             key: 'Mod-s',
             preventDefault: true,
@@ -207,6 +267,9 @@ export function CodeEditor({
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
     lastSyncRef.current = { fileKey, syncVersion }
+    if (gitHunksRef.current.length > 0) {
+      view.dispatch({ effects: setGitDiffHunksEffect.of(gitHunksRef.current) })
+    }
     onCursorChangeRef.current?.(readCursorStatus(view.state))
 
     const raf = requestAnimationFrame(() => {
@@ -257,6 +320,27 @@ export function CodeEditor({
       selection: { anchor }
     })
   }, [fileKey, syncVersion, value])
+
+  // Sync Git diff hunks into the gutter extension without disturbing undo or selection.
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({ effects: setGitDiffHunksEffect.of(gitHunks) })
+  }, [fileKey, gitHunks])
+
+  // Jump smoothly to a target hunk line when requested by the toolbar.
+  useEffect(() => {
+    if (!jumpToLineRequest) return
+    const view = viewRef.current
+    if (!view) return
+    const clamped = Math.max(1, Math.min(jumpToLineRequest.line, view.state.doc.lines))
+    const line = view.state.doc.line(clamped)
+    view.dispatch({
+      selection: { anchor: line.from },
+      effects: EditorView.scrollIntoView(line.from, { y: 'center' })
+    })
+    view.focus()
+  }, [jumpToLineRequest])
 
   // Focus editor when explicitly requested (e.g. re-opening an already active file).
   useEffect(() => {

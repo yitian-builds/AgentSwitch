@@ -1,4 +1,4 @@
-export type EditorDiffMode = 'none' | 'conflict' | 'unsaved'
+export type EditorDiffMode = 'none' | 'conflict' | 'unsaved' | 'git'
 
 export interface EditorDiffSnapshot {
   status: 'loading' | 'ready' | 'image' | 'error'
@@ -31,6 +31,17 @@ export function toggleUnsavedDiffState<T extends EditorDiffSnapshot>(tab: T): T 
     return tab
   }
   return { ...tab, diffMode: 'unsaved', diskContent: null }
+}
+
+/** Toggles HEAD-baseline Git diff view. */
+export function toggleGitDiffState<T extends EditorDiffSnapshot>(tab: T): T {
+  if (tab.diffMode === 'git') {
+    return { ...tab, diffMode: 'none' }
+  }
+  if (tab.status !== 'ready') {
+    return tab
+  }
+  return { ...tab, diffMode: 'git', diskContent: null }
 }
 
 /** Exits any active diff mode while keeping unsaved buffer & conflict banners intact. */

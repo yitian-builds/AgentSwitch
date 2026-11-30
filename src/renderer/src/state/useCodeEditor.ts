@@ -5,6 +5,7 @@ import {
   applyKeepMineSaved,
   enterConflictDiff,
   exitDiffState,
+  toggleGitDiffState,
   toggleUnsavedDiffState,
   type EditorDiffMode
 } from '../lib/editorDiffState'
@@ -386,6 +387,10 @@ export function useCodeEditor(projectDir: string | null) {
     setTabs((prev) => prev.map((item) => (item.id === tabId ? toggleUnsavedDiffState(item) : item)))
   }, [])
 
+  const toggleGitDiff = useCallback((tabId: string) => {
+    setTabs((prev) => prev.map((item) => (item.id === tabId ? toggleGitDiffState(item) : item)))
+  }, [])
+
   const exitDiff = useCallback((tabId: string) => {
     setTabs((prev) => prev.map((item) => (item.id === tabId ? exitDiffState(item) : item)))
     setFocusToken((n) => n + 1)
@@ -605,6 +610,7 @@ export function useCodeEditor(projectDir: string | null) {
     dismissExternalChange,
     openConflictDiff,
     toggleUnsavedDiff,
+    toggleGitDiff,
     exitDiff,
     setTabViewMode,
     togglePanel,

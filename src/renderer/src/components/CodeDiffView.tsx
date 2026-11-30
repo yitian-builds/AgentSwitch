@@ -11,7 +11,7 @@ import { t } from '../state/i18n'
 import { Spinner } from './icons'
 
 export interface CodeDiffViewProps {
-  mode: 'conflict' | 'unsaved'
+  mode: 'conflict' | 'unsaved' | 'git'
   original: string
   modified: string
   language: string
@@ -83,7 +83,7 @@ export function CodeDiffView({
     return () => merge.destroy()
   }, [layout, original, modified, language, dark])
 
-  const originalLabel = mode === 'conflict' ? t('editor.diffDiskLabel') : t('editor.diffSavedLabel')
+  const originalLabel = mode === 'conflict' ? t('editor.diffDiskLabel') : mode === 'git' ? t('editor.diffHeadLabel') : t('editor.diffSavedLabel')
   const modifiedLabel = t('editor.diffCurrentLabel')
 
   return (
