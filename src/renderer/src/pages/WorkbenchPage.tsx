@@ -596,14 +596,15 @@ export function WorkbenchPage() {
 
   // 文件修改 panel: open state remembered across chats
   const [changesOpen, setChangesOpen] = useState(() => localStorage.getItem('agentswitch.changesOpen') === '1')
-  const [history, setHistory] = useState<{ dir: string; open: boolean } | null>(null)
+  const [history, setHistory] = useState<{ dir: string; open: boolean; initialRepository?: 'branches' | 'tags' | 'remotes' | null; seq: number } | null>(null)
   const setChangesVisible = (visible: boolean) => {
     localStorage.setItem('agentswitch.changesOpen', visible ? '1' : '0')
     setChangesOpen(visible)
   }
   const toggleChanges = () => setChangesVisible(!changesOpen)
-  const openHistory = () => setHistory(ctx.projectDir ? { dir: ctx.projectDir, open: true } : null)
-  const closeHistory = () => setHistory((current) => current && { ...current, open: false })
+  const openHistory = () => setHistory((prev) => ctx.projectDir ? { dir: ctx.projectDir, open: true, initialRepository: null, seq: (prev?.seq ?? 0) + 1 } : null)
+  const openBranchManager = () => setHistory((prev) => ctx.projectDir ? { dir: ctx.projectDir, open: true, initialRepository: 'branches', seq: (prev?.seq ?? 0) + 1 } : null)
+  const closeHistory = () => setHistory((current) => current && { ...current, open: false, initialRepository: null })
   const agentRunning = isThreadBusy(thread)
   const fc = useFileChanges(thread, ctx.projectDir, agentRunning, showGitTools && changesOpen)
   const git = useProjectGit(showGitTools ? ctx.projectDir : null, thread?.id ?? null, agentRunning, fc.refresh)
@@ -906,7 +907,7 @@ export function WorkbenchPage() {
               onNewHere={startThread}
               gitBranch={showGitTools && git.status && (
                 <GitBranchMenu key={ctx.projectDir} dir={ctx.projectDir!} status={git.status} disabled={git.disabled} pending={git.pending}
-                  run={git.run} onViewChanges={() => setChangesVisible(true)} onViewHistory={openHistory} />
+                  run={git.run} onViewChanges={() => setChangesVisible(true)} onViewHistory={openHistory} onManageBranches={openBranchManager} />
               )}
             />
           }
@@ -1177,6 +1178,7 @@ export function WorkbenchPage() {
       {history && history.dir === ctx.projectDir && (
         <GitGraphView key={history.dir} dir={history.dir} open={history.open} onClose={closeHistory}
           onExited={() => setHistory((current) => current?.open ? current : null)} gitRevision={git.revision}
+          initialRepository={history.initialRepository ?? null} initialRepositorySeq={history.seq}
           remote={showGitTools ? { status: git.status, disabled: git.disabled, pending: git.pending, run: git.run, refresh: git.refresh } : null}
           onViewChanges={() => {
             closeHistory()

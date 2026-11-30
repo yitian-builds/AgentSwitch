@@ -1026,7 +1026,7 @@ function isMutation(value: unknown): value is GitMutation {
   const optionalVersion = (v: unknown) => v === undefined || (typeof v === 'string' && v.length === 64 && /^[a-f0-9]{64}$/.test(v))
   switch (op.kind) {
     case 'switch': return typeof op.name === 'string' && stringOrNull(op.remote) && optionalBoolean(op.autoStash)
-    case 'createBranch': return typeof op.name === 'string' && optionalHash(op.startPoint)
+    case 'createBranch': return typeof op.name === 'string' && optionalHash(op.startPoint) && optionalText(op.baseBranch) && optionalBoolean(op.checkout)
     case 'renameBranch': return typeof op.oldName === 'string' && typeof op.newName === 'string'
     case 'deleteBranch': return typeof op.name === 'string' && optionalBoolean(op.force)
     case 'deleteRemoteBranch': return typeof op.remote === 'string' && typeof op.branch === 'string'
@@ -1182,9 +1182,20 @@ export async function gitMutate(dir: unknown, op: unknown, isBusy?: (root: strin
           return { ok: true, outcome: await switchBranch(root, op, checkBusy) }
         case 'createBranch': {
           await validateBranch(root, op.name)
-          const start = op.startPoint ? [await verifyCommitHash(root, op.startPoint)] : []
+          let start: string[] = []
+          if (op.startPoint) {
+            start = [await verifyCommitHash(root, op.startPoint)]
+          } else if (op.baseBranch) {
+            if (!/^refs\/(?:heads|remotes)\//.test(op.baseBranch)) throw new Error('Invalid base branch reference.')
+            const resolved = (await git(root, ['rev-parse', '--verify', '--end-of-options', op.baseBranch])).trim()
+            start = [resolved]
+          }
           await checkBusy()
-          await git(root, ['switch', '--no-recurse-submodules', '-c', op.name, ...start])
+          if (op.checkout === false) {
+            await git(root, ['branch', '--', op.name, ...start])
+          } else {
+            await git(root, ['switch', '--no-recurse-submodules', '-c', op.name, ...start])
+          }
           return { ok: true, outcome: { kind: 'createBranch', branch: op.name } }
         }
         case 'checkoutCommit':

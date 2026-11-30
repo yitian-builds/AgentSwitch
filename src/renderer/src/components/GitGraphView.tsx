@@ -11,7 +11,7 @@ import { gitErrorDetail, gitErrorTitle, type ProjectGitTools, type RunGit } from
 import { Counts, FileRow } from './ChangesPanel'
 import { GitBranchFromCommitForm, GitCommitMenu, type GitMenuSelection } from './GitCommitMenu'
 import { GitConflictBar, gitConflictLabel, gitOperationReason } from './GitConflicts'
-import { GitRepositoryDialog, GitTagForm } from './GitRepositoryDialog'
+import { GitRepositoryDialog, GitTagForm, type GitRepositoryTab } from './GitRepositoryDialog'
 import { SheetCloseButton, WorkspaceSheetModal } from './WorkspaceSheetModal'
 import { IconArrowUp, IconBranch, IconCheck, IconChevronDown, IconCopy, IconDownload, IconFocus, IconRefresh, IconSearch, IconTag, IconX, Spinner } from './icons'
 
@@ -63,7 +63,7 @@ function readColumnWidths() {
   return widths
 }
 
-export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remote, gitRevision }: {
+export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remote, gitRevision, initialRepository = null, initialRepositorySeq = 0 }: {
   dir: string
   open: boolean
   onClose: () => void
@@ -71,6 +71,8 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   onViewChanges: () => void
   remote: RemoteControls | null
   gitRevision: number
+  initialRepository?: GitRepositoryTab | null
+  initialRepositorySeq?: number
 }) {
   const { toast, confirmState } = useApp()
   const overlay = useRef<HTMLDivElement>(null)
@@ -90,7 +92,11 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   const [remoteError, setRemoteError] = useState<RemoteFailure | null>(null)
   const [menu, setMenu] = useState<GitMenuSelection | null>(null)
   const [form, setForm] = useState<{ kind: 'branch' | 'tag'; commit: GitGraphCommit } | null>(null)
-  const [repository, setRepository] = useState<'tags' | 'remotes' | null>(null)
+  const [repository, setRepository] = useState<GitRepositoryTab | null>(initialRepository)
+
+  useEffect(() => {
+    if (open && initialRepository) setRepository(initialRepository)
+  }, [open, initialRepository, initialRepositorySeq])
   const closeMenu = useCallback(() => setMenu(null), [])
   const lastGitRevision = useRef(gitRevision)
   const [widths, setWidths] = useState(readColumnWidths)
@@ -374,6 +380,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
           <div className="ml-auto flex items-center gap-1">
             {conflictLabel && <button type="button" className={textButton + ' text-danger!'} onClick={onViewChanges}>{conflictLabel}</button>}
             {gitTools && <>
+              <button type="button" className={textButton} onClick={() => setRepository('branches')}>{t('git.branchesTab')}</button>
               <button type="button" className={textButton} onClick={() => setRepository('tags')}>{t('git.tags')}</button>
               <button type="button" className={textButton} onClick={() => setRepository('remotes')}>{t('git.remotes')}</button>
             </>}

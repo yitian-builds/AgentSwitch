@@ -1343,7 +1343,7 @@ export interface GitStashDetail {
 
 export type GitMutation =
   | { kind: 'switch'; name: string; remote: string | null; autoStash?: boolean }
-  | { kind: 'createBranch'; name: string; startPoint?: string }
+  | { kind: 'createBranch'; name: string; startPoint?: string; baseBranch?: string; checkout?: boolean }
   | { kind: 'renameBranch'; oldName: string; newName: string }
   | { kind: 'deleteBranch'; name: string; force?: boolean }
   | { kind: 'deleteRemoteBranch'; remote: string; branch: string }
