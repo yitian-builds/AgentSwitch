@@ -7,8 +7,18 @@ build/runtime/
 *.log
 *.tsbuildinfo
 
-# AI agent instructions (local only)
+# AI agent instructions & local UI skills (local only)
 CLAUDE.md
+AGENTS.md
+GEMINI.md
+.claude/
+.codex/
+.gemini/
+.impeccable/
+.interface-design/
+.agents/skills/interface-design/
+.agents/skills/web-design-guidelines/
+.agents/skills/impeccable/
 
 # Social-media launch materials (local only)
 docs/launch/
