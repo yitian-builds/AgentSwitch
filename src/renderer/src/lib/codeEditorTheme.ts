@@ -94,11 +94,16 @@ export function buildEditorThemeExtension(dark: boolean): Extension {
         fontFamily: 'var(--font-mono)',
         lineHeight: '1.6',
         paddingTop: '8px',
-        paddingBottom: '24px'
+        paddingBottom: '24px',
+        cursor: 'text'
       },
       '.cm-content': {
         caretColor: 'var(--accent)',
-        padding: '0 12px 0 4px'
+        padding: '0 12px 0 4px',
+        cursor: 'text'
+      },
+      '.cm-line': {
+        cursor: 'text'
       },
       '.cm-cursor, .cm-dropCursor': {
         borderLeftColor: 'var(--accent)',
@@ -109,14 +114,16 @@ export function buildEditorThemeExtension(dark: boolean): Extension {
         color: 'var(--ink-3)',
         borderRight: '1px solid var(--editor-hairline)',
         paddingRight: '6px',
-        userSelect: 'none'
+        userSelect: 'none',
+        cursor: 'default'
       },
       '.cm-lineNumbers .cm-gutterElement': {
         minWidth: '38px',
         paddingLeft: '10px',
         paddingRight: '8px',
         fontSize: '11.5px',
-        fontVariantNumeric: 'tabular-nums'
+        fontVariantNumeric: 'tabular-nums',
+        cursor: 'default'
       },
       '.cm-activeLine': {
         backgroundColor: dark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(0, 0, 0, 0.03)'
@@ -148,7 +155,8 @@ export function buildEditorThemeExtension(dark: boolean): Extension {
         backgroundColor: 'var(--editor-chrome)',
         color: 'var(--ink)',
         borderColor: 'var(--editor-hairline)',
-        fontFamily: 'var(--font-sans)'
+        fontFamily: 'var(--font-sans)',
+        cursor: 'default'
       },
       '.cm-panels.cm-panels-top': {
         borderBottom: '1px solid var(--editor-hairline)'
@@ -298,7 +306,8 @@ export function buildEditorThemeExtension(dark: boolean): Extension {
         backgroundColor: 'var(--editor-elevated)',
         boxShadow: dark ? '0 8px 24px rgba(0, 0, 0, 0.35)' : '0 6px 18px rgba(0, 0, 0, 0.08)',
         overflow: 'hidden',
-        fontFamily: 'var(--font-sans)'
+        fontFamily: 'var(--font-sans)',
+        cursor: 'default'
       },
       '.cm-git-peek-header': {
         display: 'flex',

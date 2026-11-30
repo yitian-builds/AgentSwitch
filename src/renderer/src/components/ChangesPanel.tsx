@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { FileChange, FileChanges, GitCommitFile, GitStashDetail, GitStashEntry, GitStatus } from '@shared/types'
+import { buildChangesTree, splitStagedUnstaged, type ChangesTreeNode, type ChangesViewMode } from '../lib/changesTree'
 import { useEscape } from '../lib/escStack'
 import { EDITOR_CHAT_MIN_W } from '../lib/editorLayout'
 import type { Thread } from '../state/chat'
@@ -126,9 +127,18 @@ export function Counts({ added, removed, className = '' }: { added: number; remo
 }
 
 const WIDTH_KEY = 'agentswitch.changesWidth'
+const CHANGES_VIEW_KEY = 'agentswitch.changesViewMode'
 export const CHANGES_PANEL_MIN_W = 300
 const MAX_W = 760
 type GitTools = ProjectGitTools
+
+function readChangesViewMode(): ChangesViewMode {
+  try {
+    return localStorage.getItem(CHANGES_VIEW_KEY) === 'list' ? 'list' : 'tree'
+  } catch {
+    return 'tree'
+  }
+}
 
 export function ChangesPanel({
   changes,
@@ -157,9 +167,14 @@ export function ChangesPanel({
 }) {
   const tools = dir ? gitTools : null
   const [tab, setTab] = useState<'changes' | 'stashes'>('changes')
-  const [repository, setRepository] = useState<'tags' | 'remotes' | null>(null)
+  const [viewMode, setViewMode] = useState<ChangesViewMode>(readChangesViewMode)
+  const [repository, setRepository] = useState<'branches' | 'tags' | 'remotes' | null>(null)
   const [conflictPath, setConflictPath] = useState<string | null>(null)
   const [width, setWidth] = useState(() => Math.min(MAX_W, Math.max(CHANGES_PANEL_MIN_W, Number(localStorage.getItem(WIDTH_KEY)) || 400)))
+  const setViewModePersisted = (mode: ChangesViewMode) => {
+    setViewMode(mode)
+    try { localStorage.setItem(CHANGES_VIEW_KEY, mode) } catch { /* ignore */ }
+  }
   const resize = (next: number) => {
     const bounded = Math.min(MAX_W, Math.max(CHANGES_PANEL_MIN_W, next))
     setWidth(bounded)
@@ -186,6 +201,26 @@ export function ChangesPanel({
         )}
         <div className="flex-1" />
         {changes && !changes.repo && files.length > 0 && <span className="text-[11px] text-ink-3">{t('chg.fromChat')}</span>}
+        {tab === 'changes' && files.length > 0 && (
+          <div className="no-drag flex shrink-0 items-center rounded-md bg-black/[0.05] p-0.5 text-[11px] dark:bg-white/[0.07]">
+            <button
+              type="button"
+              aria-pressed={viewMode === 'tree'}
+              onClick={() => setViewModePersisted('tree')}
+              className={`rounded px-1.5 py-0.5 transition-colors ${viewMode === 'tree' ? 'bg-editor-canvas font-medium text-ink shadow-xs' : 'text-ink-3 hover:text-ink'}`}
+            >
+              {t('git.viewTree')}
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === 'list'}
+              onClick={() => setViewModePersisted('list')}
+              className={`rounded px-1.5 py-0.5 transition-colors ${viewMode === 'list' ? 'bg-editor-canvas font-medium text-ink shadow-xs' : 'text-ink-3 hover:text-ink'}`}
+            >
+              {t('git.viewList')}
+            </button>
+          </div>
+        )}
         <button
           className={`${desktopToolbarButton} w-7 justify-center`}
           onClick={onRefresh}
@@ -239,12 +274,16 @@ export function ChangesPanel({
             <Spinner size={16} />
           </div>
         ) : tools?.status.dirty ? (
-          <>
-            {!tools.status.atRoot && <p className="px-2 pb-2 text-[11px] text-ink-3">{t('git.repoScope')}</p>}
-            {(['staged', 'unstaged', 'untracked'] as const).map((name) => (
-              <ChangeGroup key={dir + name} name={name} files={files} tools={tools} onEditFile={onEditFile} />
-            ))}
-          </>
+          (() => {
+            const { staged, unstaged } = splitStagedUnstaged(files)
+            return (
+              <>
+                {!tools.status.atRoot && <p className="px-2 pb-2 text-[11px] text-ink-3">{t('git.repoScope')}</p>}
+                <ChangeGroup key={dir + ':staged'} name="staged" group={staged} viewMode={viewMode} tools={tools} onEditFile={onEditFile} />
+                <ChangeGroup key={dir + ':unstaged'} name="unstaged" group={unstaged} viewMode={viewMode} tools={tools} onEditFile={onEditFile} />
+              </>
+            )
+          })()
         ) : files.length === 0 ? (
           <Empty text={changes.repo ? t('chg.clean') : t('chg.notRepo')} />
         ) : (
@@ -273,82 +312,139 @@ function Empty({ text }: { text: string }) {
 const gitButton = 'rounded-md px-2 py-1 text-[11.5px] text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] disabled:opacity-45'
 const rowAction = 'grid h-6 w-6 place-items-center rounded text-ink-3 hover:bg-black/[0.06] dark:hover:bg-white/[0.07] hover:text-ink disabled:opacity-45'
 
-function ChangeGroup({ name, files, tools, onEditFile }: {
-  name: 'staged' | 'unstaged' | 'untracked'
-  files: FileChange[]
+function ChangeGroup({ name, group, viewMode, tools, onEditFile }: {
+  name: 'staged' | 'unstaged'
+  group: FileChange[]
+  viewMode: ChangesViewMode
   tools: GitTools
   onEditFile?: (absPath: string) => void
 }) {
   const { confirm } = useApp()
   const { run, disabled } = tools
   const [expanded, setExpanded] = useState(true)
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set())
   const staged = name === 'staged'
-  const untracked = name === 'untracked'
-  const group = files.flatMap((file) => {
-    if (file.conflicted) return []
-    if (!staged && (file.status === 'U') !== untracked) return []
-    const change = staged ? file.stagedChange : file.unstagedChange
-    return change ? [{ ...file, ...change }] : []
-  })
+  const tree = useMemo(() => (viewMode === 'tree' ? buildChangesTree(group) : []), [viewMode, group])
   if (!group.length) return null
-  const title = t(staged ? 'git.stagedGroup' : untracked ? 'git.untrackedGroup' : 'git.unstagedGroup', { n: group.length })
+  const title = t(staged ? 'git.stagedGroup' : 'git.unstagedGroup', { n: group.length })
   const bulkLabel = t(staged ? 'git.unstageAll' : 'git.stageAll')
-  const blockedBulk = !untracked && tools.status.conflicts > 0
+  const blockedBulk = tools.status.conflicts > 0
   const actionLabel = t(staged ? 'git.unstage' : 'git.stage')
-  const discardLabel = t(untracked ? 'git.cleanFile' : 'git.discard')
-  const bulkDiscardLabel = t(untracked ? 'git.cleanAll' : 'git.discardAll')
-  const discard = async (file?: FileChange) => {
-    const label = file ? discardLabel : bulkDiscardLabel
-    const message = file
-      ? t(untracked ? 'git.deleteConfirm' : 'git.restoreConfirm', { path: file.path })
-      : t(untracked ? 'git.cleanAllConfirm' : 'git.discardAllConfirm')
+  const dirActionLabel = t(staged ? 'git.unstageDir' : 'git.stageDir')
+  const hasTrackedUnstaged = !staged && group.some((f) => f.status !== 'U')
+  const hasUntracked = !staged && group.some((f) => f.status === 'U')
+  const bulkDiscardLabel = t(hasTrackedUnstaged ? 'git.discardAll' : 'git.cleanAll')
+
+  const discardFile = async (file: FileChange) => {
+    const isUntracked = file.status === 'U'
+    const label = t(isUntracked ? 'git.cleanFile' : 'git.discard')
+    const message = t(isUntracked ? 'git.deleteConfirm' : 'git.restoreConfirm', { path: file.path })
     if (await confirm({ title: label, message, confirmLabel: label, destructive: true })) {
-      await run(file ? { kind: 'discard', path: file.path, untracked } : { kind: untracked ? 'cleanAll' : 'discardAll' })
+      await run({ kind: 'discard', path: file.path, untracked: isUntracked })
     }
   }
+
+  const discardAll = async () => {
+    const message = t(hasTrackedUnstaged ? 'git.discardAllConfirm' : 'git.cleanAllConfirm')
+    if (!(await confirm({ title: bulkDiscardLabel, message, confirmLabel: bulkDiscardLabel, destructive: true }))) return
+    if (hasTrackedUnstaged) await run({ kind: 'discardAll' })
+    if (!hasTrackedUnstaged && hasUntracked) await run({ kind: 'cleanAll' })
+  }
+
+  const toggleDir = (path: string) => {
+    setCollapsedDirs((prev) => {
+      const next = new Set(prev)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  }
+
+  const renderFile = (file: FileChange, depth = 0, hideParent = false) => {
+    const stage = () => void run({ kind: staged ? 'unstage' : 'stage', path: file.path })
+    const ignore = (mode: 'file' | 'dir' | 'ext') => () => void run({ kind: 'ignore', path: file.path, mode })
+    const filename = file.path.split('/').at(-1) ?? ''
+    const fileDiscardLabel = t(file.status === 'U' ? 'git.cleanFile' : 'git.discard')
+    return (
+      <div key={file.abs} style={depth > 0 ? { paddingLeft: depth * 12 } : undefined}>
+        <FileRow f={file} hideParent={hideParent} onEditFile={onEditFile} menu={disabled ? undefined : [
+          ...(onEditFile && file.status !== 'D' ? [{ label: t('editor.editFile'), run: () => onEditFile(file.abs) }] : []),
+          { label: actionLabel, run: stage },
+          ...(staged ? [] : [{ label: fileDiscardLabel, run: () => void discardFile(file), destructive: true }]),
+          { label: t('git.ignoreFile'), run: ignore('file') },
+          ...(file.path.includes('/') || !tools.status.atRoot ? [{ label: t('git.ignoreDir'), run: ignore('dir') }] : []),
+          ...(filename.lastIndexOf('.') > 0 ? [{ label: t('git.ignoreExt'), run: ignore('ext') }] : [])
+        ]}>
+          <button className={rowAction} disabled={disabled} aria-label={actionLabel} title={actionLabel} onClick={stage}>
+            {staged ? <IconMinus size={14} /> : <IconPlus size={14} />}
+          </button>
+          {!staged && <button className={rowAction + ' enabled:hover:text-danger!'} disabled={disabled} aria-label={fileDiscardLabel}
+            title={fileDiscardLabel} onClick={() => void discardFile(file)}><IconUndo size={14} /></button>}
+        </FileRow>
+      </div>
+    )
+  }
+
+  const renderTree = (nodes: readonly ChangesTreeNode[], depth = 0): ReactNode =>
+    nodes.map((node) => {
+      if (node.kind === 'file') return renderFile(node.file, depth, true)
+      const open = !collapsedDirs.has(node.path)
+      return (
+        <div key={node.path}>
+          <div
+            style={depth > 0 ? { paddingLeft: depth * 12 } : undefined}
+            className="group flex h-7 min-w-0 items-center gap-1 rounded-lg px-2 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+          >
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => toggleDir(node.path)}
+              className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[12px] text-ink-2 hover:text-ink"
+              title={node.path}
+            >
+              <IconChevronDown size={11} className={`shrink-0 text-ink-3 transition-transform ${open ? '' : '-rotate-90'}`} />
+              <IconFolder size={13} className="shrink-0 text-ink-3" aria-hidden="true" />
+              <span className="min-w-0 truncate font-medium">{node.name}</span>
+              <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3">{node.fileCount}</span>
+            </button>
+            <button
+              type="button"
+              className={rowAction + ' opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100'}
+              disabled={disabled || blockedBulk}
+              aria-label={dirActionLabel}
+              title={dirActionLabel}
+              onClick={() => void run({ kind: staged ? 'unstagePaths' : 'stagePaths', paths: node.files.map((f) => f.path) })}
+            >
+              {staged ? <IconMinus size={13} /> : <IconPlus size={13} />}
+            </button>
+          </div>
+          {open && renderTree(node.children, depth + 1)}
+        </div>
+      )
+    })
 
   return (
     <section className="mb-2 min-w-0" aria-label={title}>
       <div className="flex items-center gap-1 rounded-lg bg-black/[0.035] px-1 dark:bg-white/[0.045]">
-        <button className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-1.5 text-left text-[12px] font-semibold text-ink"
+        <button className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-1.5 text-left text-[12px] font-semibold text-ink tabular-nums"
           aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           <IconChevronDown size={12} className={`shrink-0 text-ink-3 transition-transform ${expanded ? '' : '-rotate-90'}`} />
           <span className="truncate">{title}</span>
         </button>
         <button className={gitButton + ' shrink-0'} disabled={disabled || blockedBulk} title={blockedBulk ? t('git.continueResolveFirst') : bulkLabel}
-          onClick={() => void run({ kind: staged ? 'unstageAll' : untracked ? 'stageUntracked' : 'stageTracked' })}>{bulkLabel}</button>
+          onClick={() => void run({ kind: staged ? 'unstageAll' : 'stageAll' })}>{bulkLabel}</button>
         {!staged && <button className={gitButton + ' shrink-0 enabled:hover:text-danger!'} disabled={disabled || blockedBulk}
           title={blockedBulk ? t('git.continueResolveFirst') : bulkDiscardLabel}
-          onClick={() => void discard()}>{bulkDiscardLabel}</button>}
+          onClick={() => void discardAll()}>{bulkDiscardLabel}</button>}
       </div>
-      {expanded && group.map((file) => {
-        const stage = () => void run({ kind: staged ? 'unstage' : 'stage', path: file.path })
-        const ignore = (mode: 'file' | 'dir' | 'ext') => () => void run({ kind: 'ignore', path: file.path, mode })
-        const filename = file.path.split('/').at(-1) ?? ''
-        return (
-          <FileRow key={file.abs} f={file} onEditFile={onEditFile} menu={disabled ? undefined : [
-            ...(onEditFile && file.status !== 'D' ? [{ label: t('editor.editFile'), run: () => onEditFile(file.abs) }] : []),
-            { label: actionLabel, run: stage },
-            ...(staged ? [] : [{ label: discardLabel, run: () => void discard(file), destructive: true }]),
-            { label: t('git.ignoreFile'), run: ignore('file') },
-            ...(file.path.includes('/') || !tools.status.atRoot ? [{ label: t('git.ignoreDir'), run: ignore('dir') }] : []),
-            ...(filename.lastIndexOf('.') > 0 ? [{ label: t('git.ignoreExt'), run: ignore('ext') }] : [])
-          ]}>
-            <button className={rowAction} disabled={disabled} aria-label={actionLabel} title={actionLabel} onClick={stage}>
-              {staged ? <IconMinus size={14} /> : <IconPlus size={14} />}
-            </button>
-            {!staged && <button className={rowAction + ' enabled:hover:text-danger!'} disabled={disabled} aria-label={discardLabel}
-              title={discardLabel} onClick={() => void discard(file)}><IconUndo size={14} /></button>}
-          </FileRow>
-        )
-      })}
+      {expanded && (viewMode === 'tree' ? renderTree(tree) : group.map((file) => renderFile(file)))}
     </section>
   )
 }
 
 type FileMenuAction = { label: string; run: () => void; destructive?: boolean }
 
-export function FileRow({ f, children, menu, onEditFile }: { f: FileChange | GitCommitFile; children?: ReactNode; menu?: FileMenuAction[]; onEditFile?: (absPath: string) => void }) {
+export function FileRow({ f, children, menu, onEditFile, hideParent = false }: { f: FileChange | GitCommitFile; children?: ReactNode; menu?: FileMenuAction[]; onEditFile?: (absPath: string) => void; hideParent?: boolean }) {
   const [open, setOpen] = useState(false)
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
   const slash = f.path.lastIndexOf('/')
@@ -375,7 +471,7 @@ export function FileRow({ f, children, menu, onEditFile }: { f: FileChange | Git
           {'conflicted' in f && f.conflicted && <span className="shrink-0 text-[10.5px] font-medium text-danger">{t('git.conflictTag')}</span>}
           <span className="min-w-0 flex-1 truncate text-[12.5px]">
             <span className={`text-ink ${f.status === 'D' ? 'line-through opacity-70' : ''}`}>{name}</span>
-            {parent && <span className="ml-1.5 text-ink-3">{parent}</span>}
+            {!hideParent && parent && <span className="ml-1.5 text-ink-3">{parent}</span>}
           </span>
         </button>
         <div className="relative flex shrink-0 items-center">

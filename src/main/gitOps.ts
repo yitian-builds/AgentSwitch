@@ -1034,6 +1034,8 @@ function isMutation(value: unknown): value is GitMutation {
     case 'merge': return typeof op.branch === 'string' && stringOrNull(op.remote) && ['default', 'no-ff', 'squash'].includes(op.mode)
     case 'stage':
     case 'unstage': return typeof op.path === 'string'
+    case 'stagePaths':
+    case 'unstagePaths': return Array.isArray(op.paths) && op.paths.length > 0 && op.paths.every((p) => typeof p === 'string')
     case 'discard': return typeof op.path === 'string' && typeof op.untracked === 'boolean'
     case 'ignore': return typeof op.path === 'string' && ['file', 'dir', 'ext'].includes(op.mode)
     case 'stageAndCommit':
@@ -1315,6 +1317,18 @@ export async function gitMutate(dir: unknown, op: unknown, isBusy?: (root: strin
         case 'discard':
           await fileMutation(root, worktree.dir, op, checkBusy)
           break
+        case 'stagePaths': {
+          const relPaths = await Promise.all(op.paths.map((p) => validatePath(root, worktree.dir, p)))
+          await checkBusy()
+          await gitBytes(root, ['add', '--pathspec-from-file=-', '--pathspec-file-nul', '--'], { input: Buffer.from(relPaths.join('\0') + '\0') })
+          break
+        }
+        case 'unstagePaths': {
+          const relPaths = await Promise.all(op.paths.map((p) => validatePath(root, worktree.dir, p)))
+          await checkBusy()
+          await unstage(root, relPaths)
+          break
+        }
         case 'stageAll':
           await git(root, ['add', '-A', '--', '.'])
           break

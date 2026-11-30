@@ -1,6 +1,7 @@
 import type { GitBranch } from '@shared/types'
 
 export type BranchFilterScope = 'all' | 'local' | 'remote'
+export type BranchViewMode = 'tree' | 'flat'
 
 export function isInvalidBranchName(name: string): boolean {
   return (
@@ -21,6 +22,10 @@ export interface BranchCapabilities {
   canSetUpstream: boolean
   canDelete: boolean
 }
+
+export type BranchTreeNode =
+  | { kind: 'branch'; branch: GitBranch; displayName: string }
+  | { kind: 'folder'; id: string; name: string; branchCount: number; children: BranchTreeNode[] }
 
 /** Filters branches by scope and search query, ordering current branch first, then local, then remote. */
 export function filterBranches(
@@ -68,4 +73,87 @@ export function getBranchCapabilities(
     canSetUpstream: isLocal,
     canDelete: !isCurrent
   }
+}
+
+interface MutableFolder {
+  id: string
+  name: string
+  folders: Map<string, MutableFolder>
+  branches: { branch: GitBranch; displayName: string }[]
+}
+
+function finalizeFolder(folder: MutableFolder, currentBranch: string | null): BranchTreeNode[] {
+  const flatBranches: BranchTreeNode[] = folder.branches
+    .sort((a, b) => {
+      const aCur = a.branch.remote === null && a.branch.name === currentBranch ? 0 : 1
+      const bCur = b.branch.remote === null && b.branch.name === currentBranch ? 0 : 1
+      if (aCur !== bCur) return aCur - bCur
+      return a.displayName.localeCompare(b.displayName)
+    })
+    .map((entry) => ({ kind: 'branch', branch: entry.branch, displayName: entry.displayName }))
+
+  const subFolders: BranchTreeNode[] = [...folder.folders.values()]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((sub) => {
+      const children = finalizeFolder(sub, currentBranch)
+      const branchCount = countTreeBranches(children)
+      return { kind: 'folder', id: sub.id, name: sub.name, branchCount, children }
+    })
+
+  return [...flatBranches, ...subFolders]
+}
+
+function countTreeBranches(nodes: readonly BranchTreeNode[]): number {
+  let count = 0
+  for (const node of nodes) {
+    count += node.kind === 'branch' ? 1 : node.branchCount
+  }
+  return count
+}
+
+/**
+ * Builds a collapsible `/` prefix directory tree for a list of branches (e.g. local or remote group).
+ * Branches without `/` remain at the top level; branches with `/` nest under prefix folders.
+ */
+export function buildBranchTree(
+  branches: readonly GitBranch[],
+  currentBranch: string | null,
+  idPrefix = ''
+): BranchTreeNode[] {
+  const root: MutableFolder = { id: idPrefix, name: '', folders: new Map(), branches: [] }
+  for (const branch of branches) {
+    const segments = branch.name.split('/').filter(Boolean)
+    if (segments.length <= 1) {
+      root.branches.push({ branch, displayName: branch.name })
+      continue
+    }
+    let cursor = root
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i]
+      let next = cursor.folders.get(seg)
+      if (!next) {
+        const nextId = cursor.id ? `${cursor.id}/${seg}` : seg
+        next = { id: nextId, name: seg, folders: new Map(), branches: [] }
+        cursor.folders.set(seg, next)
+      }
+      cursor = next
+    }
+    cursor.branches.push({ branch, displayName: segments[segments.length - 1] })
+  }
+  return finalizeFolder(root, currentBranch)
+}
+
+/** Collects all folder IDs in a branch tree (used to auto-expand matching folders during search). */
+export function collectBranchFolderIds(nodes: readonly BranchTreeNode[]): string[] {
+  const ids: string[] = []
+  const visit = (items: readonly BranchTreeNode[]) => {
+    for (const item of items) {
+      if (item.kind === 'folder') {
+        ids.push(item.id)
+        visit(item.children)
+      }
+    }
+  }
+  visit(nodes)
+  return ids
 }

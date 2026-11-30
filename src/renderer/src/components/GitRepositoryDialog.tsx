@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { GitBranch, GitMergeMode, GitMutation, GitPullStrategy, GitRemote, GitResult, GitStatus, GitTag } from '@shared/types'
-import { filterBranches, getBranchCapabilities, isInvalidBranchName, type BranchFilterScope } from '../lib/gitBranches'
+import { buildBranchTree, filterBranches, getBranchCapabilities, isInvalidBranchName, type BranchFilterScope, type BranchTreeNode, type BranchViewMode } from '../lib/gitBranches'
 import { btnPrimary, btnSecondary } from '../lib/ui'
 import { useApp } from '../state/AppContext'
 import { currentLocale, t } from '../state/i18n'
@@ -9,7 +9,16 @@ import type { ProjectGitTools, RunGit } from '../state/useProjectGit'
 import { Modal, Segmented } from './common'
 import { gitBranchLabel, gitInput } from './GitBranchMenu'
 import { gitOperationReason } from './GitConflicts'
-import { IconBranch, IconPlus, IconSearch, IconX, Spinner } from './icons'
+import { IconBranch, IconChevronDown, IconFolder, IconPlus, IconSearch, IconX, Spinner } from './icons'
+
+const BRANCH_VIEW_KEY = 'agentswitch.branchViewMode'
+function readBranchViewMode(): BranchViewMode {
+  try {
+    return localStorage.getItem(BRANCH_VIEW_KEY) === 'flat' ? 'flat' : 'tree'
+  } catch {
+    return 'tree'
+  }
+}
 
 const action = 'rounded-md px-2 py-1 text-[12px] text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-45'
 const label = 'block space-y-1 text-[12px] font-medium text-ink-2'
@@ -53,10 +62,10 @@ export function GitTagForm({ target, run, disabled, onClose, onSaved }: {
   )
 }
 
-function CreateBranchForm({ status, run, disabled, onClose }: {
-  status: RepoStatus; run: RunGit; disabled: boolean; onClose: () => void
+function CreateBranchForm({ status, initialBaseBranch, run, disabled, onClose }: {
+  status: RepoStatus; initialBaseBranch?: string; run: RunGit; disabled: boolean; onClose: () => void
 }) {
-  const defaultBase = status.branch ? `refs/heads/${status.branch}` : ''
+  const defaultBase = initialBaseBranch ?? (status.branch ? `refs/heads/${status.branch}` : '')
   const [name, setName] = useState('')
   const [baseBranch, setBaseBranch] = useState(defaultBase)
   const [checkout, setCheckout] = useState(true)
@@ -235,7 +244,7 @@ function RemoteForm({ remote, run, disabled, onClose, onSaved }: {
 
 type RepositoryEntries = { kind: 'tags'; tags: GitTag[] } | { kind: 'remotes'; remotes: GitRemote[] }
 type DialogForm =
-  | { kind: 'createBranch' }
+  | { kind: 'createBranch'; baseBranch?: string }
   | { kind: 'branchAction'; action: BranchFormAction; branch: GitBranch }
   | { kind: 'tag' }
   | { kind: 'remote'; remote?: GitRemote }
@@ -254,6 +263,12 @@ export function GitRepositoryDialog({ dir, initialTab, tools, onClose }: {
   const [tab, setTab] = useState<GitRepositoryTab>(initialTab)
   const [branchQuery, setBranchQuery] = useState('')
   const [branchScope, setBranchScope] = useState<BranchFilterScope>('all')
+  const [branchView, setBranchView] = useState<BranchViewMode>(readBranchViewMode)
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set())
+  const setBranchViewPersisted = (mode: BranchViewMode) => {
+    setBranchView(mode)
+    try { localStorage.setItem(BRANCH_VIEW_KEY, mode) } catch { /* ignore */ }
+  }
   const [remoteName, setRemoteName] = useState('')
   const [tagSource, setTagSource] = useState<TagSource>('local')
   const [form, setForm] = useState<DialogForm | null>(null)
@@ -297,6 +312,19 @@ export function GitRepositoryDialog({ dir, initialTab, tools, onClose }: {
     () => filterBranches(status.branches, branchQuery, branchScope, status.branch),
     [status.branches, branchQuery, branchScope, status.branch]
   )
+  const localVisible = useMemo(() => visibleBranches.filter((b) => b.remote === null), [visibleBranches])
+  const remoteVisible = useMemo(() => visibleBranches.filter((b) => b.remote !== null), [visibleBranches])
+  const localTree = useMemo(() => buildBranchTree(localVisible, status.branch, 'local'), [localVisible, status.branch])
+  const remoteTree = useMemo(() => buildBranchTree(remoteVisible, status.branch, 'remote'), [remoteVisible, status.branch])
+  const searchingBranches = branchQuery.trim().length > 0
+  const toggleBranchFolder = (id: string) => {
+    setCollapsedFolders((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
 
   const switchBranch = async (branch: GitBranch, alreadyLocal: boolean, localName: string) => {
     const op: Extract<GitMutation, { kind: 'switch' }> = {
@@ -419,6 +447,10 @@ export function GitRepositoryDialog({ dir, initialTab, tools, onClose }: {
                   { value: 'local', label: t('git.filterLocal') },
                   { value: 'remote', label: t('git.filterRemote') }
                 ]} />
+                <Segmented size="sm" value={branchView} onChange={setBranchViewPersisted} options={[
+                  { value: 'tree', label: t('git.viewTree') },
+                  { value: 'flat', label: t('git.viewFlat') }
+                ]} />
                 <button
                   type="button"
                   className={btnPrimary + ' inline-flex h-8! items-center gap-1 px-3! text-[12px]!'}
@@ -431,84 +463,148 @@ export function GitRepositoryDialog({ dir, initialTab, tools, onClose }: {
                 </button>
               </div>
               {operationReason && <p className="text-[11.5px] text-warn">{operationReason}</p>}
-              <div className="max-h-[420px] divide-y divide-hairline overflow-y-auto">
-                {visibleBranches.length > 0 ? visibleBranches.map((branch) => {
-                  const caps = getBranchCapabilities(branch, status.branch, localNames)
-                  return (
-                    <div key={branch.name} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 text-[12px]">
-                      <div className="flex min-w-[200px] flex-1 items-start gap-2">
-                        <IconBranch size={14} className={`mt-0.5 shrink-0 ${caps.isCurrent ? 'text-accent' : 'text-ink-3'}`} aria-hidden="true" />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className={`break-all font-mono text-[12.5px] ${caps.isCurrent ? 'font-semibold text-ink' : 'font-medium text-ink'}`}>
-                              {branch.name}
-                            </span>
-                            {caps.isCurrent && (
-                              <span className="shrink-0 rounded bg-accent/12 px-1.5 py-px text-[10.5px] font-medium text-accent">
-                                {t('git.currentBadge')}
+              <div className="max-h-[420px] overflow-y-auto">
+                {(() => {
+                  const renderRow = (branch: GitBranch, displayLabel: string, depth = 0): ReactNode => {
+                    const caps = getBranchCapabilities(branch, status.branch, localNames)
+                    const baseRef = branch.remote === null ? `refs/heads/${branch.name}` : `refs/remotes/${branch.name}`
+                    return (
+                      <div
+                        key={branch.name}
+                        style={depth > 0 ? { paddingLeft: depth * 16 } : undefined}
+                        className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-hairline py-2 text-[12px] last:border-b-0"
+                      >
+                        <div className="flex min-w-[180px] flex-1 items-start gap-2" title={branch.name}>
+                          <IconBranch size={14} className={`mt-0.5 shrink-0 ${caps.isCurrent ? 'text-accent' : 'text-ink-3'}`} aria-hidden="true" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className={`break-all font-mono text-[12.5px] ${caps.isCurrent ? 'font-semibold text-ink' : 'font-medium text-ink'}`}>
+                                {displayLabel}
                               </span>
-                            )}
-                            {!caps.isLocal && (
-                              <span className="shrink-0 rounded bg-surface-2 px-1.5 py-px text-[10.5px] text-ink-3">
-                                {t('git.filterRemote')}
-                              </span>
-                            )}
-                            {caps.alreadyLocal && (
-                              <span className="shrink-0 text-[10.5px] text-ink-3">{t('git.alreadyLocal')}</span>
-                            )}
-                          </div>
-                          {caps.isCurrent && status.upstream && (
-                            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
-                              <span className="font-mono">{status.upstream}</span>
-                              {(status.ahead > 0 || status.behind > 0) && (
-                                <span className="tabular-nums">
-                                  {status.ahead > 0 && `↑${status.ahead}`}
-                                  {status.ahead > 0 && status.behind > 0 && ' '}
-                                  {status.behind > 0 && `↓${status.behind}`}
+                              {caps.isCurrent && (
+                                <span className="shrink-0 rounded bg-accent/12 px-1.5 py-px text-[10.5px] font-medium text-accent">
+                                  {t('git.currentBadge')}
                                 </span>
                               )}
+                              {branchView === 'flat' && !caps.isLocal && (
+                                <span className="shrink-0 rounded bg-surface-2 px-1.5 py-px text-[10.5px] text-ink-3">
+                                  {t('git.filterRemote')}
+                                </span>
+                              )}
+                              {caps.alreadyLocal && (
+                                <span className="shrink-0 text-[10.5px] text-ink-3">{t('git.alreadyLocal')}</span>
+                              )}
                             </div>
+                            {caps.isCurrent && status.upstream && (
+                              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
+                                <span className="font-mono">{status.upstream}</span>
+                                {(status.ahead > 0 || status.behind > 0) && (
+                                  <span className="tabular-nums">
+                                    {status.ahead > 0 && `↑${status.ahead}`}
+                                    {status.ahead > 0 && status.behind > 0 && ' '}
+                                    {status.behind > 0 && `↓${status.behind}`}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-0.5">
+                          {caps.canSwitch && (
+                            <button type="button" className={action + ' font-medium text-ink!'} disabled={branchDisabled}
+                              title={operationReason} onClick={() => void switchBranch(branch, caps.alreadyLocal, caps.localName)}>
+                              {t('git.switchAction')}
+                            </button>
+                          )}
+                          <button type="button" className={action} disabled={branchDisabled}
+                            title={operationReason ?? t('git.branchFromHere')}
+                            onClick={() => setForm({ kind: 'createBranch', baseBranch: baseRef })}>
+                            {t('git.branchFromHere')}
+                          </button>
+                          {caps.canMerge && (
+                            <button type="button" className={action} disabled={branchDisabled}
+                              title={operationReason ?? t('git.mergeInto', { name: status.branch ?? '' })}
+                              onClick={() => setForm({ kind: 'branchAction', action: 'merge', branch })}>
+                              {t('git.mergeToCurrent')}
+                            </button>
+                          )}
+                          {caps.canRename && (
+                            <button type="button" className={action} disabled={disabled}
+                              onClick={() => setForm({ kind: 'branchAction', action: 'rename', branch })}>
+                              {t('git.renameBranch')}
+                            </button>
+                          )}
+                          {caps.canSetUpstream && (
+                            <button type="button" className={action} disabled={disabled}
+                              onClick={() => setForm({ kind: 'branchAction', action: 'upstream', branch })}>
+                              {t('git.setUpstream')}
+                            </button>
+                          )}
+                          {caps.canDelete && (
+                            <button type="button" className={action + ' text-danger!'} disabled={disabled}
+                              onClick={() => void deleteBranch(branch)}>
+                              {t(branch.remote ? 'git.deleteRemoteBranch' : 'git.deleteBranch')}
+                            </button>
                           )}
                         </div>
                       </div>
-                      <div className="flex shrink-0 flex-wrap items-center gap-0.5">
-                        {caps.canSwitch && (
-                          <button type="button" className={action + ' font-medium text-ink!'} disabled={branchDisabled}
-                            title={operationReason} onClick={() => void switchBranch(branch, caps.alreadyLocal, caps.localName)}>
-                            {t('git.switchAction')}
+                    )
+                  }
+
+                  const renderTree = (nodes: readonly BranchTreeNode[], depth = 0): ReactNode =>
+                    nodes.map((node) => {
+                      if (node.kind === 'branch') {
+                        return renderRow(node.branch, node.displayName, depth)
+                      }
+                      const expanded = searchingBranches || !collapsedFolders.has(node.id)
+                      return (
+                        <div key={node.id}>
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            onClick={() => toggleBranchFolder(node.id)}
+                            style={depth > 0 ? { paddingLeft: depth * 16 } : undefined}
+                            className="flex w-full items-center gap-1.5 border-b border-hairline py-1.5 text-left text-[12px] text-ink-2 transition-colors hover:bg-surface-2/70 hover:text-ink"
+                          >
+                            <IconChevronDown size={12} className={`shrink-0 text-ink-3 transition-transform ${expanded ? '' : '-rotate-90'}`} />
+                            <IconFolder size={13} className="shrink-0 text-ink-3" aria-hidden="true" />
+                            <span className="min-w-0 truncate font-mono font-medium">{node.name}</span>
+                            <span className="ml-1 shrink-0 rounded bg-surface-2 px-1.5 py-px text-[10.5px] tabular-nums text-ink-3">{node.branchCount}</span>
                           </button>
-                        )}
-                        {caps.canMerge && (
-                          <button type="button" className={action} disabled={branchDisabled}
-                            title={operationReason ?? t('git.mergeInto', { name: status.branch ?? '' })}
-                            onClick={() => setForm({ kind: 'branchAction', action: 'merge', branch })}>
-                            {t('git.mergeToCurrent')}
-                          </button>
-                        )}
-                        {caps.canRename && (
-                          <button type="button" className={action} disabled={disabled}
-                            onClick={() => setForm({ kind: 'branchAction', action: 'rename', branch })}>
-                            {t('git.renameBranch')}
-                          </button>
-                        )}
-                        {caps.canSetUpstream && (
-                          <button type="button" className={action} disabled={disabled}
-                            onClick={() => setForm({ kind: 'branchAction', action: 'upstream', branch })}>
-                            {t('git.setUpstream')}
-                          </button>
-                        )}
-                        {caps.canDelete && (
-                          <button type="button" className={action + ' text-danger!'} disabled={disabled}
-                            onClick={() => void deleteBranch(branch)}>
-                            {t(branch.remote ? 'git.deleteRemoteBranch' : 'git.deleteBranch')}
-                          </button>
-                        )}
-                      </div>
+                          {expanded && renderTree(node.children, depth + 1)}
+                        </div>
+                      )
+                    })
+
+                  if (!visibleBranches.length) {
+                    return <p className="py-6 text-center text-[12px] text-ink-3">{t('git.noBranches')}</p>
+                  }
+                  if (branchView === 'flat') {
+                    return visibleBranches.map((branch) => renderRow(branch, branch.name))
+                  }
+                  return (
+                    <div className="space-y-3">
+                      {localVisible.length > 0 && (
+                        <div>
+                          <div className="flex items-center justify-between py-1 text-[11px] font-semibold text-ink-3">
+                            <span>{t('git.local')}</span>
+                            <span className="tabular-nums">{localVisible.length}</span>
+                          </div>
+                          {renderTree(localTree)}
+                        </div>
+                      )}
+                      {remoteVisible.length > 0 && (
+                        <div>
+                          <div className="flex items-center justify-between py-1 text-[11px] font-semibold text-ink-3">
+                            <span>{t('git.filterRemote')}</span>
+                            <span className="tabular-nums">{remoteVisible.length}</span>
+                          </div>
+                          {renderTree(remoteTree)}
+                        </div>
+                      )}
                     </div>
                   )
-                }) : (
-                  <p className="py-6 text-center text-[12px] text-ink-3">{t('git.noBranches')}</p>
-                )}
+                })()}
               </div>
             </>
           ) : tab === 'tags' ? (
@@ -625,7 +721,7 @@ export function GitRepositoryDialog({ dir, initialTab, tools, onClose }: {
           )}
         </div>
       </Modal>
-      {form?.kind === 'createBranch' && <CreateBranchForm status={status} run={run} disabled={branchDisabled} onClose={() => setForm(null)} />}
+      {form?.kind === 'createBranch' && <CreateBranchForm status={status} initialBaseBranch={form.baseBranch} run={run} disabled={branchDisabled} onClose={() => setForm(null)} />}
       {form?.kind === 'branchAction' && (
         <BranchActionForm action={form.action} branch={form.branch} status={status} disabled={disabled} run={run} onClose={() => setForm(null)} />
       )}

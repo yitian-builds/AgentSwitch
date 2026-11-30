@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { GitBranch } from '@shared/types'
-import { filterBranches, getBranchCapabilities, isInvalidBranchName } from './gitBranches'
+import {
+  buildBranchTree,
+  collectBranchFolderIds,
+  filterBranches,
+  getBranchCapabilities,
+  isInvalidBranchName
+} from './gitBranches'
 
 const sample: GitBranch[] = [
   { name: 'origin/main', remote: 'origin' },
@@ -94,5 +100,49 @@ describe('getBranchCapabilities', () => {
       canSetUpstream: false,
       canDelete: true
     })
+  })
+})
+
+describe('buildBranchTree', () => {
+  it('keeps slash-less branches top-level and nests multi-level / prefixes with counts', () => {
+    const branches: GitBranch[] = [
+      { name: 'dev_portal', remote: null },
+      { name: 'main', remote: null },
+      { name: 'feature/login', remote: null },
+      { name: 'feature/auth/oauth', remote: null },
+      { name: '20260904_portal_v1.0.4/dev_comp_a', remote: null }
+    ]
+    const tree = buildBranchTree(branches, 'main', 'local')
+    expect(tree.map((n) => (n.kind === 'branch' ? n.displayName : `${n.name}(${n.branchCount})`))).toEqual([
+      'main',
+      'dev_portal',
+      '20260904_portal_v1.0.4(1)',
+      'feature(2)'
+    ])
+    const feature = tree[3]
+    expect(feature.kind).toBe('folder')
+    if (feature.kind === 'folder') {
+      expect(feature.children.map((c) => (c.kind === 'branch' ? c.displayName : `${c.name}(${c.branchCount})`))).toEqual([
+        'login',
+        'auth(1)'
+      ])
+    }
+    expect(collectBranchFolderIds(tree)).toEqual([
+      'local/20260904_portal_v1.0.4',
+      'local/feature',
+      'local/feature/auth'
+    ])
+  })
+
+  it('supports search filtering before tree building so only matching folders are expanded', () => {
+    const branches: GitBranch[] = [
+      { name: 'main', remote: null },
+      { name: 'feature/login', remote: null },
+      { name: 'bugfix/login-crash', remote: null },
+      { name: 'release/v2', remote: null }
+    ]
+    const matched = filterBranches(branches, 'login', 'local', 'main')
+    const tree = buildBranchTree(matched, 'main', 'local')
+    expect(collectBranchFolderIds(tree)).toEqual(['local/bugfix', 'local/feature'])
   })
 })
