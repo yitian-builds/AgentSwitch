@@ -128,13 +128,11 @@ export function GitBranchMenu({
   pending,
   run,
   onViewChanges,
-  onViewHistory,
-  onManageBranches
+  onViewHistory
 }: GitSyncProps & {
   dir?: string
   onViewChanges: () => void
   onViewHistory: () => void
-  onManageBranches?: () => void
 }) {
   const { confirm } = useApp()
   const operationReason = gitOperationReason(status.inProgress)
@@ -321,13 +319,6 @@ export function GitBranchMenu({
               </span>
             )}
           </button>
-          {onManageBranches && (
-            <button type="button" className={item} onClick={() => { close(); onManageBranches() }}>
-              <IconBranch size={14} className="shrink-0 text-ink-2" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate">{t('git.branchManager')}</span>
-              <IconArrowRight size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
-            </button>
-          )}
           <button type="button" className={item} onClick={() => { close(); onViewHistory() }}>
             <IconBranch size={14} className="shrink-0 text-ink-2" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate">{t('git.branchesAndHistory')}</span>

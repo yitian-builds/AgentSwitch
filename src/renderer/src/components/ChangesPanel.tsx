@@ -11,7 +11,6 @@ import type { ProjectGitTools, RunGit } from '../state/useProjectGit'
 import { gitBranchLabel, gitInput } from './GitBranchMenu'
 import { GitCommandLogDrawer } from './GitCommandLogDrawer'
 import { GitConflictBar, GitConflictList, GitConflictModal } from './GitConflicts'
-import { GitRepositoryDialog } from './GitRepositoryDialog'
 import { desktopToolbarButton, gitFileStatusTone, underlineTab } from '../lib/ui'
 import { EditorResizeHandle } from './EditorResizeHandle'
 import { DiffView } from './Process'
@@ -168,7 +167,6 @@ export function ChangesPanel({
   const tools = dir ? gitTools : null
   const [tab, setTab] = useState<'changes' | 'stashes'>('changes')
   const [viewMode, setViewMode] = useState<ChangesViewMode>(readChangesViewMode)
-  const [repository, setRepository] = useState<'branches' | 'tags' | 'remotes' | null>(null)
   const [conflictPath, setConflictPath] = useState<string | null>(null)
   const [width, setWidth] = useState(() => Math.min(MAX_W, Math.max(CHANGES_PANEL_MIN_W, Number(localStorage.getItem(WIDTH_KEY)) || 400)))
   const setViewModePersisted = (mode: ChangesViewMode) => {
@@ -244,10 +242,7 @@ export function ChangesPanel({
                 onClick={() => setTab('stashes')}>{t('git.stashesTab', { n: tools.status.stashCount })}</button>
             </div>
           )}
-          {tools && <div className="flex items-center gap-0.5">
-            <button type="button" className={gitButton} onClick={() => setRepository('tags')}>{t('git.tags')}</button>
-            <button type="button" className={gitButton} onClick={() => setRepository('remotes')}>{t('git.remotes')}</button>
-          </div>}
+
           {canShowHistory && (
             <button type="button" onClick={onViewHistory}
               className={`${desktopToolbarButton} ml-auto gap-1 px-1.5`}>
@@ -292,8 +287,6 @@ export function ChangesPanel({
         {(!tools || tab === 'changes') && !!changes?.more && <div className="px-2 py-2 text-[12px] text-ink-3">{t('chg.more', { n: changes.more })}</div>}
       </div>
       {tools && dir && <GitCommandLogDrawer key={dir} dir={dir} revision={gitRevision} />}
-      {tools && dir && repository && <GitRepositoryDialog key={dir + repository} dir={dir} tools={tools}
-        initialTab={repository} onClose={() => setRepository(null)} />}
       {tools && dir && conflictPath && <GitConflictModal key={dir + conflictPath} dir={dir} path={conflictPath}
         run={tools.run} disabled={tools.disabled} onClose={() => setConflictPath(null)} />}
     </aside>

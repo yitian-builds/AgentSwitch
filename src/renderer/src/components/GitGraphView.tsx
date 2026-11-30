@@ -9,11 +9,12 @@ import { useApp } from '../state/AppContext'
 import { currentLocale, fmtAgo, t } from '../state/i18n'
 import { gitErrorDetail, gitErrorTitle, type ProjectGitTools, type RunGit } from '../state/useProjectGit'
 import { Counts, FileRow } from './ChangesPanel'
+import { CreateBranchForm, GitTagForm } from './GitBranchForms'
 import { GitBranchFromCommitForm, GitCommitMenu, type GitMenuSelection } from './GitCommitMenu'
 import { GitConflictBar, gitConflictLabel, gitOperationReason } from './GitConflicts'
-import { GitRepositoryDialog, GitTagForm, type GitRepositoryTab } from './GitRepositoryDialog'
+import { GitSidebar } from './GitSidebar'
 import { SheetCloseButton, WorkspaceSheetModal } from './WorkspaceSheetModal'
-import { IconArrowUp, IconBranch, IconCheck, IconChevronDown, IconCopy, IconDownload, IconFocus, IconRefresh, IconSearch, IconTag, IconX, Spinner } from './icons'
+import { IconArrowUp, IconBranch, IconCheck, IconCopy, IconDownload, IconFocus, IconPlus, IconRefresh, IconSearch, IconSidebar, IconTag, IconX, Spinner } from './icons'
 
 type CommitDetail = { hash: string; commit?: GitCommitDetail; error?: string }
 type RemoteControls = {
@@ -63,7 +64,7 @@ function readColumnWidths() {
   return widths
 }
 
-export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remote, gitRevision, initialRepository = null, initialRepositorySeq = 0 }: {
+export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remote, gitRevision }: {
   dir: string
   open: boolean
   onClose: () => void
@@ -71,8 +72,6 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   onViewChanges: () => void
   remote: RemoteControls | null
   gitRevision: number
-  initialRepository?: GitRepositoryTab | null
-  initialRepositorySeq?: number
 }) {
   const { toast, confirmState } = useApp()
   const overlay = useRef<HTMLDivElement>(null)
@@ -80,6 +79,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   const sentinel = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
+  const [sidebarOpen, setSidebarOpen] = useState(true)
   const [branch, setBranch] = useState(allBranches)
   const [branches, setBranches] = useState<GitBranch[]>([])
   const [query, setQuery] = useState('')
@@ -91,12 +91,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   const [focusHash, setFocusHash] = useState<string | null>(null)
   const [remoteError, setRemoteError] = useState<RemoteFailure | null>(null)
   const [menu, setMenu] = useState<GitMenuSelection | null>(null)
-  const [form, setForm] = useState<{ kind: 'branch' | 'tag'; commit: GitGraphCommit } | null>(null)
-  const [repository, setRepository] = useState<GitRepositoryTab | null>(initialRepository)
-
-  useEffect(() => {
-    if (open && initialRepository) setRepository(initialRepository)
-  }, [open, initialRepository, initialRepositorySeq])
+  const [form, setForm] = useState<{ kind: 'branch' | 'tag'; commit: GitGraphCommit } | { kind: 'createBranch' } | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
   const lastGitRevision = useRef(gitRevision)
   const [widths, setWidths] = useState(readColumnWidths)
@@ -343,6 +338,11 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
     selectCommit(commits[next].hash)
   }
 
+  const repoTitle = dir.replace(/\\/g, '/').split('/').filter(Boolean).pop() || t('git.historyTab')
+  const uncommittedCount = remote?.status
+    ? remote.status.staged + remote.status.unstaged + remote.status.untracked
+    : (data?.uncommittedCount ?? 0)
+
   return (
     <WorkspaceSheetModal
       open={open}
@@ -350,40 +350,46 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
       onExited={onExited}
       ariaLabelledBy="git-workspace-title"
       panelClassName="git-workspace"
-      inert={!!(form || repository || confirmState)}
+      inert={!!(form || confirmState)}
       overlayRef={overlay}
       header={(
-        <header className="flex min-h-13 shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-surface-2 px-3 py-2">
-          <h2 id="git-workspace-title" className="mr-2 flex shrink-0 items-center gap-2 text-[13px] font-semibold">
-            <IconBranch size={15} className="text-ink-2" aria-hidden="true" />
-            {t('git.historyTab')}
+        <header className="flex h-11 shrink-0 flex-nowrap items-center gap-2 border-b border-hairline bg-surface-2 px-3">
+          <button
+            type="button"
+            className={iconButton}
+            onClick={() => setSidebarOpen((v) => !v)}
+            aria-pressed={sidebarOpen}
+            aria-label={t('git.sidebarToggle')}
+            title={t('git.sidebarToggle')}
+          >
+            <IconSidebar size={15} />
+          </button>
+          <h2 id="git-workspace-title" className="mr-1 flex min-w-0 max-w-[180px] shrink-0 items-center gap-1.5 text-[13px] font-semibold text-ink">
+            <IconBranch size={14} className="shrink-0 text-ink-2" aria-hidden="true" />
+            <span className="truncate">{repoTitle}</span>
           </h2>
-          <label className="relative flex min-w-0 shrink-0 items-center">
-            <select aria-label={t('git.graphBranchFilter')} value={branch}
-              onChange={(event) => void resetList(event.target.value, currentQuery())}
-              className="h-8 max-w-[180px] appearance-none truncate rounded-lg border border-hairline bg-surface pl-2.5 pr-7 text-[12px] text-ink focus-visible:outline-2 focus-visible:outline-accent">
-              <option value={allBranches}>{t('git.graphAllBranches')}</option>
-              <option value="HEAD">{t('git.graphCurrentBranch')}</option>
-              {branches.filter(({ remote }) => remote === null).map(({ name }) => <option key={name} value={`refs/heads/${name}`}>{name}</option>)}
-              {branches.filter(({ remote }) => remote !== null).map(({ name }) => <option key={name} value={`refs/remotes/${name}`}>{name}</option>)}
-            </select>
-            <IconChevronDown size={12} className="pointer-events-none absolute right-2 text-ink-3" aria-hidden="true" />
-          </label>
-          <label className="flex h-8 min-w-28 max-w-[370px] flex-1 items-center gap-2 rounded-lg border border-hairline bg-surface px-2.5 focus-within:border-accent">
-            <IconSearch size={14} className="shrink-0 text-ink-3" aria-hidden="true" />
+          <label className="flex h-7 min-w-28 max-w-[320px] flex-1 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2.5 focus-within:border-accent">
+            <IconSearch size={13} className="shrink-0 text-ink-3" aria-hidden="true" />
             <input ref={search} data-sheet-autofocus type="search" className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-ink-3"
               placeholder={t('git.searchCommits')} aria-label={t('git.searchCommits')} value={query}
               onChange={(event) => updateSearch(event.target.value)}
               onCompositionStart={() => { composing.current = true; cancelSearch() }}
               onCompositionEnd={(event) => { composing.current = false; updateSearch(event.currentTarget.value) }} />
           </label>
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             {conflictLabel && <button type="button" className={textButton + ' text-danger!'} onClick={onViewChanges}>{conflictLabel}</button>}
-            {gitTools && <>
-              <button type="button" className={textButton} onClick={() => setRepository('branches')}>{t('git.branchesTab')}</button>
-              <button type="button" className={textButton} onClick={() => setRepository('tags')}>{t('git.tags')}</button>
-              <button type="button" className={textButton} onClick={() => setRepository('remotes')}>{t('git.remotes')}</button>
-            </>}
+            {gitTools && (
+              <button
+                type="button"
+                className={toolbarButton}
+                disabled={gitTools.disabled || !!gitOperationReason(gitTools.status.inProgress)}
+                title={gitOperationReason(gitTools.status.inProgress) ?? t('git.createBranch')}
+                onClick={() => setForm({ kind: 'createBranch' })}
+              >
+                <IconPlus size={13} aria-hidden="true" />
+                <span>{t('git.createBranch')}</span>
+              </button>
+            )}
             {remote && <RemoteButtons remote={remote} onRun={(kind) => void syncRemote(kind)} />}
             <button type="button" className={toolbarButton}
               onClick={() => void locateHead()} disabled={!data?.headHash} title={t('git.graphLocateHead')}>
@@ -404,58 +410,75 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
             onClose={closeMenu} onCopyHash={(hash) => void copyHash(hash)}
             onBranchForm={() => setForm({ kind: 'branch', commit: menu.commit })}
             onTagForm={() => setForm({ kind: 'tag', commit: menu.commit })} />}
+          {gitTools && form?.kind === 'createBranch' && <CreateBranchForm status={gitTools.status}
+            run={gitTools.run} disabled={gitTools.disabled || !!gitOperationReason(gitTools.status.inProgress)} onClose={() => setForm(null)} />}
           {gitTools && form?.kind === 'branch' && <GitBranchFromCommitForm commit={form.commit}
             run={gitTools.run} disabled={gitTools.disabled} onClose={() => setForm(null)} />}
           {gitTools && form?.kind === 'tag' && <GitTagForm target={form.commit.hash} run={gitTools.run}
             disabled={gitTools.disabled} onClose={() => setForm(null)} />}
-          {gitTools && repository && <GitRepositoryDialog dir={dir} initialTab={repository} tools={gitTools}
-            onClose={() => setRepository(null)} />}
         </>
       )}
     >
       {gitTools && <GitConflictBar tools={gitTools} />}
       {remote && remoteError && <RemoteError result={remoteError} onClose={() => setRemoteError(null)} />}
-      <GitHistorySplit inspector={(
-        <CommitInspector detail={detail} copiedHash={copiedHash} onCopy={(hash) => void copyHash(hash)} onRetry={(hash) => void openCommit(hash)} />
-      )}>
-        <div ref={list} className="h-full overflow-auto scroll-pt-[32px]" onKeyDown={navigateRows}
-          aria-label={t('git.historyTab')} role="region">
-          <div ref={table} style={tableStyle}>
-            <div className="sticky top-0 z-10 grid h-[32px] items-center border-b border-hairline bg-surface-2 text-[11px] font-medium text-ink-2" style={{ gridTemplateColumns: columns }}>
-              <span className="col-start-2 min-w-0 truncate pl-2">{t('git.graphSubject')}</span>
-              {adjustableColumns.map((column) => (
-                <ColumnHeader key={column} column={column} width={widths[column]} table={table} onResize={saveWidth} />
-              ))}
-            </div>
-            {data?.dirty && !data.headHash && !filters.current.query && <WorktreeRow count={data.uncommittedCount} onClick={onViewChanges} />}
-            {topology.rows.map((row) => {
-              const isHead = row.hash === data?.headHash
-              const graph = <GraphRail row={row} head={isHead} width={graphWidth} />
-              const commit = byHash.get(row.hash)
-              if (!commit) return <WorktreeRow key={row.hash} rail={graph} count={data?.uncommittedCount ?? 0} onClick={onViewChanges} />
-              return <HistoryRow key={row.hash} commit={commit} rail={graph} head={isHead} columns={columns}
-                selected={detail?.hash === row.hash} tabIndex={tabStop === row.hash ? 0 : -1} copied={copiedHash === row.hash}
-                onSelect={() => selectCommit(row.hash)} onCopy={() => void copyHash(row.hash)}
-                onMenu={(x, y, trigger) => setMenu({ commit, x, y, trigger })} />
-            })}
-            {data && !loading && !commits.length && (
-              <p className="px-4 py-4 text-[12px] text-ink-2">{t(filters.current.query ? 'git.noMatchingCommits' : 'git.noCommits')}</p>
-            )}
-            {loadError && <ReadError text={t('git.historyFailed')} detail={loadError}
-              onRetry={() => { if (data) loadMore(); else void reload() }} />}
-            {!loadError && (loading || data) && (
-              <div className="border-t border-hairline px-3 py-2">
-                {loading
-                  ? <p role="status" className="flex items-center gap-2 px-2.5 py-1 text-[12px] text-ink-2"><Spinner size={13} />{t('git.loadingHistory')}</p>
-                  : data?.hasMore
-                    ? <button type="button" className={textButton} onClick={loadMore}>{t('git.graphMore')}</button>
-                    : <p role="status" className="px-2.5 py-1 text-[12px] text-ink-3">{t('git.historyAllLoaded')}</p>}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {sidebarOpen && (
+          <GitSidebar
+            dir={dir}
+            allBranchesRef={allBranches}
+            selectedRef={branch}
+            onSelectRef={(nextRef) => void resetList(nextRef, currentQuery())}
+            onViewChanges={onViewChanges}
+            uncommittedCount={uncommittedCount}
+            tools={gitTools}
+            gitRevision={gitRevision}
+            fallbackBranches={branches}
+          />
+        )}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <GitHistorySplit inspector={(
+            <CommitInspector detail={detail} copiedHash={copiedHash} onCopy={(hash) => void copyHash(hash)} onRetry={(hash) => void openCommit(hash)} />
+          )}>
+            <div ref={list} className="h-full overflow-auto scroll-pt-[32px]" onKeyDown={navigateRows}
+              aria-label={t('git.historyTab')} role="region">
+              <div ref={table} style={tableStyle}>
+                <div className="sticky top-0 z-10 grid h-[32px] items-center border-b border-hairline bg-surface-2 text-[11px] font-medium text-ink-2" style={{ gridTemplateColumns: columns }}>
+                  <span className="col-start-2 min-w-0 truncate pl-2">{t('git.graphSubject')}</span>
+                  {adjustableColumns.map((column) => (
+                    <ColumnHeader key={column} column={column} width={widths[column]} table={table} onResize={saveWidth} />
+                  ))}
+                </div>
+                {data?.dirty && !data.headHash && !filters.current.query && <WorktreeRow count={data.uncommittedCount} onClick={onViewChanges} />}
+                {topology.rows.map((row) => {
+                  const isHead = row.hash === data?.headHash
+                  const graph = <GraphRail row={row} head={isHead} width={graphWidth} />
+                  const commit = byHash.get(row.hash)
+                  if (!commit) return <WorktreeRow key={row.hash} rail={graph} count={data?.uncommittedCount ?? 0} onClick={onViewChanges} />
+                  return <HistoryRow key={row.hash} commit={commit} rail={graph} head={isHead} columns={columns}
+                    selected={detail?.hash === row.hash} tabIndex={tabStop === row.hash ? 0 : -1} copied={copiedHash === row.hash}
+                    onSelect={() => selectCommit(row.hash)} onCopy={() => void copyHash(row.hash)}
+                    onMenu={(x, y, trigger) => setMenu({ commit, x, y, trigger })} />
+                })}
+                {data && !loading && !commits.length && (
+                  <p className="px-4 py-4 text-[12px] text-ink-2">{t(filters.current.query ? 'git.noMatchingCommits' : 'git.noCommits')}</p>
+                )}
+                {loadError && <ReadError text={t('git.historyFailed')} detail={loadError}
+                  onRetry={() => { if (data) loadMore(); else void reload() }} />}
+                {!loadError && (loading || data) && (
+                  <div className="border-t border-hairline px-3 py-2">
+                    {loading
+                      ? <p role="status" className="flex items-center gap-2 px-2.5 py-1 text-[12px] text-ink-2"><Spinner size={13} />{t('git.loadingHistory')}</p>
+                      : data?.hasMore
+                        ? <button type="button" className={textButton} onClick={loadMore}>{t('git.graphMore')}</button>
+                        : <p role="status" className="px-2.5 py-1 text-[12px] text-ink-3">{t('git.historyAllLoaded')}</p>}
+                  </div>
+                )}
+                <div ref={sentinel} className="h-px" aria-hidden="true" />
               </div>
-            )}
-            <div ref={sentinel} className="h-px" aria-hidden="true" />
-          </div>
+            </div>
+          </GitHistorySplit>
         </div>
-      </GitHistorySplit>
+      </div>
       <span className="sr-only" role="status">{copiedHash && t('common.copied')}</span>
     </WorkspaceSheetModal>
   )

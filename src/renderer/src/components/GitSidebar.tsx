@@ -1,0 +1,797 @@
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import type { GitBranch, GitMutation, GitRemote, GitTag } from '@shared/types'
+import { useEscape } from '../lib/escStack'
+import { buildBranchTree, filterBranches, type BranchTreeNode, type BranchViewMode } from '../lib/gitBranches'
+import {
+  buildLocalBranchMenuItems,
+  buildRemoteBranchMenuItems,
+  buildTagMenuItems,
+  groupRemoteBranchTrees,
+  shouldTriggerDoubleClickSwitch,
+  type GitSidebarActionId,
+  type GitSidebarMenuItem
+} from '../lib/gitSidebar'
+import { useApp } from '../state/AppContext'
+import { t } from '../state/i18n'
+import type { ProjectGitTools } from '../state/useProjectGit'
+import { EditorResizeHandle } from './EditorResizeHandle'
+import { BranchActionForm, CreateBranchForm, GitTagForm, RemoteForm, type BranchFormAction } from './GitBranchForms'
+import { gitOperationReason } from './GitConflicts'
+import { IconBranch, IconCheck, IconChevronDown, IconFile, IconFolder, IconFolderTree, IconPlus, IconSearch, IconTag, IconX } from './icons'
+
+const SIDEBAR_WIDTH_KEY = 'agentswitch.gitGraph.sidebarWidth'
+const SIDEBAR_VIEW_KEY = 'agentswitch.gitGraph.sidebarView'
+const MIN_SIDEBAR_W = 200
+const MAX_SIDEBAR_W = 340
+const DEFAULT_SIDEBAR_W = 240
+
+function readSidebarWidth(): number {
+  try {
+    const n = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
+    if (Number.isFinite(n) && n >= MIN_SIDEBAR_W && n <= MAX_SIDEBAR_W) return n
+  } catch { /* ignore */ }
+  return DEFAULT_SIDEBAR_W
+}
+
+function readSidebarView(): BranchViewMode {
+  try {
+    return localStorage.getItem(SIDEBAR_VIEW_KEY) === 'flat' ? 'flat' : 'tree'
+  } catch {
+    return 'tree'
+  }
+}
+
+type ContextTarget =
+  | { kind: 'localBranch'; branch: GitBranch }
+  | { kind: 'remoteBranch'; branch: GitBranch }
+  | { kind: 'tag'; tag: GitTag }
+  | { kind: 'remote'; remote: GitRemote }
+
+type SidebarModal =
+  | { kind: 'createBranch'; baseBranch?: string; startPoint?: string; startLabel?: string }
+  | { kind: 'branchAction'; action: BranchFormAction; branch: GitBranch }
+  | { kind: 'createTag' }
+  | { kind: 'remote'; remote?: GitRemote }
+
+const rowBase =
+  'group flex h-[27px] w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-[12px] transition-colors select-none'
+const moreBtn =
+  'grid size-5 shrink-0 place-items-center rounded text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/[0.07] hover:text-ink dark:hover:bg-white/[0.1]'
+
+function DotsIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <circle cx="3.5" cy="8" r="1.2" />
+      <circle cx="8" cy="8" r="1.2" />
+      <circle cx="12.5" cy="8" r="1.2" />
+    </svg>
+  )
+}
+
+export interface GitSidebarProps {
+  dir: string
+  allBranchesRef: string
+  selectedRef: string
+  onSelectRef: (ref: string) => void
+  onViewChanges: () => void
+  uncommittedCount: number
+  tools: ProjectGitTools | null
+  gitRevision: number
+  fallbackBranches: readonly GitBranch[]
+}
+
+export function GitSidebar({
+  dir,
+  allBranchesRef,
+  selectedRef,
+  onSelectRef,
+  onViewChanges,
+  uncommittedCount,
+  tools,
+  gitRevision,
+  fallbackBranches
+}: GitSidebarProps) {
+  const { confirm, toast } = useApp()
+  const [width, setWidth] = useState(readSidebarWidth)
+  const [query, setQuery] = useState('')
+  const [viewMode, setViewMode] = useState<BranchViewMode>(readSidebarView)
+  const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set())
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set())
+  const [tags, setTags] = useState<GitTag[]>([])
+  const [remotes, setRemotes] = useState<GitRemote[]>([])
+  const [menu, setMenu] = useState<{ target: ContextTarget; x: number; y: number } | null>(null)
+  const [modal, setModal] = useState<SidebarModal | null>(null)
+  const [metaTick, setMetaTick] = useState(0)
+
+  const status = tools?.status ?? null
+  const branches = status?.branches ?? fallbackBranches
+  const currentBranch = status?.branch ?? null
+  const disabled = tools?.disabled ?? true
+  const operationReason = status ? gitOperationReason(status.inProgress) : undefined
+  const branchDisabled = disabled || !!operationReason
+
+  const resize = (next: number) => {
+    const clamped = Math.min(MAX_SIDEBAR_W, Math.max(MIN_SIDEBAR_W, next))
+    setWidth(clamped)
+    try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clamped)) } catch { /* ignore */ }
+  }
+
+  const toggleViewMode = () => {
+    const next: BranchViewMode = viewMode === 'tree' ? 'flat' : 'tree'
+    setViewMode(next)
+    try { localStorage.setItem(SIDEBAR_VIEW_KEY, next) } catch { /* ignore */ }
+  }
+
+  useEffect(() => {
+    let active = true
+    void window.agentswitch.git.tags(dir).then((res) => {
+      if (active && res.ok) setTags(res.tags)
+    }).catch(() => {})
+    void window.agentswitch.git.remotes(dir).then((res) => {
+      if (active && res.ok) setRemotes(res.remotes)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [dir, gitRevision, metaTick])
+
+  const localNames = useMemo(
+    () => new Set(branches.filter((b) => b.remote === null).map((b) => b.name)),
+    [branches]
+  )
+  const localBranches = useMemo(
+    () => filterBranches(branches, query, 'local', currentBranch),
+    [branches, query, currentBranch]
+  )
+  const localTree = useMemo(
+    () => buildBranchTree(localBranches, currentBranch, 'local'),
+    [localBranches, currentBranch]
+  )
+  const remoteNames = useMemo(() => {
+    const names = new Set<string>(remotes.map((r) => r.name))
+    for (const r of status?.remotes ?? []) names.add(r)
+    for (const b of branches) if (b.remote) names.add(b.remote)
+    return [...names].sort((a, b) => a.localeCompare(b))
+  }, [remotes, status?.remotes, branches])
+
+  const remoteGroups = useMemo(
+    () => groupRemoteBranchTrees(branches, remoteNames, query),
+    [branches, remoteNames, query]
+  )
+  const filteredTags = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return q ? tags.filter((tag) => tag.name.toLowerCase().includes(q)) : tags
+  }, [tags, query])
+
+  const searching = query.trim().length > 0
+  const toggleSection = (key: string) => {
+    setCollapsedSections((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  const toggleFolder = (id: string) => {
+    setCollapsedFolders((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const switchBranch = async (branch: GitBranch) => {
+    if (!tools || !shouldTriggerDoubleClickSwitch(branch, currentBranch, branchDisabled)) return
+    const localName = branch.remote === null ? branch.name : branch.name.slice(branch.remote.length + 1)
+    const alreadyLocal = branch.remote !== null && localNames.has(localName)
+    const op: Extract<GitMutation, { kind: 'switch' }> = {
+      kind: 'switch',
+      name: alreadyLocal ? localName : branch.name,
+      remote: alreadyLocal ? null : branch.remote
+    }
+    const res = await tools.run(op)
+    if (res.ok || res.code !== 'switchChanges') return
+    if (await confirm({
+      title: t('git.errSwitchChanges'),
+      message: t('git.autoStashConfirm', { name: op.name }),
+      confirmLabel: t('git.autoStashSwitch')
+    })) {
+      await tools.run({ ...op, autoStash: true })
+    }
+  }
+
+  const deleteBranch = async (branch: GitBranch) => {
+    if (!tools) return
+    const title = t(branch.remote ? 'git.deleteRemoteBranch' : 'git.deleteBranch')
+    if (!(await confirm({
+      title,
+      message: t(branch.remote ? 'git.deleteRemoteBranchConfirm' : 'git.deleteBranchConfirm', { name: branch.name }),
+      confirmLabel: title,
+      destructive: true
+    }))) return
+    if (branch.remote !== null) {
+      await tools.run({ kind: 'deleteRemoteBranch', remote: branch.remote, branch: branch.name.slice(branch.remote.length + 1) })
+      return
+    }
+    const res = await tools.run({ kind: 'deleteBranch', name: branch.name })
+    const forceLabel = t('git.forceDeleteBranch')
+    if (!res.ok && res.code === 'branchNotMerged' && await confirm({
+      title: forceLabel,
+      message: t('git.forceDeleteBranchConfirm', { name: branch.name }),
+      confirmLabel: forceLabel,
+      destructive: true
+    })) {
+      await tools.run({ kind: 'deleteBranch', name: branch.name, force: true })
+    }
+  }
+
+  const copyText = (text: string) => {
+    void window.agentswitch.sys.copy(text).then(() => {
+      toast({ kind: 'info', title: t('common.copied') })
+    }).catch(() => {})
+  }
+
+  const openMenuAt = (event: MouseEvent, target: ContextTarget) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const rect = event.currentTarget.getBoundingClientRect()
+    const x = event.type === 'contextmenu' ? event.clientX : rect.right
+    const y = event.type === 'contextmenu' ? event.clientY : rect.bottom + 2
+    setMenu({
+      target,
+      x: Math.max(8, Math.min(x, window.innerWidth - 230)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 260))
+    })
+  }
+
+  const runContextAction = async (id: GitSidebarActionId) => {
+    const current = menu
+    setMenu(null)
+    if (!current) return
+    const { target } = current
+
+    if (target.kind === 'localBranch' || target.kind === 'remoteBranch') {
+      const { branch } = target
+      const baseRef = branch.remote === null ? `refs/heads/${branch.name}` : `refs/remotes/${branch.name}`
+      switch (id) {
+        case 'switch':
+        case 'checkoutRemote':
+          await switchBranch(branch)
+          return
+        case 'createBranch':
+          setModal({ kind: 'createBranch', baseBranch: baseRef })
+          return
+        case 'merge':
+          setModal({ kind: 'branchAction', action: 'merge', branch })
+          return
+        case 'rename':
+          setModal({ kind: 'branchAction', action: 'rename', branch })
+          return
+        case 'setUpstream':
+          setModal({ kind: 'branchAction', action: 'upstream', branch })
+          return
+        case 'copyName':
+          copyText(branch.name)
+          return
+        case 'deleteLocal':
+        case 'deleteRemote':
+          await deleteBranch(branch)
+          return
+      }
+    }
+
+    if (target.kind === 'tag') {
+      const { tag } = target
+      switch (id) {
+        case 'checkoutTag':
+          if (tools && tag.hash) await tools.run({ kind: 'checkoutCommit', hash: tag.hash })
+          return
+        case 'createBranchFromTag':
+          if (tag.hash) setModal({ kind: 'createBranch', startPoint: tag.hash, startLabel: tag.name })
+          return
+        case 'copyName':
+          copyText(tag.name)
+          return
+        case 'pushTag':
+          if (tools && remoteNames[0]) {
+            await tools.run({ kind: 'pushTag', name: tag.name, remote: remoteNames[0] })
+          }
+          return
+        case 'deleteTag': {
+          if (!tools) return
+          const title = t('git.deleteTag')
+          if (await confirm({ title, confirmLabel: title, message: t('git.deleteTagConfirm', { name: tag.name }), destructive: true })) {
+            const res = await tools.run({ kind: 'deleteTag', name: tag.name })
+            if (res.ok) setMetaTick((n) => n + 1)
+          }
+          return
+        }
+      }
+    }
+
+    if (target.kind === 'remote') {
+      if (id === 'editRemote') {
+        setModal({ kind: 'remote', remote: target.remote })
+        return
+      }
+      if (id === 'removeRemote' && tools) {
+        const title = t('git.removeRemote')
+        if (await confirm({ title, confirmLabel: title, message: t('git.removeRemoteConfirm', { name: target.remote.name }), destructive: true })) {
+          const res = await tools.run({ kind: 'removeRemote', name: target.remote.name })
+          if (res.ok) setMetaTick((n) => n + 1)
+        }
+      }
+    }
+  }
+
+  const renderBranchRow = (branch: GitBranch, displayLabel: string, depth: number): ReactNode => {
+    const isLocal = branch.remote === null
+    const isCurrent = isLocal && branch.name === currentBranch
+    const refValue = isLocal ? `refs/heads/${branch.name}` : `refs/remotes/${branch.name}`
+    const selected = selectedRef === refValue
+    const target: ContextTarget = isLocal ? { kind: 'localBranch', branch } : { kind: 'remoteBranch', branch }
+
+    return (
+      <div
+        key={branch.name}
+        style={depth > 0 ? { paddingLeft: 8 + depth * 14 } : undefined}
+        onClick={() => onSelectRef(refValue)}
+        onDoubleClick={() => void switchBranch(branch)}
+        onContextMenu={(e) => openMenuAt(e, target)}
+        title={branch.name}
+        className={`${rowBase} cursor-default ${
+          selected
+            ? 'bg-accent/14 text-ink'
+            : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]'
+        }`}
+      >
+        {isCurrent ? (
+          <IconCheck size={12} className="shrink-0 text-accent" aria-hidden="true" />
+        ) : (
+          <IconBranch size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
+        )}
+        <span className={`min-w-0 flex-1 truncate ${isCurrent ? 'font-semibold text-ink' : ''}`}>
+          {displayLabel}
+        </span>
+        {isCurrent && status?.upstream && !!(status.ahead || status.behind) && (
+          <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3 group-hover:hidden">
+            {status.ahead > 0 && `↑${status.ahead}`}
+            {status.ahead > 0 && status.behind > 0 && ' '}
+            {status.behind > 0 && `↓${status.behind}`}
+          </span>
+        )}
+        {tools && (
+          <button
+            type="button"
+            className={moreBtn}
+            aria-label={t('git.branchActions', { name: branch.name })}
+            onClick={(e) => openMenuAt(e, target)}
+          >
+            <DotsIcon />
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  const renderTreeNodes = (nodes: readonly BranchTreeNode[], depth = 0): ReactNode =>
+    nodes.map((node) => {
+      if (node.kind === 'branch') return renderBranchRow(node.branch, node.displayName, depth)
+      const expanded = searching || !collapsedFolders.has(node.id)
+      return (
+        <div key={node.id}>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => toggleFolder(node.id)}
+            style={depth > 0 ? { paddingLeft: 8 + depth * 14 } : undefined}
+            className={`${rowBase} text-ink-2 hover:bg-black/[0.04] hover:text-ink dark:hover:bg-white/[0.05]`}
+          >
+            <IconChevronDown size={11} className={`shrink-0 text-ink-3 transition-transform ${expanded ? '' : '-rotate-90'}`} />
+            <IconFolder size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate font-medium">{node.name}</span>
+            <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3">{node.branchCount}</span>
+          </button>
+          {expanded && renderTreeNodes(node.children, depth + 1)}
+        </div>
+      )
+    })
+
+  const sectionHeader = (
+    key: string,
+    title: string,
+    count?: number,
+    onAdd?: { title: string; run: () => void }
+  ) => {
+    const open = searching || !collapsedSections.has(key)
+    return (
+      <div className="group flex h-6 items-center gap-1 px-2 text-[11px] font-semibold tracking-wide text-ink-3 uppercase select-none">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => toggleSection(key)}
+          className="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-ink-2"
+        >
+          <IconChevronDown size={10} className={`shrink-0 transition-transform ${open ? '' : '-rotate-90'}`} />
+          <span className="truncate">{title}</span>
+        </button>
+        {onAdd && tools && (
+          <button
+            type="button"
+            disabled={disabled}
+            title={onAdd.title}
+            aria-label={onAdd.title}
+            onClick={onAdd.run}
+            className="grid size-4 shrink-0 place-items-center rounded text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/[0.07] hover:text-ink disabled:opacity-40 dark:hover:bg-white/[0.1]"
+          >
+            <IconPlus size={11} />
+          </button>
+        )}
+        {count !== undefined && <span className="shrink-0 font-normal tabular-nums">{count}</span>}
+      </div>
+    )
+  }
+
+  return (
+    <>
+      <aside
+        style={{ width }}
+        className="relative flex h-full shrink-0 flex-col border-r border-hairline bg-surface-2 select-none"
+        aria-label={t('git.branchManager')}
+      >
+        <EditorResizeHandle edge="right" size={width} onResize={resize} onReset={() => resize(DEFAULT_SIDEBAR_W)} />
+
+        {/* Compact top filter + Tree/Flat icon toggle */}
+        <div className="flex shrink-0 items-center gap-1 border-b border-hairline px-2 py-1.5">
+          <label className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2 focus-within:border-accent">
+            <IconSearch size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t('git.sidebarFilterPlaceholder')}
+              aria-label={t('git.sidebarFilterPlaceholder')}
+              className="min-w-0 flex-1 bg-transparent text-[11.5px] text-ink outline-none placeholder:text-ink-3"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label={t('common.clear')}
+                onClick={() => setQuery('')}
+                className="grid size-4 shrink-0 place-items-center rounded text-ink-3 hover:text-ink"
+              >
+                <IconX size={10} />
+              </button>
+            )}
+          </label>
+          <button
+            type="button"
+            onClick={toggleViewMode}
+            aria-pressed={viewMode === 'tree'}
+            title={viewMode === 'tree' ? t('git.viewTree') : t('git.viewFlat')}
+            aria-label={viewMode === 'tree' ? t('git.viewTree') : t('git.viewFlat')}
+            className={`grid size-7 shrink-0 place-items-center rounded-md border transition-colors ${
+              viewMode === 'tree'
+                ? 'border-accent/35 bg-accent/10 text-accent'
+                : 'border-hairline bg-surface text-ink-3 hover:text-ink'
+            }`}
+          >
+            <IconFolderTree size={13} />
+          </button>
+        </div>
+
+        {/* 4 collapsible SourceTree sections */}
+        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-1.5 py-2">
+          {/* 1. Workspace */}
+          <div>
+            {sectionHeader('workspace', t('git.sidebarWorkspace'))}
+            {(searching || !collapsedSections.has('workspace')) && (
+              <div className="mt-0.5 space-y-px">
+                <button
+                  type="button"
+                  onClick={() => onSelectRef(allBranchesRef)}
+                  className={`${rowBase} ${
+                    selectedRef === allBranchesRef
+                      ? 'bg-accent/14 font-medium text-ink'
+                      : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <IconBranch size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{t('git.graphAllBranches')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onViewChanges}
+                  className={`${rowBase} text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]`}
+                >
+                  <IconFile size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{t('git.sidebarUncommitted')}</span>
+                  {uncommittedCount > 0 && (
+                    <span className="shrink-0 rounded-full bg-warn-soft px-1.5 py-px text-[10.5px] font-medium tabular-nums text-warn">
+                      {uncommittedCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* 2. Local Branches */}
+          <div>
+            {sectionHeader(
+              'branches',
+              t('git.local'),
+              localBranches.length,
+              !branchDisabled ? { title: t('git.createBranch'), run: () => setModal({ kind: 'createBranch' }) } : undefined
+            )}
+            {(searching || !collapsedSections.has('branches')) && (
+              <div className="mt-0.5 space-y-px">
+                {localBranches.length > 0
+                  ? viewMode === 'tree'
+                    ? renderTreeNodes(localTree)
+                    : localBranches.map((b) => renderBranchRow(b, b.name, 0))
+                  : <p className="px-2 py-1 text-[11.5px] text-ink-3">{t('git.noBranches')}</p>}
+              </div>
+            )}
+          </div>
+
+          {/* 3. Remotes */}
+          <div>
+            {sectionHeader(
+              'remotes',
+              t('git.remotes'),
+              remoteGroups.reduce((sum, g) => sum + g.branches.length, 0),
+              { title: t('git.addRemote'), run: () => setModal({ kind: 'remote' }) }
+            )}
+            {(searching || !collapsedSections.has('remotes')) && (
+              <div className="mt-0.5 space-y-px">
+                {remoteGroups.length > 0 ? remoteGroups.map((group) => {
+                  const remoteId = `remote-root:${group.remote}`
+                  const expanded = searching || !collapsedFolders.has(remoteId)
+                  const remoteObj = remotes.find((r) => r.name === group.remote)
+                  const remoteTarget: ContextTarget | null = remoteObj ? { kind: 'remote', remote: remoteObj } : null
+                  return (
+                    <div key={group.remote}>
+                      <div
+                        onContextMenu={(e) => remoteTarget && openMenuAt(e, remoteTarget)}
+                        className={`${rowBase} text-ink-2 hover:bg-black/[0.04] hover:text-ink dark:hover:bg-white/[0.05]`}
+                      >
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          onClick={() => toggleFolder(remoteId)}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        >
+                          <IconChevronDown size={11} className={`shrink-0 text-ink-3 transition-transform ${expanded ? '' : '-rotate-90'}`} />
+                          <span className="min-w-0 flex-1 truncate font-medium">{group.remote}</span>
+                          <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3 group-hover:hidden">{group.branches.length}</span>
+                        </button>
+                        {tools && remoteTarget && (
+                          <button
+                            type="button"
+                            className={moreBtn}
+                            aria-label={group.remote}
+                            onClick={(e) => openMenuAt(e, remoteTarget)}
+                          >
+                            <DotsIcon />
+                          </button>
+                        )}
+                      </div>
+                      {expanded && (
+                        viewMode === 'tree'
+                          ? renderTreeNodes(group.tree, 1)
+                          : group.branches.map((b) => renderBranchRow(b, b.name.slice(group.remote.length + 1), 1))
+                      )}
+                    </div>
+                  )
+                }) : <p className="px-2 py-1 text-[11.5px] text-ink-3">{t('git.noRemotes')}</p>}
+              </div>
+            )}
+          </div>
+
+          {/* 4. Tags */}
+          <div>
+            {sectionHeader(
+              'tags',
+              t('git.tags'),
+              filteredTags.length,
+              status?.headCommit ? { title: t('git.createTag'), run: () => setModal({ kind: 'createTag' }) } : undefined
+            )}
+            {(searching || !collapsedSections.has('tags')) && (
+              <div className="mt-0.5 space-y-px">
+                {filteredTags.length > 0 ? filteredTags.map((tag) => {
+                  const refValue = `refs/tags/${tag.name}`
+                  const selected = selectedRef === refValue
+                  const target: ContextTarget = { kind: 'tag', tag }
+                  return (
+                    <div
+                      key={tag.name}
+                      onClick={() => onSelectRef(refValue)}
+                      onContextMenu={(e) => openMenuAt(e, target)}
+                      title={[tag.name, tag.shortHash, tag.message].filter(Boolean).join(' · ')}
+                      className={`${rowBase} cursor-default ${
+                        selected
+                          ? 'bg-accent/14 font-medium text-ink'
+                          : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      <IconTag size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{tag.name}</span>
+                      {tools && (
+                        <button
+                          type="button"
+                          className={moreBtn}
+                          aria-label={tag.name}
+                          onClick={(e) => openMenuAt(e, target)}
+                        >
+                          <DotsIcon />
+                        </button>
+                      )}
+                    </div>
+                  )
+                }) : <p className="px-2 py-1 text-[11.5px] text-ink-3">{t('git.noTags')}</p>}
+              </div>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {menu && (
+        <SidebarContextMenu
+          menu={menu}
+          currentBranch={currentBranch}
+          hasRemotes={remoteNames.length > 0}
+          disabled={disabled}
+          branchDisabled={branchDisabled}
+          onClose={() => setMenu(null)}
+          onSelect={(id) => void runContextAction(id)}
+        />
+      )}
+
+      {tools && modal?.kind === 'createBranch' && (
+        <CreateBranchForm
+          status={tools.status}
+          initialBaseBranch={modal.baseBranch}
+          startPoint={modal.startPoint}
+          startLabel={modal.startLabel}
+          run={tools.run}
+          disabled={branchDisabled}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {tools && modal?.kind === 'branchAction' && (
+        <BranchActionForm
+          action={modal.action}
+          branch={modal.branch}
+          status={tools.status}
+          disabled={disabled}
+          run={tools.run}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {tools && modal?.kind === 'createTag' && (
+        <GitTagForm
+          run={tools.run}
+          disabled={disabled}
+          onSaved={() => setMetaTick((n) => n + 1)}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {tools && modal?.kind === 'remote' && (
+        <RemoteForm
+          remote={modal.remote}
+          run={tools.run}
+          disabled={disabled}
+          onSaved={() => setMetaTick((n) => n + 1)}
+          onClose={() => setModal(null)}
+        />
+      )}
+    </>
+  )
+}
+
+function SidebarContextMenu({
+  menu,
+  currentBranch,
+  hasRemotes,
+  disabled,
+  branchDisabled,
+  onClose,
+  onSelect
+}: {
+  menu: { target: ContextTarget; x: number; y: number }
+  currentBranch: string | null
+  hasRemotes: boolean
+  disabled: boolean
+  branchDisabled: boolean
+  onClose: () => void
+  onSelect: (id: GitSidebarActionId) => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEscape(onClose, true)
+
+  useEffect(() => {
+    const onDown = (event: globalThis.MouseEvent) => {
+      if (ref.current && !ref.current.contains(event.target as Node)) onClose()
+    }
+    window.addEventListener('mousedown', onDown)
+    return () => window.removeEventListener('mousedown', onDown)
+  }, [onClose])
+
+  const items: GitSidebarMenuItem[] =
+    menu.target.kind === 'localBranch'
+      ? buildLocalBranchMenuItems(menu.target.branch, currentBranch)
+      : menu.target.kind === 'remoteBranch'
+        ? buildRemoteBranchMenuItems(currentBranch)
+        : menu.target.kind === 'tag'
+          ? buildTagMenuItems(hasRemotes)
+          : [
+              { kind: 'item', id: 'editRemote' },
+              { kind: 'item', id: 'removeRemote', destructive: true }
+            ]
+
+  const labelFor = (id: GitSidebarActionId): string => {
+    const targetName =
+      menu.target.kind === 'localBranch' || menu.target.kind === 'remoteBranch'
+        ? menu.target.branch.name
+        : menu.target.kind === 'tag'
+          ? menu.target.tag.name
+          : menu.target.remote.name
+    switch (id) {
+      case 'switch': return t('git.switchToBranch', { name: targetName })
+      case 'checkoutRemote': return t('git.checkoutAsLocal')
+      case 'createBranch': return t('git.branchFromHere')
+      case 'merge': return t('git.mergeInto', { name: currentBranch ?? '' })
+      case 'rename': return t('git.renameBranch')
+      case 'setUpstream': return t('git.setUpstream')
+      case 'copyName': return menu.target.kind === 'tag' ? t('git.copyTagName') : t('git.copyBranchName')
+      case 'deleteLocal': return t('git.deleteBranch')
+      case 'deleteRemote': return t('git.deleteRemoteBranch')
+      case 'checkoutTag': return t('git.checkoutTag')
+      case 'createBranchFromTag': return t('git.branchFromTag')
+      case 'pushTag': return t('git.pushTag')
+      case 'deleteTag': return t('git.deleteTag')
+      case 'editRemote': return t('git.editRemote')
+      case 'removeRemote': return t('git.removeRemote')
+    }
+  }
+
+  const isActionDisabled = (id: GitSidebarActionId): boolean => {
+    if (id === 'copyName') return false
+    if (['switch', 'checkoutRemote', 'createBranch', 'merge', 'checkoutTag', 'createBranchFromTag'].includes(id)) {
+      return branchDisabled
+    }
+    return disabled
+  }
+
+  return createPortal(
+    <div
+      ref={ref}
+      role="menu"
+      style={{ left: menu.x, top: menu.y }}
+      className="fixed z-50 min-w-[196px] max-w-[260px] rounded-lg border border-hairline bg-elevated p-1 text-[12px] shadow-[0_10px_28px_rgba(0,0,0,0.16)]"
+    >
+      {items.map((entry, idx) =>
+        entry.kind === 'divider' ? (
+          <div key={`div:${idx}`} className="my-1 h-px bg-hairline" />
+        ) : (
+          <button
+            key={entry.id}
+            type="button"
+            role="menuitem"
+            disabled={isActionDisabled(entry.id)}
+            onClick={() => onSelect(entry.id)}
+            className={`flex w-full items-center rounded-md px-2.5 py-1.5 text-left transition-colors disabled:opacity-40 ${
+              entry.destructive
+                ? 'text-danger hover:bg-danger-soft'
+                : 'text-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+            }`}
+          >
+            <span className="truncate">{labelFor(entry.id)}</span>
+          </button>
+        )
+      )}
+    </div>,
+    document.body
+  )
+}
