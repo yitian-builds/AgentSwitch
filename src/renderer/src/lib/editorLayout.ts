@@ -9,22 +9,24 @@ export interface EditorLayoutPrefs {
   previousDockPosition: EditorNonMaximizedDock
   fileTreePosition: EditorFileTreePosition
   fileTreeVisible: boolean
-  panelWidth: number
+  /** Persisted manual panel width in px; `null` uses the responsive default ratio for the active window. */
+  panelWidth: number | null
   panelHeight: number
   fileTreeWidth: number
 }
 
 export const EDITOR_LAYOUT_STORAGE_KEY = 'agentswitch.editorLayout.v1'
 export const EDITOR_PANEL_MIN_W = 300
-export const EDITOR_PANEL_DEFAULT_W = 540
-export const EDITOR_PANEL_MAX_W = 1100
+export const EDITOR_PANEL_DEFAULT_W = 640
+export const EDITOR_PANEL_DEFAULT_RATIO = 0.5
+export const EDITOR_PANEL_RESET_RATIO = 0.55
 export const EDITOR_PANEL_MIN_H = 200
 export const EDITOR_PANEL_DEFAULT_H = 340
 export const EDITOR_PANEL_MAX_H = 900
-export const EDITOR_CHAT_MIN_W = 360
+export const EDITOR_CHAT_MIN_W = 320
 export const EDITOR_CHAT_MIN_H = 220
 export const EDITOR_TREE_MIN_W = 160
-export const EDITOR_TREE_DEFAULT_W = 220
+export const EDITOR_TREE_DEFAULT_W = 204
 export const EDITOR_TREE_MAX_W = 360
 export const EDITOR_CODE_MIN_W = 180
 export const TRAFFIC_LIGHT_SAFE_LEFT_PX = 84
@@ -64,8 +66,28 @@ function clampSize(raw: number, min: number, max: number, fallback: number, tota
   return Math.min(cap, Math.max(min, Number.isFinite(raw) ? raw : fallback))
 }
 
+/** Dynamic maximum width for a side-docked editor panel (`containerWidth - EDITOR_CHAT_MIN_W`). */
+export function maxPanelWidth(containerWidth?: number): number {
+  if (containerWidth !== undefined && Number.isFinite(containerWidth)) {
+    return Math.max(0, containerWidth - EDITOR_CHAT_MIN_W)
+  }
+  return Number.POSITIVE_INFINITY
+}
+
+/** Responsive default width for a side-docked editor panel based on available main content width. */
+export function defaultPanelWidth(containerWidth?: number, ratio = EDITOR_PANEL_DEFAULT_RATIO): number {
+  if (containerWidth !== undefined && Number.isFinite(containerWidth) && containerWidth > 0) {
+    return clampPanelWidth(Math.round(containerWidth * ratio), containerWidth)
+  }
+  return EDITOR_PANEL_DEFAULT_W
+}
+
 export function clampPanelWidth(raw: number, containerWidth?: number): number {
-  return clampSize(raw, EDITOR_PANEL_MIN_W, EDITOR_PANEL_MAX_W, EDITOR_PANEL_DEFAULT_W, containerWidth, EDITOR_CHAT_MIN_W)
+  const fallback = containerWidth !== undefined && Number.isFinite(containerWidth) && containerWidth > 0
+    ? Math.round(containerWidth * EDITOR_PANEL_DEFAULT_RATIO)
+    : EDITOR_PANEL_DEFAULT_W
+  const cap = maxPanelWidth(containerWidth)
+  return Math.min(cap, Math.max(EDITOR_PANEL_MIN_W, Number.isFinite(raw) ? raw : fallback))
 }
 
 export function clampPanelHeight(raw: number, containerHeight?: number): number {
@@ -112,13 +134,18 @@ export function loadEditorLayoutPrefs(storage?: LayoutStorage): EditorLayoutPref
 
   const dockPosition = saved.dockPosition === 'maximized' || isNonMaximizedDock(saved.dockPosition)
     ? saved.dockPosition : 'right'
+  const rawPanelWidth = typeof saved.panelWidth === 'number' && Number.isFinite(saved.panelWidth)
+    ? saved.panelWidth
+    : Number.isFinite(legacyWidth)
+      ? legacyWidth
+      : null
   return {
     dockPosition,
     previousDockPosition: isNonMaximizedDock(saved.previousDockPosition)
       ? saved.previousDockPosition : dockPosition === 'maximized' ? 'right' : dockPosition,
     fileTreePosition: saved.fileTreePosition === 'right' ? 'right' : 'left',
     fileTreeVisible: typeof saved.fileTreeVisible === 'boolean' ? saved.fileTreeVisible : true,
-    panelWidth: clampPanelWidth(saved.panelWidth ?? legacyWidth),
+    panelWidth: rawPanelWidth !== null ? clampPanelWidth(rawPanelWidth) : null,
     panelHeight: clampPanelHeight(saved.panelHeight ?? EDITOR_PANEL_DEFAULT_H),
     fileTreeWidth: clampFileTreeWidth(saved.fileTreeWidth ?? EDITOR_TREE_DEFAULT_W)
   }

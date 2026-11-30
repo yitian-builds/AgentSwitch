@@ -12,9 +12,9 @@ import { openOnboarding } from '../state/onboarding'
 import { useApp, useSortedAccounts } from '../state/AppContext'
 import { applyCapabilityInsert, buildCapabilityInsert, buildQuickCapabilitiesView, cycleQuickCapabilityTab, extensionPinKey, matchSlashTrigger, type ExtTabId, type QuickCapabilityItem, type QuickCapabilityTab, type SlashTrigger } from '../lib/slashTrigger'
 import {
-  clampFileTreeWidth, clampPanelHeight, clampPanelWidth, EDITOR_CHAT_MIN_W, EDITOR_PANEL_DEFAULT_H,
-  EDITOR_PANEL_DEFAULT_W, EDITOR_TREE_DEFAULT_W, setEditorDockPosition, TRAFFIC_LIGHT_SAFE_LEFT_PX,
-  type EditorDockPosition, type EditorFileTreePosition
+  clampFileTreeWidth, clampPanelHeight, clampPanelWidth, defaultPanelWidth, EDITOR_CHAT_MIN_W,
+  EDITOR_PANEL_DEFAULT_H, EDITOR_PANEL_RESET_RATIO, EDITOR_TREE_DEFAULT_W, setEditorDockPosition,
+  TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorDockPosition, type EditorFileTreePosition
 } from '../lib/editorLayout'
 import { KIND_META, accountBadge, btnPrimary, btnSecondary, desktopToolbarButton, isReady, isSignedIn, popover } from '../lib/ui'
 import { defaultHint, effectiveModel, modelLabel, resolveSpec, withEffort } from '../lib/models'
@@ -288,7 +288,9 @@ export function WorkbenchPage() {
   const editorOnLeft = codeEditor.open && dockPosition === 'left'
   const editorOnSide = editorOnLeft || (codeEditor.open && dockPosition === 'right')
   const editorOnBottom = codeEditor.open && dockPosition === 'bottom'
-  const panelWidth = clampPanelWidth(layout.panelWidth, layoutSize?.width)
+  const panelWidth = layout.panelWidth === null
+    ? defaultPanelWidth(layoutSize?.width)
+    : clampPanelWidth(layout.panelWidth, layoutSize?.width)
   const panelHeight = clampPanelHeight(layout.panelHeight, layoutSize?.height)
   const treeContainerWidth = editorOnSide ? panelWidth - 1 : layoutSize?.width
   const treeWidth = clampFileTreeWidth(layout.fileTreeWidth, treeContainerWidth)
@@ -1116,17 +1118,17 @@ export function WorkbenchPage() {
           onChangeFileTreePosition={changeTreePosition}
           onToggleFileTree={() => setEditorLayout((prefs) => ({ ...prefs, fileTreeVisible: !prefs.fileTreeVisible }))}
           onResizePanelWidth={(width) => setEditorLayout((prefs) => ({
-            ...prefs, panelWidth: clampPanelWidth(clampPanelWidth(width, layoutSize?.width))
+            ...prefs, panelWidth: clampPanelWidth(width, layoutSize?.width)
           }))}
           onResizePanelHeight={(height) => setEditorLayout((prefs) => ({
-            ...prefs, panelHeight: clampPanelHeight(clampPanelHeight(height, layoutSize?.height))
+            ...prefs, panelHeight: clampPanelHeight(height, layoutSize?.height)
           }))}
           onResizeTreeWidth={(width) => setEditorLayout((prefs) => ({
-            ...prefs, fileTreeWidth: clampFileTreeWidth(clampFileTreeWidth(width, treeContainerWidth))
+            ...prefs, fileTreeWidth: clampFileTreeWidth(width, treeContainerWidth)
           }))}
           onResetPanelSize={() => setEditorLayout((prefs) => dockPosition === 'bottom'
             ? { ...prefs, panelHeight: EDITOR_PANEL_DEFAULT_H }
-            : { ...prefs, panelWidth: EDITOR_PANEL_DEFAULT_W })}
+            : { ...prefs, panelWidth: defaultPanelWidth(layoutSize?.width, EDITOR_PANEL_RESET_RATIO) })}
           onResetTreeWidth={() => setEditorLayout((prefs) => ({ ...prefs, fileTreeWidth: EDITOR_TREE_DEFAULT_W }))}
           focusToken={codeEditor.focusToken}
           pendingClose={codeEditor.pendingClose}
