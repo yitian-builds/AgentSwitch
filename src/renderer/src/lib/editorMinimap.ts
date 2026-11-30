@@ -1,5 +1,8 @@
 import type { GitDiffHunk } from './editorGitDiff'
+import type { EditorDockPosition } from './editorLayout'
 import type { StorageLike } from './editorPersistence'
+
+export type MinimapDiffIndicatorSide = 'left' | 'right'
 
 export const EDITOR_MINIMAP_STORAGE_KEY = 'agentswitch.editor.minimap'
 export const DEFAULT_EDITOR_MINIMAP = true
@@ -76,6 +79,11 @@ export function saveEditorMinimap(enabled: boolean, storage: StorageLike | null 
 /** Returns whether the minimap should be visible for the given preference and editor width. */
 export function shouldShowMinimap(enabled: boolean, editorWidth: number): boolean {
   return enabled && Number.isFinite(editorWidth) && editorWidth >= MINIMAP_AUTO_HIDE_EDITOR_WIDTH
+}
+
+/** Places Git diff indicators on the right edge when docked left, and on the left edge otherwise. */
+export function resolveMinimapDiffIndicatorSide(dockPosition: EditorDockPosition): MinimapDiffIndicatorSide {
+  return dockPosition === 'left' ? 'right' : 'left'
 }
 
 /**

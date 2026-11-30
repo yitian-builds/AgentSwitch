@@ -19,6 +19,7 @@ import { resolveCodeMirrorLanguage } from '../lib/codeEditorLanguages'
 import { buildMinimapExtension, reconfigureMinimap } from '../lib/codeEditorMinimap'
 import { buildEditorThemeExtension } from '../lib/codeEditorTheme'
 import type { GitDiffHunk } from '../lib/editorGitDiff'
+import type { MinimapDiffIndicatorSide } from '../lib/editorMinimap'
 import { buildWordWrapExtension, reconfigureWordWrap } from '../lib/editorWordWrap'
 import { useTheme } from '../state/theme'
 
@@ -43,6 +44,7 @@ export interface CodeEditorProps {
   readOnly?: boolean
   wordWrap?: boolean
   minimap?: boolean
+  minimapDiffIndicatorSide?: MinimapDiffIndicatorSide
   onToggleWordWrap?: () => void
   onChange: (nextValue: string) => void
   onSave?: () => void
@@ -97,6 +99,7 @@ export function CodeEditor({
   readOnly = false,
   wordWrap = true,
   minimap = true,
+  minimapDiffIndicatorSide = 'left',
   onToggleWordWrap,
   onChange,
   onSave,
@@ -134,6 +137,7 @@ export function CodeEditor({
   const readOnlyRef = useRef(readOnly)
   const wordWrapRef = useRef(wordWrap)
   const minimapRef = useRef(minimap)
+  const minimapDiffIndicatorSideRef = useRef(minimapDiffIndicatorSide)
 
   onChangeRef.current = onChange
   onSaveRef.current = onSave
@@ -149,6 +153,7 @@ export function CodeEditor({
   readOnlyRef.current = readOnly
   wordWrapRef.current = wordWrap
   minimapRef.current = minimap
+  minimapDiffIndicatorSideRef.current = minimapDiffIndicatorSide
 
   const hideReference = () => {
     referenceDismissed.current = true
@@ -287,7 +292,11 @@ export function CodeEditor({
         themeCompartment.current.of(buildEditorThemeExtension(darkRef.current)),
         readOnlyCompartment.current.of(EditorState.readOnly.of(readOnlyRef.current)),
         wordWrapCompartment.current.of(buildWordWrapExtension(wordWrapRef.current)),
-        minimapCompartment.current.of(buildMinimapExtension({ dark: darkRef.current, enabled: minimapRef.current }))
+        minimapCompartment.current.of(buildMinimapExtension({
+          dark: darkRef.current,
+          enabled: minimapRef.current,
+          diffIndicatorSide: minimapDiffIndicatorSideRef.current
+        }))
       ]
     })
 
@@ -356,9 +365,15 @@ export function CodeEditor({
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
-    view.dispatch({ effects: reconfigureMinimap(minimapCompartment.current, { dark, enabled: minimap }) })
+    view.dispatch({
+      effects: reconfigureMinimap(minimapCompartment.current, {
+        dark,
+        enabled: minimap,
+        diffIndicatorSide: minimapDiffIndicatorSide
+      })
+    })
     view.requestMeasure()
-  }, [minimap, dark])
+  }, [minimap, dark, minimapDiffIndicatorSide])
 
   // Apply external reload (silent refresh or explicit reload after conflict) in place.
   useEffect(() => {

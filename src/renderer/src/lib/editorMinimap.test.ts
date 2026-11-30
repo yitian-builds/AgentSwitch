@@ -13,6 +13,7 @@ import {
   MINIMAP_SLIDER_MIN_HEIGHT,
   minimapDragDeltaToScrollTop,
   minimapYToScrollTop,
+  resolveMinimapDiffIndicatorSide,
   saveEditorMinimap,
   shouldShowMinimap
 } from './editorMinimap'
@@ -61,6 +62,13 @@ describe('editorMinimap persistence & auto-hide', () => {
     expect(shouldShowMinimap(true, 720)).toBe(true)
     expect(shouldShowMinimap(false, 720)).toBe(false)
     expect(shouldShowMinimap(true, NaN)).toBe(false)
+  })
+
+  it('places diff indicators on the right when docked left and on the left otherwise', () => {
+    expect(resolveMinimapDiffIndicatorSide('left')).toBe('right')
+    expect(resolveMinimapDiffIndicatorSide('right')).toBe('left')
+    expect(resolveMinimapDiffIndicatorSide('bottom')).toBe('left')
+    expect(resolveMinimapDiffIndicatorSide('maximized')).toBe('left')
   })
 })
 

@@ -5,7 +5,7 @@ import type { FileChange, GitFileBaselineResult } from '@shared/types'
 import { detectIndentInfo } from '../lib/codeEditorTheme'
 import { computeGitDiff, findAdjacentHunk, type GitDiffSummary } from '../lib/editorGitDiff'
 import { resolveEditorSafeAreaTarget, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorDockPosition, type EditorFileTreePosition } from '../lib/editorLayout'
-import { loadEditorMinimap, saveEditorMinimap } from '../lib/editorMinimap'
+import { loadEditorMinimap, resolveMinimapDiffIndicatorSide, saveEditorMinimap } from '../lib/editorMinimap'
 import { loadEditorWordWrap, saveEditorWordWrap } from '../lib/editorWordWrap'
 import { escLayers, useFocusCloseHandler } from '../lib/escStack'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
@@ -880,6 +880,7 @@ export function CodeEditorPanel({
                 focusToken={focusToken}
                 wordWrap={wordWrap}
                 minimap={minimap}
+                minimapDiffIndicatorSide={resolveMinimapDiffIndicatorSide(dockPosition)}
                 onToggleWordWrap={toggleWordWrap}
                 onChange={(next) => onChangeContent(activeTab.id, next)}
                 onSave={() => onSaveTab(activeTab.id)}

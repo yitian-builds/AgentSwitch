@@ -13,12 +13,14 @@ import {
   minimapDragDeltaToScrollTop,
   minimapYToScrollTop,
   shouldShowMinimap,
+  type MinimapDiffIndicatorSide,
   type MinimapLayout
 } from './editorMinimap'
 
 export interface MinimapExtensionOptions {
   dark: boolean
   enabled: boolean
+  diffIndicatorSide?: MinimapDiffIndicatorSide
 }
 
 const lightMinimapHighlighter = tagHighlighter([
@@ -51,8 +53,6 @@ const darkMinimapHighlighter = tagHighlighter([
 
 const CHAR_WIDTH_PX = 1.35
 const GLYPH_HEIGHT_PX = 2
-const CODE_LEFT_PAD_PX = 6
-const CODE_RIGHT_PAD_PX = 8
 const MAX_LINE_SCAN_CHARS = 120
 const MAX_SEARCH_MATCHES = 400
 const DRAW_DEBOUNCE_MS = 90
@@ -102,7 +102,7 @@ function collectSearchMatchLines(view: EditorView, startLine: number, endLine: n
   return [...lines]
 }
 
-function createMinimapPlugin(dark: boolean) {
+function createMinimapPlugin(dark: boolean, diffIndicatorSide: MinimapDiffIndicatorSide) {
   return ViewPlugin.fromClass(
     class MinimapPlugin {
       readonly root: HTMLDivElement
@@ -287,7 +287,9 @@ function createMinimapPlugin(dark: boolean) {
         const sliceTo = doc.line(endLine).to
         const spans = collectTokenSpans(this.view, sliceFrom, sliceTo, dark)
         const defaultCodeColor = dark ? '#9aa4b2' : '#57606a'
-        const maxCodeX = cssWidth - CODE_RIGHT_PAD_PX
+        const codeLeftPad = diffIndicatorSide === 'left' ? 8 : 6
+        const codeRightPad = diffIndicatorSide === 'left' ? 5 : 8
+        const maxCodeX = cssWidth - codeRightPad
         let spanIdx = 0
 
         ctx.globalAlpha = dark ? 0.68 : 0.62
@@ -307,7 +309,7 @@ function createMinimapPlugin(dark: boolean) {
 
           const flushRun = (endCol: number) => {
             if (runStartCol < 0 || endCol <= runStartCol) return
-            const x = CODE_LEFT_PAD_PX + runStartCol * CHAR_WIDTH_PX
+            const x = codeLeftPad + runStartCol * CHAR_WIDTH_PX
             if (x >= maxCodeX) return
             const w = Math.min(maxCodeX - x, Math.max(1.5, (endCol - runStartCol) * CHAR_WIDTH_PX))
             ctx.fillStyle = runColor
@@ -346,6 +348,7 @@ function createMinimapPlugin(dark: boolean) {
         // 4. Git diff overview markers (aligned with Gutter Diff palette)
         const hunks = this.view.state.field(gitDiffHunksField, false) ?? []
         const markers = mapGitHunksToMinimapMarkers(hunks, layout)
+        const markerX = diffIndicatorSide === 'left' ? 1 : cssWidth - 4
         for (const marker of markers) {
           ctx.fillStyle =
             marker.type === 'added'
@@ -353,7 +356,7 @@ function createMinimapPlugin(dark: boolean) {
               : marker.type === 'modified'
                 ? (dark ? 'rgba(88, 166, 255, 0.92)' : 'rgba(9, 105, 218, 0.88)')
                 : (dark ? 'rgba(248, 81, 73, 0.95)' : 'rgba(207, 34, 46, 0.92)')
-          ctx.fillRect(cssWidth - 4, Math.round(marker.y), 3, Math.max(2, Math.round(marker.height)))
+          ctx.fillRect(markerX, Math.round(marker.y), 3, Math.max(2, Math.round(marker.height)))
         }
       }
 
@@ -415,9 +418,9 @@ function createMinimapPlugin(dark: boolean) {
 }
 
 /** Builds the CodeMirror 6 minimap extension (returns empty extension when disabled). */
-export function buildMinimapExtension({ dark, enabled }: MinimapExtensionOptions): Extension {
+export function buildMinimapExtension({ dark, enabled, diffIndicatorSide = 'left' }: MinimapExtensionOptions): Extension {
   if (!enabled) return []
-  return createMinimapPlugin(dark)
+  return createMinimapPlugin(dark, diffIndicatorSide)
 }
 
 /** Reconfigures a minimap Compartment in place without rebuilding the EditorView. */
