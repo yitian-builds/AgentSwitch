@@ -13,10 +13,11 @@ export function EditorResizeHandle({ edge, size, onResize, onReset }: {
   const vertical = edge === 'top'
   const cursor = vertical ? 'row-resize' : 'col-resize'
   const edgeClass = {
-    left: 'inset-y-0 -left-1 w-2 cursor-col-resize',
-    right: 'inset-y-0 -right-1 w-2 cursor-col-resize',
-    top: 'inset-x-0 -top-1 h-2 cursor-row-resize'
+    left: 'inset-y-0 -left-1 w-2 cursor-col-resize items-stretch justify-center',
+    right: 'inset-y-0 -right-1 w-2 cursor-col-resize items-stretch justify-center',
+    top: 'inset-x-0 -top-1 h-2 cursor-row-resize items-center justify-stretch'
   }[edge]
+  const lineClass = vertical ? 'h-[2px] w-full' : 'h-full w-[2px]'
 
   useLayoutEffect(() => () => finishDrag.current?.(), [edge])
 
@@ -26,7 +27,7 @@ export function EditorResizeHandle({ edge, size, onResize, onReset }: {
       aria-orientation={vertical ? 'horizontal' : 'vertical'}
       aria-label={t('chg.resize')}
       title={t('chg.resize')}
-      className={`no-drag absolute z-20 touch-none transition-colors hover:bg-accent/25 ${edgeClass}`}
+      className={`group/splitter no-drag absolute z-20 flex touch-none select-none focus:outline-none ${edgeClass}`}
       onPointerDown={(event) => {
         if (event.button !== 0 || finishDrag.current) return
         event.preventDefault()
@@ -39,14 +40,29 @@ export function EditorResizeHandle({ edge, size, onResize, onReset }: {
         const previousUserSelect = body.userSelect
         body.cursor = cursor
         body.userSelect = 'none'
+        handle.dataset.dragging = 'true'
 
+        let rafId = 0
+        let pendingSize = startSize
         const move = (pointer: PointerEvent) => {
           if (pointer.pointerId !== pointerId || !(pointer.buttons & 1)) return
           const delta = (vertical ? pointer.clientY : pointer.clientX) - start
-          resize.current(startSize + (edge === 'right' ? delta : -delta))
+          pendingSize = startSize + (edge === 'right' ? delta : -delta)
+          if (!rafId) {
+            rafId = requestAnimationFrame(() => {
+              rafId = 0
+              resize.current(pendingSize)
+            })
+          }
         }
         const finish = () => {
           finishDrag.current = null
+          if (rafId) {
+            cancelAnimationFrame(rafId)
+            rafId = 0
+            resize.current(pendingSize)
+          }
+          delete handle.dataset.dragging
           window.removeEventListener('pointermove', move, true)
           window.removeEventListener('pointerup', stop, true)
           window.removeEventListener('pointercancel', stop, true)
@@ -69,6 +85,11 @@ export function EditorResizeHandle({ edge, size, onResize, onReset }: {
         handle.addEventListener('lostpointercapture', stop)
       }}
       onDoubleClick={onReset}
-    />
+    >
+      <span
+        aria-hidden="true"
+        className={`${lineClass} pointer-events-none bg-transparent transition-colors duration-150 delay-100 group-hover/splitter:bg-ink-3/45 group-data-[dragging]/splitter:delay-0 group-data-[dragging]/splitter:bg-accent/75 dark:group-hover/splitter:bg-ink-3/55`}
+      />
+    </div>
   )
 }

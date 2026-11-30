@@ -1,6 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { FileChange, FileChanges } from '@shared/types'
 import { buildChangesTree, splitStagedUnstaged, type ChangesTreeNode, type ChangesViewMode } from '../lib/changesTree'
+import {
+  clampGitPaneWidth,
+  GIT_WORKING_DIFF_MIN_W,
+  GIT_WORKING_LIST_DEFAULT_W,
+  GIT_WORKING_LIST_MIN_W,
+  GIT_WORKING_LIST_WIDTH_KEY
+} from '../lib/gitWorkbenchLayout'
 import { btnPrimary, gitFileStatusTone } from '../lib/ui'
 import { useApp } from '../state/AppContext'
 import { t } from '../state/i18n'
@@ -10,10 +17,6 @@ import { GitDiffViewer } from './GitDiffViewer'
 import { IconChevronDown, IconFolder, IconMinus, IconPlus, IconUndo, Spinner } from './icons'
 
 const VIEW_KEY = 'agentswitch.gitWorkingCopy.viewMode'
-const SPLIT_W_KEY = 'agentswitch.gitWorkingCopy.listWidth'
-const MIN_LIST_W = 240
-const MAX_LIST_W = 520
-const DEFAULT_LIST_W = 320
 
 function readViewMode(): ChangesViewMode {
   try {
@@ -25,10 +28,10 @@ function readViewMode(): ChangesViewMode {
 
 function readListWidth(): number {
   try {
-    const n = Number(localStorage.getItem(SPLIT_W_KEY))
-    if (Number.isFinite(n) && n >= MIN_LIST_W && n <= MAX_LIST_W) return n
+    const n = Number(localStorage.getItem(GIT_WORKING_LIST_WIDTH_KEY))
+    if (Number.isFinite(n) && n >= GIT_WORKING_LIST_MIN_W) return Math.round(n)
   } catch { /* ignore */ }
-  return DEFAULT_LIST_W
+  return GIT_WORKING_LIST_DEFAULT_W
 }
 
 const smallBtn =
@@ -50,12 +53,25 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
   const [loading, setLoading] = useState(true)
   const [viewMode, setViewMode] = useState<ChangesViewMode>(readViewMode)
   const [listWidth, setListWidth] = useState(readListWidth)
+  const [containerWidth, setContainerWidth] = useState<number | undefined>(undefined)
   const [selected, setSelected] = useState<{ section: 'staged' | 'unstaged'; path: string } | null>(null)
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set())
   const [message, setMessage] = useState('')
   const [pushAfterCommit, setPushAfterCommit] = useState(false)
   const [committing, setCommitting] = useState(false)
+  const splitHostRef = useRef<HTMLDivElement>(null)
   const commitInputRef = useRef<HTMLTextAreaElement>(null)
+
+  useLayoutEffect(() => {
+    const el = splitHostRef.current
+    if (!el) return
+    const measure = () => setContainerWidth(el.clientWidth)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     if (focusCommitSeq > 0) commitInputRef.current?.focus()
@@ -95,10 +111,22 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
     try { localStorage.setItem(VIEW_KEY, mode) } catch { /* ignore */ }
   }
 
+  const effectiveListWidth = clampGitPaneWidth(listWidth, {
+    min: GIT_WORKING_LIST_MIN_W,
+    fallback: GIT_WORKING_LIST_DEFAULT_W,
+    minSibling: GIT_WORKING_DIFF_MIN_W,
+    containerWidth
+  })
+
   const resizeList = (next: number) => {
-    const clamped = Math.min(MAX_LIST_W, Math.max(MIN_LIST_W, next))
+    const clamped = clampGitPaneWidth(next, {
+      min: GIT_WORKING_LIST_MIN_W,
+      fallback: GIT_WORKING_LIST_DEFAULT_W,
+      minSibling: GIT_WORKING_DIFF_MIN_W,
+      containerWidth
+    })
     setListWidth(clamped)
-    try { localStorage.setItem(SPLIT_W_KEY, String(clamped)) } catch { /* ignore */ }
+    try { localStorage.setItem(GIT_WORKING_LIST_WIDTH_KEY, String(clamped)) } catch { /* ignore */ }
   }
 
   const toggleDir = (key: string) => {
@@ -259,12 +287,12 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
   return (
     <div className="flex h-full min-h-0 flex-col bg-editor-canvas">
       {/* Top horizontal split: Left (Staged + Unstaged) | Right (Wide Unified Diff) */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div ref={splitHostRef} className="flex min-h-0 flex-1 overflow-hidden">
         <div
-          style={{ width: listWidth }}
+          style={{ width: effectiveListWidth }}
           className="relative flex h-full shrink-0 flex-col border-r border-hairline bg-surface"
         >
-          <EditorResizeHandle edge="right" size={listWidth} onResize={resizeList} onReset={() => resizeList(DEFAULT_LIST_W)} />
+          <EditorResizeHandle edge="right" size={effectiveListWidth} onResize={resizeList} onReset={() => resizeList(GIT_WORKING_LIST_DEFAULT_W)} />
 
           {/* Compact view mode header */}
           <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-2 px-2.5 text-[11.5px]">

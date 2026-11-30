@@ -14,6 +14,12 @@ import {
   type GitSidebarActionId,
   type GitSidebarMenuItem
 } from '../lib/gitSidebar'
+import {
+  clampGitSidebarWidth,
+  GIT_SIDEBAR_DEFAULT_W,
+  loadGitSidebarWidth,
+  saveGitSidebarWidth
+} from '../lib/gitWorkbenchLayout'
 import { useApp } from '../state/AppContext'
 import { t } from '../state/i18n'
 import type { ProjectGitTools } from '../state/useProjectGit'
@@ -22,19 +28,7 @@ import { BranchActionForm, CreateBranchForm, GitTagForm, RemoteForm, StashPushFo
 import { gitOperationReason } from './GitConflicts'
 import { IconArchive, IconBranch, IconCheck, IconChevronDown, IconFile, IconFolder, IconFolderTree, IconPlus, IconSearch, IconTag, IconX } from './icons'
 
-const SIDEBAR_WIDTH_KEY = 'agentswitch.gitGraph.sidebarWidth'
 const SIDEBAR_VIEW_KEY = 'agentswitch.gitGraph.sidebarView'
-const MIN_SIDEBAR_W = 200
-const MAX_SIDEBAR_W = 340
-const DEFAULT_SIDEBAR_W = 240
-
-function readSidebarWidth(): number {
-  try {
-    const n = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY))
-    if (Number.isFinite(n) && n >= MIN_SIDEBAR_W && n <= MAX_SIDEBAR_W) return n
-  } catch { /* ignore */ }
-  return DEFAULT_SIDEBAR_W
-}
 
 function readSidebarView(): BranchViewMode {
   try {
@@ -86,6 +80,7 @@ export interface GitSidebarProps {
   tools: ProjectGitTools | null
   gitRevision: number
   fallbackBranches: readonly GitBranch[]
+  containerWidth?: number
 }
 
 export function GitSidebar({
@@ -98,10 +93,11 @@ export function GitSidebar({
   uncommittedCount,
   tools,
   gitRevision,
-  fallbackBranches
+  fallbackBranches,
+  containerWidth
 }: GitSidebarProps) {
   const { confirm, toast } = useApp()
-  const [width, setWidth] = useState(readSidebarWidth)
+  const [width, setWidth] = useState(() => loadGitSidebarWidth())
   const [query, setQuery] = useState('')
   const [viewMode, setViewMode] = useState<BranchViewMode>(readSidebarView)
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set())
@@ -119,11 +115,12 @@ export function GitSidebar({
   const disabled = tools?.disabled ?? true
   const operationReason = status ? gitOperationReason(status.inProgress) : undefined
   const branchDisabled = disabled || !!operationReason
+  const effectiveWidth = clampGitSidebarWidth(width, containerWidth)
 
   const resize = (next: number) => {
-    const clamped = Math.min(MAX_SIDEBAR_W, Math.max(MIN_SIDEBAR_W, next))
+    const clamped = clampGitSidebarWidth(next, containerWidth)
     setWidth(clamped)
-    try { localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clamped)) } catch { /* ignore */ }
+    saveGitSidebarWidth(clamped)
   }
 
   const toggleViewMode = () => {
@@ -373,8 +370,8 @@ export function GitSidebar({
         title={branch.name}
         className={`${rowBase} cursor-default ${
           selected
-            ? 'bg-accent/14 text-ink'
-            : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]'
+            ? 'bg-black/[0.075] font-medium text-ink dark:bg-white/[0.10]'
+            : 'text-ink-2 hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
         }`}
       >
         {isCurrent ? (
@@ -467,15 +464,15 @@ export function GitSidebar({
   return (
     <>
       <aside
-        style={{ width }}
+        style={{ width: effectiveWidth }}
         className="relative flex h-full shrink-0 flex-col border-r border-hairline bg-surface-2 select-none"
         aria-label={t('git.branchManager')}
       >
-        <EditorResizeHandle edge="right" size={width} onResize={resize} onReset={() => resize(DEFAULT_SIDEBAR_W)} />
+        <EditorResizeHandle edge="right" size={effectiveWidth} onResize={resize} onReset={() => resize(GIT_SIDEBAR_DEFAULT_W)} />
 
         {/* Compact top filter + Tree/Flat icon toggle */}
         <div className="flex shrink-0 items-center gap-1 border-b border-hairline px-2 py-1.5">
-          <label className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2 focus-within:border-accent">
+          <label className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2 focus-within:border-ink-3/60">
             <IconSearch size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
             <input
               type="search"
@@ -502,10 +499,10 @@ export function GitSidebar({
             aria-pressed={viewMode === 'tree'}
             title={viewMode === 'tree' ? t('git.viewTree') : t('git.viewFlat')}
             aria-label={viewMode === 'tree' ? t('git.viewTree') : t('git.viewFlat')}
-            className={`grid size-7 shrink-0 place-items-center rounded-md border transition-colors ${
+            className={`grid size-7 shrink-0 place-items-center rounded-md border border-hairline transition-colors ${
               viewMode === 'tree'
-                ? 'border-accent/35 bg-accent/10 text-accent'
-                : 'border-hairline bg-surface text-ink-3 hover:text-ink'
+                ? 'bg-black/[0.07] text-ink dark:bg-white/[0.11]'
+                : 'bg-surface text-ink-3 hover:bg-black/[0.04] hover:text-ink dark:hover:bg-white/[0.06]'
             }`}
           >
             <IconFolderTree size={13} />
@@ -524,8 +521,8 @@ export function GitSidebar({
                   onClick={() => onSelectView('working-copy')}
                   className={`${rowBase} ${
                     activeView === 'working-copy'
-                      ? 'bg-accent/14 font-medium text-ink'
-                      : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]'
+                      ? 'bg-black/[0.075] font-medium text-ink dark:bg-white/[0.10]'
+                      : 'text-ink-2 hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
                   }`}
                 >
                   <IconFile size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
@@ -544,8 +541,8 @@ export function GitSidebar({
                   }}
                   className={`${rowBase} ${
                     activeView === 'history' && selectedRef === allBranchesRef
-                      ? 'bg-accent/14 font-medium text-ink'
-                      : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]'
+                      ? 'bg-black/[0.075] font-medium text-ink dark:bg-white/[0.10]'
+                      : 'text-ink-2 hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
                   }`}
                 >
                   <IconBranch size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
@@ -599,8 +596,8 @@ export function GitSidebar({
                       title={[tag.name, tag.shortHash, tag.message].filter(Boolean).join(' · ')}
                       className={`${rowBase} cursor-default ${
                         selected
-                          ? 'bg-accent/14 font-medium text-ink'
-                          : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.06]'
+                          ? 'bg-black/[0.075] font-medium text-ink dark:bg-white/[0.10]'
+                          : 'text-ink-2 hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
                       }`}
                     >
                       <IconTag size={12} className="shrink-0 text-ink-3" aria-hidden="true" />

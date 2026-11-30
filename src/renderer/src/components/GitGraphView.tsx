@@ -5,11 +5,19 @@ import {
   appendGraphPage, getGraphNodes, graphCommits, graphLinePath, layoutGitGraph,
   GRAPH_LANE_GAP, GRAPH_LEFT_PAD, GRAPH_ROW_HEIGHT, WORKTREE_NODE, type GraphRow
 } from '../lib/gitGraph'
+import {
+  clampGitPaneWidth,
+  GIT_INSPECTOR_DIFF_MIN_W,
+  GIT_INSPECTOR_FILES_DEFAULT_W,
+  GIT_INSPECTOR_FILES_MIN_W,
+  GIT_INSPECTOR_FILES_WIDTH_KEY
+} from '../lib/gitWorkbenchLayout'
 import { gitFileStatusTone } from '../lib/ui'
 import { useApp } from '../state/AppContext'
 import { currentLocale, fmtAgo, t } from '../state/i18n'
 import { gitErrorDetail, gitErrorTitle, type ProjectGitTools, type RunGit } from '../state/useProjectGit'
 import { Counts } from './ChangesPanel'
+import { EditorResizeHandle } from './EditorResizeHandle'
 import { CreateBranchForm, GitTagForm, MergeBranchSelectForm, StashPushForm } from './GitBranchForms'
 import { GitBranchFromCommitForm, GitCommitMenu, type GitMenuSelection } from './GitCommitMenu'
 import { GitConflictBar, gitConflictLabel, gitOperationReason } from './GitConflicts'
@@ -41,8 +49,8 @@ const maxWidth = 400
 const clampWidth = (column: Column, width: number) => Math.min(maxWidth, Math.max(minWidths[column], width))
 const splitKey = 'agentswitch.gitGraph.inspectorHeightRatio'
 const defaultRatio = 0.42
-const minRatio = 0.24
-const maxRatio = 0.64
+const minRatio = 0.20
+const maxRatio = 0.75
 const clampRatio = (ratio: number) => Math.min(maxRatio, Math.max(minRatio, ratio))
 const iconButton = 'grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-black/[0.06] hover:text-ink disabled:opacity-40 dark:hover:bg-white/[0.08]'
 const textButton = 'rounded-md px-2.5 py-1 text-[12px] font-medium text-ink-2 hover:bg-black/[0.06] hover:text-ink disabled:opacity-45 dark:hover:bg-white/[0.08]'
@@ -82,7 +90,20 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   const sentinel = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
+  const workbenchBodyRef = useRef<HTMLDivElement>(null)
+  const [workbenchWidth, setWorkbenchWidth] = useState<number | undefined>(undefined)
   const [sidebarOpen, setSidebarOpen] = useState(true)
+
+  useLayoutEffect(() => {
+    const el = workbenchBodyRef.current
+    if (!el) return
+    const measure = () => setWorkbenchWidth(el.clientWidth)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
   const [activeView, setActiveView] = useState<GitWorkbenchView>('history')
   const [focusCommitSeq, setFocusCommitSeq] = useState(0)
   const [branch, setBranch] = useState(allBranches)
@@ -499,7 +520,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
     >
       {gitTools && <GitConflictBar tools={gitTools} />}
       {remote && remoteError && <RemoteError result={remoteError} onClose={() => setRemoteError(null)} />}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div ref={workbenchBodyRef} className="flex min-h-0 flex-1 overflow-hidden">
         {sidebarOpen && (
           <GitSidebar
             dir={dir}
@@ -512,6 +533,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
             tools={gitTools}
             gitRevision={gitRevision}
             fallbackBranches={branches}
+            containerWidth={workbenchWidth}
           />
         )}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -742,11 +764,23 @@ function GitHistorySplit({ children, inspector }: { children: React.ReactNode; i
     const handle = event.currentTarget
     const { pointerId, clientY } = event
     const startRatio = pane.current.getBoundingClientRect().height / height
+    const body = document.body.style
+    const previousCursor = body.cursor
+    const previousUserSelect = body.userSelect
+    body.cursor = 'row-resize'
+    body.userSelect = 'none'
+    handle.dataset.dragging = 'true'
     let value = ratio
+    let rafId = 0
     const move = (pointer: PointerEvent) => {
       if (pointer.pointerId !== pointerId) return
       value = clampRatio(startRatio + (clientY - pointer.clientY) / height)
-      setRatio(value)
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0
+          setRatio(value)
+        })
+      }
     }
     const finish = () => {
       dragCleanup.current?.()
@@ -762,10 +796,19 @@ function GitHistorySplit({ children, inspector }: { children: React.ReactNode; i
     window.addEventListener('pointercancel', endPointer)
     window.addEventListener('blur', finish)
     dragCleanup.current = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId)
+        rafId = 0
+        setRatio(value)
+      }
+      delete handle.dataset.dragging
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', endPointer)
       window.removeEventListener('pointercancel', endPointer)
       window.removeEventListener('blur', finish)
+      if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId)
+      body.cursor = previousCursor
+      body.userSelect = previousUserSelect
       dragCleanup.current = null
     }
     setDragging(true)
@@ -774,20 +817,25 @@ function GitHistorySplit({ children, inspector }: { children: React.ReactNode; i
   return (
     <div ref={split} className={`flex min-h-0 flex-1 flex-col ${dragging ? 'cursor-row-resize select-none' : ''}`}>
       <div className="min-h-0 flex-1">{children}</div>
-      <div role="separator" aria-orientation="horizontal" aria-label={t('git.graphResize')} title={t('git.graphResize')}
-        aria-valuemin={24} aria-valuemax={64} aria-valuenow={Math.round(ratio * 100)} tabIndex={0}
-        className={`relative z-10 h-1.5 shrink-0 touch-none cursor-row-resize border-t border-hairline hover:bg-accent/20 focus-visible:bg-accent/20 focus-visible:outline-none ${dragging ? 'bg-accent/25' : 'bg-surface-2'}`}
-        onPointerDown={startDrag}
-        onDoubleClick={() => { setRatio(defaultRatio); save(defaultRatio) }}
-        onKeyDown={(event) => {
-          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown' && event.key !== 'Home') return
-          event.preventDefault()
-          const value = event.key === 'Home' ? defaultRatio : clampRatio(ratio + (event.key === 'ArrowUp' ? 0.03 : -0.03))
-          setRatio(value)
-          save(value)
-        }} />
-      <aside ref={pane} className="min-h-0 shrink-0 overflow-hidden bg-surface"
-        style={{ height: `clamp(180px, ${ratio * 100}%, 64%)` }}>
+      <aside ref={pane} className="relative min-h-0 shrink-0 overflow-hidden border-t border-hairline bg-surface"
+        style={{ height: `clamp(160px, ${ratio * 100}%, 75%)` }}>
+        <div role="separator" aria-orientation="horizontal" aria-label={t('git.graphResize')} title={t('git.graphResize')}
+          aria-valuemin={20} aria-valuemax={75} aria-valuenow={Math.round(ratio * 100)} tabIndex={0}
+          className="group/splitter absolute inset-x-0 -top-1 z-20 flex h-2 touch-none cursor-row-resize items-center justify-stretch select-none focus:outline-none"
+          onPointerDown={startDrag}
+          onDoubleClick={() => { setRatio(defaultRatio); save(defaultRatio) }}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown' && event.key !== 'Home') return
+            event.preventDefault()
+            const value = event.key === 'Home' ? defaultRatio : clampRatio(ratio + (event.key === 'ArrowUp' ? 0.03 : -0.03))
+            setRatio(value)
+            save(value)
+          }}>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none h-[2px] w-full bg-transparent transition-colors duration-150 delay-100 group-hover/splitter:bg-ink-3/45 group-data-[dragging]/splitter:delay-0 group-data-[dragging]/splitter:bg-accent/75 dark:group-hover/splitter:bg-ink-3/55"
+          />
+        </div>
         {inspector}
       </aside>
     </div>
@@ -886,13 +934,52 @@ function CommitInspector({ detail, copiedHash, onCopy, onRetry }: {
 }) {
   const commit = detail?.commit
   const [selectedPath, setSelectedPath] = useState<string | null>(null)
+  const [filesWidth, setFilesWidth] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem(GIT_INSPECTOR_FILES_WIDTH_KEY))
+      if (Number.isFinite(n) && n >= GIT_INSPECTOR_FILES_MIN_W) return Math.round(n)
+    } catch { /* ignore */ }
+    return GIT_INSPECTOR_FILES_DEFAULT_W
+  })
+  const [inspectorWidth, setInspectorWidth] = useState<number | undefined>(undefined)
+  const inspectorRef = useRef<HTMLElement>(null)
+
+  useLayoutEffect(() => {
+    const el = inspectorRef.current
+    if (!el) return
+    const measure = () => setInspectorWidth(el.clientWidth)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  const effectiveFilesWidth = clampGitPaneWidth(filesWidth, {
+    min: GIT_INSPECTOR_FILES_MIN_W,
+    fallback: GIT_INSPECTOR_FILES_DEFAULT_W,
+    minSibling: GIT_INSPECTOR_DIFF_MIN_W,
+    containerWidth: inspectorWidth
+  })
+
+  const resizeFiles = (next: number) => {
+    const clamped = clampGitPaneWidth(next, {
+      min: GIT_INSPECTOR_FILES_MIN_W,
+      fallback: GIT_INSPECTOR_FILES_DEFAULT_W,
+      minSibling: GIT_INSPECTOR_DIFF_MIN_W,
+      containerWidth: inspectorWidth
+    })
+    setFilesWidth(clamped)
+    try { localStorage.setItem(GIT_INSPECTOR_FILES_WIDTH_KEY, String(clamped)) } catch { /* ignore */ }
+  }
+
   const activeFile = useMemo(() => {
     if (!commit?.files.length) return null
     return commit.files.find((f) => f.path === selectedPath) ?? commit.files[0]
   }, [commit, selectedPath])
 
   return (
-    <section aria-label={t('git.commitDetail')} className="flex h-full min-h-0 flex-col">
+    <section ref={inspectorRef} aria-label={t('git.commitDetail')} className="flex h-full min-h-0 flex-col">
       {!detail && (
         <div className="flex flex-1 items-center justify-center px-4 text-[12px] text-ink-3">
           {t('git.graphSelectCommit')}
@@ -908,8 +995,17 @@ function CommitInspector({ detail, copiedHash, onCopy, onRetry }: {
       )}
       {commit && (
         <div key={commit.hash} className="flex min-h-0 flex-1 overflow-hidden">
-          {/* Left (~35%): Commit summary + changed files list */}
-          <div className="flex w-[36%] min-w-[240px] max-w-[440px] shrink-0 flex-col border-r border-hairline bg-surface">
+          {/* Left: Resizable commit summary + changed files list */}
+          <div
+            style={{ width: effectiveFilesWidth }}
+            className="relative flex shrink-0 flex-col border-r border-hairline bg-surface"
+          >
+            <EditorResizeHandle
+              edge="right"
+              size={effectiveFilesWidth}
+              onResize={resizeFiles}
+              onReset={() => resizeFiles(GIT_INSPECTOR_FILES_DEFAULT_W)}
+            />
             <div className="shrink-0 space-y-1.5 border-b border-hairline bg-surface-2/60 px-3 py-2.5">
               <h4 className="text-[13px] leading-snug font-semibold text-ink wrap-anywhere">
                 {commit.subject || t('git.noCommitSubject')}
