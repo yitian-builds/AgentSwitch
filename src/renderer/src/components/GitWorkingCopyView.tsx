@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { FileChange, FileChanges } from '@shared/types'
 import { buildChangesTree, splitStagedUnstaged, type ChangesTreeNode, type ChangesViewMode } from '../lib/changesTree'
+import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
 import {
   clampGitPaneWidth,
   GIT_WORKING_DIFF_MIN_W,
@@ -13,8 +14,9 @@ import { useApp } from '../state/AppContext'
 import { t } from '../state/i18n'
 import type { ProjectGitTools } from '../state/useProjectGit'
 import { EditorResizeHandle } from './EditorResizeHandle'
+import { FileTypeIcon, FolderIcon } from './FileTypeIcon'
 import { GitDiffViewer } from './GitDiffViewer'
-import { IconChevronDown, IconFolder, IconMinus, IconPlus, IconUndo, Spinner } from './icons'
+import { IconChevronDown, IconMinus, IconPlus, IconUndo, Spinner } from './icons'
 
 const VIEW_KEY = 'agentswitch.gitWorkingCopy.viewMode'
 
@@ -196,6 +198,7 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
         <span className={`w-3.5 shrink-0 text-center font-mono text-[11px] font-semibold ${gitFileStatusTone[file.status]}`}>
           {file.status}
         </span>
+        <FileTypeIcon meta={resolveFileTypeMeta(name)} />
         <span className="min-w-0 flex-1 truncate">
           <span className={`text-ink ${file.status === 'D' ? 'line-through opacity-70' : ''}`}>{name}</span>
           {!hideParent && parent && <span className="ml-1.5 text-[11px] text-ink-3">{parent}</span>}
@@ -255,7 +258,7 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
               title={node.path}
             >
               <IconChevronDown size={11} className={`shrink-0 text-ink-3 transition-transform ${open ? '' : '-rotate-90'}`} />
-              <IconFolder size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
+              <FolderIcon expanded={open} />
               <span className="min-w-0 truncate font-medium">{node.name}</span>
               <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3">{node.fileCount}</span>
             </button>

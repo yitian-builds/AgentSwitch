@@ -6,7 +6,7 @@ import { activeQuotaLimitResetAt, isProfileRateLimited, isQuotaErrorRateLimitedA
 import { estimateSevenDayUsage, formatSevenDayEstimateTime, type SevenDayEstimate } from '../lib/sevenDayEstimate'
 import { useLayer } from '../lib/escStack'
 import { clampAnchoredPopoverPosition } from '../lib/floatingPosition'
-import { KIND_META, accountBadge, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
+import { ENGINE_TONE, KIND_META, accountBadge, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
 import { useApp } from '../state/AppContext'
 import { currentLocale, t, tNode } from '../state/i18n'
 import { getSettings, useSettings } from '../state/settings'
@@ -38,15 +38,10 @@ const CARD = 'rounded-xl border border-black/[0.07] bg-surface shadow-[0_1px_2px
 const PRICE_TOOL_BUTTON = 'inline-flex h-7 items-center gap-1 rounded-lg bg-fill px-2.5 text-[12px] font-medium text-ink-2 hover:bg-fill-hover hover:text-ink disabled:opacity-60'
 const STICKY_HEAD = 'text-[11.5px] text-ink-3 [&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-surface-2 [&_th]:shadow-[inset_0_-1px_var(--hairline)]'
 
-/**
- * Fill in the brand's official colors; the gradient spans the whole track (background-size), so
- * a short bar shows its start and a full one the whole ramp. Amber from the warning threshold
- * (设置 › 用量与刷新) and coral ≥95% still win.
- */
+// Warning and limit states take precedence over the engine's default bar color.
 const fillStyle = (kind: ProfileKind, pct: number, width: number): CSSProperties => ({
   width: `${width}%`,
-  background: pct >= 95 ? 'var(--red)' : pct >= getSettings().quotaWarn ? 'var(--orange)' : KIND_META[kind].bar,
-  backgroundSize: `${10000 / Math.max(width, 1)}% 100%`
+  backgroundColor: pct >= 95 ? 'var(--red)' : pct >= getSettings().quotaWarn ? 'var(--orange)' : ENGINE_TONE[kind].color
 })
 const pctOf = (w: QuotaWindow) => Math.min(100, Math.max(0, w.percent))
 

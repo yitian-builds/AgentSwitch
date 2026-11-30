@@ -10,15 +10,15 @@ import { useOverview, usePins } from '../state/extensions'
 import { useFileSearch, type ComposerFileCandidate } from '../state/useFileSearch'
 import { openOnboarding } from '../state/onboarding'
 import { useApp, useSortedAccounts } from '../state/AppContext'
-import { applyCapabilityInsert, buildCapabilityInsert, buildQuickCapabilitiesView, cycleQuickCapabilityTab, extensionPinKey, matchSlashTrigger, type ExtTabId, type QuickCapabilityItem, type QuickCapabilityTab, type SlashTrigger } from '../lib/slashTrigger'
+import { applyCapabilityInsert, buildCapabilityInsert, buildQuickCapabilitiesView, cycleQuickCapabilityTab, extensionPinKey, matchSlashTrigger, scanCapabilityReferences, type ExtTabId, type QuickCapabilityItem, type QuickCapabilityTab, type SlashTrigger } from '../lib/slashTrigger'
 import {
   clampFileTreeWidth, clampPanelHeight, clampPanelWidth, defaultPanelWidth, EDITOR_CHAT_MIN_W,
   EDITOR_PANEL_DEFAULT_H, EDITOR_PANEL_RESET_RATIO, EDITOR_TREE_DEFAULT_W, setEditorDockPosition,
   TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorDockPosition, type EditorFileTreePosition
 } from '../lib/editorLayout'
-import { KIND_META, accountBadge, btnPrimary, btnSecondary, desktopToolbarButton, isReady, isSignedIn, popover } from '../lib/ui'
+import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, accountBadge, btnPrimary, btnSecondary, desktopToolbarButton, isReady, isSignedIn, popover } from '../lib/ui'
 import { defaultHint, effectiveModel, modelLabel, resolveSpec, withEffort } from '../lib/models'
-import { KindAvatar, Modal, ProfileAvatar } from '../components/common'
+import { BrandMark, KindAvatar, Modal, ProfileAvatar } from '../components/common'
 import { AttachmentViewer } from '../components/AttachmentViewer'
 import { attachmentPaths, MissingFile, usePathsExist, type PathExistence } from '../components/FilePreview'
 import { AttachmentBar, attachmentTitle } from '../components/AttachmentBar'
@@ -173,13 +173,15 @@ function parseMentions(text: string, accounts: ProfileState[], files: FileRefere
  * background reaches past the glyphs through box-shadow only (no padding / margin), so every
  * character keeps the exact position it has in the textarea above and the caret lines up.
  */
-function mirrorSegments(text: string, spans: { index: number; length: number }[]): ReactNode[] {
+function mirrorSegments(text: string, spans: { index: number; length: number; capability?: QuickCapabilityItem['type'] }[]): ReactNode[] {
   const out: ReactNode[] = []
   let at = 0
   for (const s of spans) {
+    if (s.index < at) continue
+    const tone = s.capability ? EXT_CAPABILITY_TONE[s.capability] : undefined
     if (s.index > at) out.push(text.slice(at, s.index))
     out.push(
-      <span key={s.index} spellCheck={false} className="mention-capsule text-accent">
+      <span key={s.index} spellCheck={false} className={tone ? `capability-capsule ${tone.soft} ${tone.text}` : 'mention-capsule text-accent'}>
         {text.slice(s.index, s.index + s.length)}
       </span>
     )
@@ -724,7 +726,7 @@ export function WorkbenchPage() {
                     : '')
                 }
               >
-                <IconTerminal size={15} className={drawer.open ? 'text-accent' : 'text-ink-2'} />
+                <IconTerminal size={15} className={drawer.open ? 'text-accent' : 'text-cap-agents'} />
                 {info && <span className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${info.shellEnvSource === 'fallback' ? 'bg-orange' : 'bg-green'}`} />}
               </button>
             )}
@@ -1350,11 +1352,14 @@ function EmptyState({ projectDir, onPickProject, participants }: { projectDir: s
   const ready = useSortedAccounts().filter((p) => isSignedIn(p) && participants.includes(p.id))
   return (
     <div className="flex flex-1 flex-col items-center justify-center pb-10 text-center">
+      <div aria-hidden className="mb-5 rounded-2xl shadow-[0_8px_28px_var(--engine-gemini-soft)]">
+        <BrandMark size={52} />
+      </div>
       <div className="text-[28px] leading-tight font-semibold tracking-tight text-ink">{t('wb.emptyTitle')}</div>
       <div className="mt-3 text-[14px] text-ink-2">
         {projectDir ? (
           <>
-            {tNode('wb.project', { name: <span className="font-medium text-ink">{baseName(projectDir)}</span> })}
+            {tNode('wb.project', { name: <span className="font-medium break-words [overflow-wrap:anywhere] text-ink">{baseName(projectDir)}</span> })}
           </>
         ) : (
           <button className="text-accent hover:text-accent-hover" onClick={onPickProject}>
@@ -1365,11 +1370,11 @@ function EmptyState({ projectDir, onPickProject, participants }: { projectDir: s
         {tNode('wb.atHint', { at: <span className="rounded-md bg-black/[0.05] px-1.5 py-0.5 font-mono text-[13px] text-ink">@</span> })}
       </div>
       {ready.length ? (
-        <div className="mt-8 flex items-center gap-1.5">
+        <div className="mt-7 flex max-w-full flex-wrap justify-center gap-1.5">
           {ready.map((p) => (
-            <span key={p.id} className="flex items-center gap-1.5 rounded-full bg-surface py-1 pr-3 pl-1 text-[12px] text-ink-2 shadow-[0_0_0_1px_var(--ring)]" title={t('wb.readyHint', { name: p.name })}>
+            <span key={p.id} className={`flex max-w-full items-center gap-1.5 rounded-full py-1 pr-3 pl-1 text-[12px] ${ENGINE_TONE[p.kind].soft} ${ENGINE_TONE[p.kind].text}`} title={t('wb.readyHint', { name: p.name })}>
               <ProfileAvatar profile={p} size={20} />
-              {p.name}
+              <span className="truncate">{p.name}</span>
             </span>
           ))}
         </div>
@@ -1900,7 +1905,7 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
     <div ref={ref} className="relative">
       <button
         onClick={() => setOpen((o) => !o)}
-        className={`flex h-7 max-w-[260px] items-center gap-1 rounded-full bg-black/[0.045] pr-2 pl-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:bg-black/[0.07] hover:text-ink ${open ? 'bg-black/[0.08] text-ink' : ''}`}
+        className={`flex h-7 max-w-[260px] items-center gap-1 rounded-full pr-2 pl-2.5 text-[12px] font-medium transition-colors hover:text-ink ${ENGINE_TONE[account.kind].soft} ${ENGINE_TONE[account.kind].text} ${open ? 'ring-1 ring-current' : ''}`}
         title={model || defaultModel || t('wb.subModelHint')}
       >
         <span className="truncate">{model ? modelLabel(model, account.id) : defaultModel ? t('wb.defaultResolved', { model: modelLabel(defaultModel, account.id) }) : t('common.default')}</span>
@@ -2182,6 +2187,7 @@ function Composer({
   ) & { tab: QuickCapabilityTab; tabLocked: boolean; index: number; activePinKey?: string; packFilter?: string; collapsedPacks?: ReadonlySet<string> } | null>(null)
   const [file, setFile] = useState<{ trigger: FileTrigger; index: number } | null>(null)
   const fileMenuId = useId()
+  const [capabilityReferences, setCapabilityReferences] = useState<ReadonlyMap<string, QuickCapabilityItem['type']>>(() => new Map())
   const [lastPickerTab, setLastPickerTab] = useState<ExtTabId>('skills')
   const extensionsEnabled = !!driver && getProviderCapabilities(driver.kind).supportsExtensions
   const overview = useOverview(extensionsEnabled ? driver.id : null, projectDir, !!slash && extensionsEnabled)
@@ -2285,8 +2291,10 @@ function Composer({
   // Reference capsules drawn in a mirror under the transparent textarea.
   const mentionSpans = useMemo(() => [
     ...parseMentions(text, accounts, fileSpans),
-    ...fileSpans.map(({ start, end }) => ({ index: start, length: end - start }))
-  ].sort((a, b) => a.index - b.index), [text, accounts, fileSpans])
+    ...fileSpans.map(({ start, end }) => ({ index: start, length: end - start })),
+    ...scanCapabilityReferences(text, capabilityReferences).filter(({ index, length }) =>
+      !fileSpans.some(({ start, end }) => index < end && index + length > start))
+  ].sort((a, b) => a.index - b.index), [text, accounts, fileSpans, capabilityReferences])
   const syncMirror = useCallback(() => {
     const el = ta.current
     const m = mirror.current
@@ -2571,6 +2579,7 @@ function Composer({
       return
     }
 
+    setCapabilityReferences((previous) => new Map(previous).set(insert.text.trimEnd(), entry.type))
     applyReferenceEdit(el, applyCapabilityInsert(el.value, start, end, insert, picker))
   }
 

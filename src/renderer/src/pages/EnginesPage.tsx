@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { KINDS, installSessionId, type ProfileKind, type ProfileState } from '@shared/types'
 import { canUseOAuthLogin, getProviderCapabilities } from '@shared/providerCapabilities'
 import { useApp } from '../state/AppContext'
-import { KIND_META } from '../lib/ui'
+import { ENGINE_TONE, KIND_META } from '../lib/ui'
 import { KindAvatar } from '../components/common'
 import { ChangeKeyModal } from '../components/dialogs'
 import { IconDownload, IconGear, IconSliders, Spinner } from '../components/icons'
@@ -158,7 +158,7 @@ function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: 
       <div className="flex h-[52px] items-center gap-3 rounded-t-xl border-b border-black/[0.06] bg-surface-2/80 pr-3 pl-4">
         <KindAvatar kind={kind} size={26} />
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
-          <span className="shrink-0 text-[14px] font-semibold text-ink">{meta.cli}</span>
+          <span className={`shrink-0 text-[14px] font-semibold ${ENGINE_TONE[kind].text}`}>{meta.cli}</span>
           {installing ? (
             <span className="truncate text-[12px] text-ink-3">{installed ? t('eng.updating') : t('eng.installing')}</span>
           ) : installed ? (
@@ -176,7 +176,7 @@ function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: 
             <button className={btnText} onClick={() => openDrawer(installSessionId(kind))}>
               {t('eng.viewProgress')}
             </button>
-            <span className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-accent/10 px-2.5 text-[12.5px] font-medium text-accent">
+            <span className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium ${ENGINE_TONE[kind].soft} ${ENGINE_TONE[kind].text}`}>
               <Spinner size={12} /> {t('eng.installingBadge')}
             </span>
           </>

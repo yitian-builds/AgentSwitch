@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom'
 import type { FileChange, FileChanges, GitCommitFile, GitStashDetail, GitStashEntry, GitStatus } from '@shared/types'
 import { buildChangesTree, splitStagedUnstaged, type ChangesTreeNode, type ChangesViewMode } from '../lib/changesTree'
+import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
 import { useEscape } from '../lib/escStack'
 import { clampMenuPosition } from '../lib/floatingPosition'
 import { EDITOR_CHAT_MIN_W } from '../lib/editorLayout'
@@ -14,6 +15,7 @@ import { GitCommandLogDrawer } from './GitCommandLogDrawer'
 import { GitConflictBar, GitConflictList, GitConflictModal } from './GitConflicts'
 import { desktopToolbarButton, gitFileStatusTone, underlineTab } from '../lib/ui'
 import { EditorResizeHandle } from './EditorResizeHandle'
+import { FileTypeIcon, FolderIcon } from './FileTypeIcon'
 import { DiffView } from './Process'
 import { IconBranch, IconChevronDown, IconEdit, IconExternal, IconFile, IconFolder, IconMinus, IconPlus, IconRefresh, IconUndo, IconX, Spinner } from './icons'
 
@@ -397,7 +399,7 @@ function ChangeGroup({ name, group, viewMode, tools, onEditFile }: {
               title={node.path}
             >
               <IconChevronDown size={11} className={`shrink-0 text-ink-3 transition-transform ${open ? '' : '-rotate-90'}`} />
-              <IconFolder size={13} className="shrink-0 text-ink-3" aria-hidden="true" />
+              <FolderIcon expanded={open} />
               <span className="min-w-0 truncate font-medium">{node.name}</span>
               <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3">{node.fileCount}</span>
             </button>
@@ -462,6 +464,7 @@ export function FileRow({ f, children, menu, onEditFile, hideParent = false }: {
           <IconChevronDown size={12} className={`shrink-0 text-ink-3 transition-transform ${open ? '' : '-rotate-90'}`} />
           <span className={`grid size-[18px] shrink-0 place-items-center font-mono text-[11px] font-medium tabular-nums ${gitFileStatusTone[f.status]}`}
             title={t(`chg.st.${f.status}`)}>{f.status}</span>
+          <FileTypeIcon meta={resolveFileTypeMeta(name)} />
           {'conflicted' in f && f.conflicted && <span className="shrink-0 text-[10.5px] font-medium text-danger">{t('git.conflictTag')}</span>}
           <span className="min-w-0 flex-1 truncate text-[12.5px]">
             <span className={`text-ink ${f.status === 'D' ? 'line-through opacity-70' : ''}`}>{name}</span>

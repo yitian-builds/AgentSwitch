@@ -39,15 +39,15 @@ const WEBSITE = 'https://agentswitch.app'
 const GITHUB_REPO = 'https://github.com/yitian-builds/AgentSwitch'
 const LICENSE_URL = `${GITHUB_REPO}/blob/main/LICENSE`
 
-const SECTIONS: { id: SettingsSection; Icon: (p: { size?: number }) => ReactElement }[] = [
-  { id: 'general', Icon: IconSliders },
-  { id: 'appearance', Icon: IconSun },
-  { id: 'usage', Icon: IconGauge },
-  { id: 'extensions', Icon: IconPuzzle },
-  { id: 'data', Icon: IconDatabase },
-  { id: 'developer', Icon: IconTerminal },
-  { id: 'shortcuts', Icon: IconKeyboard },
-  { id: 'about', Icon: IconInfo }
+const SECTIONS: { id: SettingsSection; Icon: (p: { size?: number }) => ReactElement; tone: string }[] = [
+  { id: 'general', Icon: IconSliders, tone: 'bg-slate-500/12 text-slate-700 dark:text-slate-300' },
+  { id: 'appearance', Icon: IconSun, tone: 'bg-cap-plugins-soft text-cap-plugins' },
+  { id: 'usage', Icon: IconGauge, tone: 'bg-engine-codex-soft text-engine-codex' },
+  { id: 'extensions', Icon: IconPuzzle, tone: 'bg-cap-skills-soft text-cap-skills' },
+  { id: 'data', Icon: IconDatabase, tone: 'bg-engine-gemini-soft text-engine-gemini' },
+  { id: 'developer', Icon: IconTerminal, tone: 'bg-cap-agents-soft text-cap-agents' },
+  { id: 'shortcuts', Icon: IconKeyboard, tone: 'bg-cap-mcp-soft text-cap-mcp' },
+  { id: 'about', Icon: IconInfo, tone: 'bg-cap-context-soft text-cap-context' }
 ]
 
 
@@ -334,7 +334,7 @@ export function SettingsDialog() {
       bodyClassName="overflow-hidden"
       panelClassName="w-[min(960px,calc(100vw-48px))]! h-[min(680px,calc(100dvh-64px))]! min-w-0! max-w-none! min-h-0! max-h-none!"
     >
-      <aside className="flex w-[min(224px,30%)] shrink-0 flex-col border-r border-hairline bg-surface-2/70">
+      <aside className="flex w-[min(224px,30%)] shrink-0 flex-col border-r border-hairline bg-surface-2">
         <div className="shrink-0 px-3 pt-3.5 pb-2.5">
           <div className="flex h-8 items-center gap-1.5 rounded-lg bg-surface px-2.5 shadow-[0_0_0_1px_var(--ring)] focus-within:shadow-[0_0_0_1px_var(--accent),0_0_0_3px_color-mix(in_srgb,var(--accent)_22%,transparent)]">
             <IconSearch size={14} className="shrink-0 text-ink-3" />
@@ -354,7 +354,7 @@ export function SettingsDialog() {
           </div>
         </div>
         <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2.5 pb-3">
-          {SECTIONS.map(({ id, Icon }) => {
+          {SECTIONS.map(({ id, Icon, tone }) => {
             const n = searching ? count(id) : 0
             const active = !searching && section === id
             return (
@@ -363,10 +363,12 @@ export function SettingsDialog() {
                 onClick={() => go(id)}
                 aria-current={active ? 'true' : undefined}
                 className={`flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors ${
-                  active ? 'bg-accent font-medium text-white' : searching && !n ? 'text-ink-3/70 hover:bg-black/[0.04]' : 'text-ink hover:bg-black/[0.04]'
+                  active ? 'bg-info-soft font-semibold text-info' : searching && !n ? 'text-ink-3/70 hover:bg-black/[0.04]' : 'text-ink hover:bg-black/[0.04]'
                 }`}
               >
-                <Icon size={15} />
+                <span aria-hidden className={`grid size-5 shrink-0 place-items-center rounded-[6px] ${active ? 'bg-info text-surface' : tone}`}>
+                  <Icon size={14} />
+                </span>
                 <span className="min-w-0 flex-1 truncate">{t(SECTION_KEY[id])}</span>
                 {n > 0 && <span className="rounded-full bg-accent/12 px-1.5 text-[11px] leading-[18px] font-medium text-accent tabular-nums">{n}</span>}
               </button>
@@ -488,14 +490,15 @@ function Select<T extends string>({ value, options, onChange }: { value: T; opti
   )
 }
 
-function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label?: string }) {
+function Toggle({ on, onChange, label, disabled = false }: { on: boolean; onChange: (v: boolean) => void; label?: string; disabled?: boolean }) {
   return (
     <button
       role="switch"
       aria-label={label}
       aria-checked={on}
+      disabled={disabled}
       onClick={() => onChange(!on)}
-      className={`relative h-[22px] w-[38px] rounded-full transition-colors duration-200 ${on ? 'bg-accent' : 'bg-black/[0.12]'}`}
+      className={`relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors duration-200 disabled:opacity-50 ${on ? 'bg-accent' : 'bg-black/[0.12]'}`}
     >
       <span className={`absolute top-[2px] left-[2px] h-[18px] w-[18px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.25)] transition-transform duration-200 ${on ? 'translate-x-4' : ''}`} />
     </button>

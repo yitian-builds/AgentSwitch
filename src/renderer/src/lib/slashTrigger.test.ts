@@ -3,7 +3,7 @@ import type { ExtOverview, SkillItem } from '@shared/types'
 import { makeCompactSlashItem } from './compactCommand'
 import {
   applyCapabilityInsert, buildCapabilityInsert, buildQuickCapabilitiesView, buildQuickSkillsView, cycleCapabilityTab, cycleQuickCapabilityTab,
-  extensionPinKey, groupQuickSkills, matchSlashTrigger, scoreCapability, type ExtTabId, type QuickCapabilityTab, type QuickCapabilityItem
+  extensionPinKey, scanCapabilityReferences, groupQuickSkills, matchSlashTrigger, scoreCapability, type ExtTabId, type QuickCapabilityTab, type QuickCapabilityItem
 } from './slashTrigger'
 
 describe('matchSlashTrigger', () => {
@@ -313,4 +313,14 @@ describe('cross-category capability search', () => {
       value: '先用 使用 chrome-devtools MCP： 查看页面', caret: '先用 使用 chrome-devtools MCP：'.length
     })
   })
+})
+
+
+it('colors only whole capability references without changing composer text', () => {
+  const text = '/review /reviewing\nUse the audit MCP: check'
+  const references = new Map<string, QuickCapabilityItem['type']>([['/review', 'skills'], ['Use the audit MCP:', 'mcp']])
+  expect(scanCapabilityReferences(text, references)).toEqual([
+    { index: 0, length: 7, capability: 'skills' },
+    { index: text.indexOf('Use'), length: 18, capability: 'mcp' }
+  ])
 })

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useLayer } from '../lib/escStack'
 import type { ProfileConfig, ProfileKind, ProfileState } from '@shared/types'
-import { KIND_META, accountBadge, type BadgeMeta } from '../lib/ui'
+import { ENGINE_TONE, KIND_META, accountBadge, type BadgeMeta } from '../lib/ui'
 import { BrandIcon, DeepSeekIcon } from './brandIcons'
 
 export function Pill({ meta, size = 'md' }: { meta: Pick<BadgeMeta, 'label' | 'cls' | 'dot'>; size?: 'sm' | 'md' }) {
@@ -21,11 +21,11 @@ export function StatusBadge({ profile }: { profile: ProfileState }) {
   return <Pill meta={accountBadge(profile)} />
 }
 
-/** Official brand mark on a white app-icon tile (hairline edge). Same everywhere. */
+/** Official mark on a softly tinted engine tile. */
 export function KindAvatar({ kind, size = 32 }: { kind: ProfileKind; size?: number }) {
   return (
     <div
-      className="flex shrink-0 items-center justify-center bg-tile shadow-[inset_0_0_0_0.5px_var(--ring),0_0.5px_1px_rgba(0,0,0,0.06)]"
+      className={`flex shrink-0 items-center justify-center ${ENGINE_TONE[kind].soft}`}
       style={{ width: size, height: size, borderRadius: size * 0.28 }}
       aria-label={KIND_META[kind].name}
     >
@@ -34,7 +34,7 @@ export function KindAvatar({ kind, size = 32 }: { kind: ProfileKind; size?: numb
   )
 }
 
-const TILE = 'flex shrink-0 items-center justify-center bg-tile shadow-[inset_0_0_0_0.5px_var(--ring),0_0.5px_1px_rgba(0,0,0,0.06)]'
+const TILE = 'flex shrink-0 items-center justify-center bg-engine-reasonix-soft'
 
 /** A concrete account's avatar: DeepSeek logo, or the CLI's mark (+ "API" badge for a custom endpoint). */
 export function ProfileAvatar({ profile, size = 32 }: { profile: Pick<ProfileConfig, 'kind' | 'apiKey'>; size?: number }) {

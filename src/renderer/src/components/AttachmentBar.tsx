@@ -1,81 +1,12 @@
 import type { Attachment } from '@shared/chat'
-import { resolveFileTypeMeta, type FileTypeIconKind } from '../lib/fileTypeMeta'
+import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
 import { t } from '../state/i18n'
 import { attachmentImages, attachmentPaths, MissingFile, useImageCandidate, type PathExistence } from './FilePreview'
-import { IconFile, IconTerminal, IconX } from './icons'
+import { FileTypeIcon } from './FileTypeIcon'
+import { IconX } from './icons'
 
 export function attachmentTitle(a: Attachment): string {
   return (a.source === 'workspace-file' ? a.relativePath : a.path) || a.fallbackPath || a.path || a.name
-}
-
-export function FileTypeIcon({ kind, size = 14, className = '' }: { kind: FileTypeIconKind; size?: number; className?: string }) {
-  const svgProps = {
-    width: size,
-    height: size,
-    viewBox: '0 0 24 24',
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.8,
-    strokeLinecap: 'round' as const,
-    strokeLinejoin: 'round' as const,
-    className,
-    'aria-hidden': true as const
-  }
-  switch (kind) {
-    case 'image':
-      return (
-        <svg {...svgProps}>
-          <rect x="3" y="4" width="18" height="16" rx="2.5" />
-          <circle cx="9" cy="9.5" r="1.5" />
-          <path d="m21 15.5-5-5L6 20" />
-        </svg>
-      )
-    case 'document':
-      return (
-        <svg {...svgProps}>
-          <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z" />
-          <path d="M14 3v5h5M9 13h6M9 17h4" />
-        </svg>
-      )
-    case 'pdf':
-      return (
-        <svg {...svgProps}>
-          <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z" />
-          <path d="M14 3v5h5M8.5 16v-4h1.8a1.3 1.3 0 0 1 0 2.6H8.5" />
-        </svg>
-      )
-    case 'code':
-      return (
-        <svg {...svgProps}>
-          <path d="m8 9-4 3 4 3M16 9l4 3-4 3M13.5 6l-3 12" />
-        </svg>
-      )
-    case 'terminal':
-      return <IconTerminal size={size} className={className} aria-hidden="true" />
-    case 'config':
-      return (
-        <svg {...svgProps}>
-          <path d="M8 4H7a2 2 0 0 0-2 2v3.5a2 2 0 0 1-1.5 2 2 2 0 0 1 1.5 2V17a2 2 0 0 0 2 2h1" />
-          <path d="M16 4h1a2 2 0 0 1 2 2v3.5a2 2 0 0 0 1.5 2 2 2 0 0 0-1.5 2V17a2 2 0 0 1-2 2h-1" />
-        </svg>
-      )
-    case 'table':
-      return (
-        <svg {...svgProps}>
-          <rect x="3" y="4" width="18" height="16" rx="2" />
-          <path d="M3 10h18M9 4v16" />
-        </svg>
-      )
-    case 'archive':
-      return (
-        <svg {...svgProps}>
-          <rect x="4" y="4" width="16" height="16" rx="2.5" />
-          <path d="M12 4v10M10 8h2M12 11h2M10 14h4" />
-        </svg>
-      )
-    default:
-      return <IconFile size={size} className={className} aria-hidden="true" />
-  }
 }
 
 export function AttachmentIcon({
@@ -103,7 +34,7 @@ export function AttachmentIcon({
     )
   }
   const meta = resolveFileTypeMeta(a.name, a.mimeType)
-  return <FileTypeIcon kind={meta.icon} size={compact ? 14 : 16} className={`shrink-0 ${meta.color}`} />
+  return <FileTypeIcon meta={meta} size={compact ? 14 : 16} />
 }
 
 function AttachmentPreviewCard({
@@ -139,13 +70,13 @@ function AttachmentPreviewCard({
             <img key={imageKey} src={candidate.src} alt="" decoding="async" onError={fail} className="h-full w-full object-cover" />
           ) : (
             <div className="flex flex-col items-center justify-center gap-1 select-none">
-              <FileTypeIcon kind={meta.icon} size={20} className={`${meta.color} opacity-85`} />
+              <FileTypeIcon meta={meta} size={20} className="opacity-85" />
               {meta.label && <span className="font-mono text-[10px] leading-none font-semibold tracking-wider text-ink-3 uppercase">{meta.label}</span>}
             </div>
           )}
         </div>
         <div className="flex h-[26px] w-full shrink-0 items-center gap-1.5 border-t border-black/[0.06] bg-surface px-2 dark:border-white/[0.08] dark:bg-surface">
-          <FileTypeIcon kind={meta.icon} size={13} className={`shrink-0 ${meta.color}`} />
+          <FileTypeIcon meta={meta} size={13} />
           <span className="min-w-0 flex-1 truncate text-[11.5px] leading-none font-medium text-ink">{a.name}</span>
         </div>
       </button>

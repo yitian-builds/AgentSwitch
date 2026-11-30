@@ -37,6 +37,24 @@ export const TONE = {
   red: { cls: 'bg-danger-soft text-danger', dot: 'bg-red' }
 } as const
 
+export const ENGINE_TONE = {
+  claude: { text: 'text-engine-claude', soft: 'bg-engine-claude-soft', color: 'var(--engine-claude)' },
+  codex: { text: 'text-engine-codex', soft: 'bg-engine-codex-soft', color: 'var(--engine-codex)' },
+  gemini: { text: 'text-engine-gemini', soft: 'bg-engine-gemini-soft', color: 'var(--engine-gemini)' },
+  reasonix: { text: 'text-engine-reasonix', soft: 'bg-engine-reasonix-soft', color: 'var(--engine-reasonix)' }
+} as const satisfies Record<ProfileKind, { text: string; soft: string; color: string }>
+
+const contextTone = { text: 'text-cap-context', soft: 'bg-cap-context-soft' }
+export const EXT_CAPABILITY_TONE = {
+  skills: { text: 'text-cap-skills', soft: 'bg-cap-skills-soft' },
+  agents: { text: 'text-cap-agents', soft: 'bg-cap-agents-soft' },
+  plugins: { text: 'text-cap-plugins', soft: 'bg-cap-plugins-soft' },
+  mcp: { text: 'text-cap-mcp', soft: 'bg-cap-mcp-soft' },
+  context: contextTone,
+  rules: contextTone,
+  hooks: contextTone
+} as const
+
 /** User-facing status of an account (profile). */
 export function accountBadge(p: ProfileState): BadgeMeta {
   if (p.sessionMode === 'login') return { label: t('status.loggingIn'), ...TONE.blue }
@@ -54,15 +72,11 @@ export function accountBadge(p: ProfileState): BadgeMeta {
   }
 }
 
-/**
- * color: the official mark's main color. bar: quota-bar fill taken from the official mark
- * (Gemini: its yellow/red/green accents into the dominant blue; Codex: its violet-to-blue gradient).
- */
-export const KIND_META: Record<ProfileKind, { name: string; cli: string; vendor: string; letter: string; color: string; bar: string }> = {
-  claude: { name: 'Claude', cli: 'Claude Code', vendor: 'Anthropic', letter: 'C', color: '#D97757', bar: 'linear-gradient(90deg, #E08A6D, #D97757)' },
-  gemini: { name: 'Gemini', cli: 'Gemini (agy)', vendor: 'Google', letter: 'G', color: '#3186FF', bar: 'linear-gradient(90deg, #FABC12 0%, #F94543 14%, #08B962 28%, #3186FF 46%, #3186FF 100%)' },
-  codex: { name: 'Codex', cli: 'Codex CLI', vendor: 'OpenAI', letter: 'X', color: '#7A9DFF', bar: 'linear-gradient(90deg, #B1A7FF 0%, #7A9DFF 50%, #3941FF 100%)' },
-  reasonix: { name: 'Reasonix', cli: 'reasonix', vendor: 'DeepSeek', letter: 'R', color: '#4257D9', bar: 'linear-gradient(90deg, #6B8CFF, #4257D9)' }
+export const KIND_META: Record<ProfileKind, { name: string; cli: string; vendor: string; letter: string; color: string }> = {
+  claude: { name: 'Claude', cli: 'Claude Code', vendor: 'Anthropic', letter: 'C', color: '#d97757' },
+  gemini: { name: 'Gemini', cli: 'Gemini (agy)', vendor: 'Google', letter: 'G', color: '#3186ff' },
+  codex: { name: 'Codex', cli: 'Codex CLI', vendor: 'OpenAI', letter: 'X', color: '#10a37f' },
+  reasonix: { name: 'Reasonix', cli: 'reasonix', vendor: 'DeepSeek', letter: 'R', color: '#4f46e5' }
 }
 
 /** Ready to be used right now (installed, signed in, and not rate-limited). */

@@ -5,7 +5,7 @@ import type { FileSearchItem } from '@shared/types'
 import { useEscape } from '../lib/escStack'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
 import { t } from '../state/i18n'
-import { FileTypeIcon } from './AttachmentBar'
+import { FileTypeIcon } from './FileTypeIcon'
 import { IconSearch, Spinner } from './icons'
 
 function highlightMatches(name: string, indexes: number[]): ReactNode {
@@ -154,7 +154,7 @@ export function QuickOpenModal({
                     selected ? 'bg-accent/12' : 'hover:bg-fill/70'
                   }`}
                 >
-                  <FileTypeIcon kind={meta.icon} size={15} className={`shrink-0 ${meta.color}`} />
+                  <FileTypeIcon meta={meta} size={15} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-mono text-[13px] leading-5 text-ink">
                       {highlightMatches(item.name, item.indexes)}

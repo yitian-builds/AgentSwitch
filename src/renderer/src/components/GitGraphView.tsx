@@ -25,7 +25,7 @@ import { GitDiffViewer } from './GitDiffViewer'
 import { GitSidebar, type GitWorkbenchView } from './GitSidebar'
 import { GitWorkingCopyView } from './GitWorkingCopyView'
 import { SheetCloseButton, WorkspaceSheetModal } from './WorkspaceSheetModal'
-import { IconArchive, IconArrowUp, IconBranch, IconCheck, IconCopy, IconDownload, IconFocus, IconPlus, IconRefresh, IconSearch, IconSidebar, IconTag, IconX, Spinner } from './icons'
+import { IconArchive, IconArrowUp, IconBranch, IconCheck, IconCommit, IconCopy, IconDownload, IconFocus, IconPlus, IconRefresh, IconSearch, IconSidebar, IconTag, IconX, Spinner } from './icons'
 
 type CommitDetail = { hash: string; commit?: GitCommitDetail; error?: string }
 type RemoteControls = {
@@ -412,7 +412,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
             <IconSidebar size={15} />
           </button>
           <h2 id="git-workspace-title" className="mr-1 flex min-w-0 max-w-[160px] shrink-0 items-center gap-1.5 text-[13px] font-semibold text-ink">
-            <IconBranch size={14} className="shrink-0 text-ink-2" aria-hidden="true" />
+            <IconBranch size={14} className="shrink-0 text-info" aria-hidden="true" />
             <span className="truncate">{repoTitle}</span>
           </h2>
           <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-hairline" />
@@ -425,7 +425,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
                 onClick={() => openWorkingCopy(true)}
                 title={t('git.commit')}
               >
-                <IconCheck size={14} aria-hidden="true" />
+                <IconCommit size={14} className="text-ok" aria-hidden="true" />
                 <span>{t('git.commit')}</span>
                 {uncommittedCount > 0 && (
                   <span className="rounded-full bg-warn-soft px-1.5 py-px text-[10px] font-medium tabular-nums text-warn">
@@ -464,7 +464,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
                   title={inProgressReason ?? t('git.stashNow')}
                   onClick={() => setForm({ kind: 'stashPush' })}
                 >
-                  <IconArchive size={13} aria-hidden="true" />
+                  <IconArchive size={14} className="text-info" aria-hidden="true" />
                   <span>{t('git.stashesSection')}</span>
                 </button>
                 <button

@@ -8,7 +8,7 @@ const base = ({ size = 16, ...rest }: P) => ({
   viewBox: '0 0 24 24',
   fill: 'none',
   stroke: 'currentColor',
-  strokeWidth: 1.8,
+  strokeWidth: 1.75,
   strokeLinecap: 'round' as const,
   strokeLinejoin: 'round' as const,
   ...rest
@@ -20,6 +20,12 @@ export const IconBranch = (p: P) => (
     <circle cx="6" cy="19" r="2" />
     <circle cx="18" cy="5" r="2" />
     <path d="M6 7v10m12-10a8 8 0 0 1-8 8H6" />
+  </svg>
+)
+export const IconCommit = (p: P) => (
+  <svg {...base(p)}>
+    <circle cx="12" cy="12" r="4" />
+    <path d="M3 12h5m8 0h5" />
   </svg>
 )
 export const IconTag = (p: P) => (
@@ -81,6 +87,11 @@ export const IconTerminal = (p: P) => (
 export const IconFolder = (p: P) => (
   <svg {...base(p)}>
     <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+  </svg>
+)
+export const IconFolderOpen = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M3 17V7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2M6 11h13.8a1.5 1.5 0 0 1 1.4 2l-1.6 4.5A2 2 0 0 1 17.7 19H5a2 2 0 0 1-1.8-2.8l1.5-4A1.5 1.5 0 0 1 6 11Z" />
   </svg>
 )
 export const IconPlay = (p: P) => (

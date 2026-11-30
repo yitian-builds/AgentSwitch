@@ -84,7 +84,7 @@ export function GitSyncBar({
             className={syncItem + (compact ? ' px-1 @min-[520px]:px-1.5' : ' flex-1 justify-center gap-1 px-1.5') + (active ? ' disabled:opacity-100!' : '')}
             disabled={disabled || unavailable || !!blocked} aria-label={active ? t(progress) : label}
             title={active ? t(progress) : blocked ?? [label, count].filter(Boolean).join(' ')} onClick={() => void sync(kind)}>
-            {active ? <Spinner size={13} className="shrink-0 text-accent" /> : <Icon size={13} className="shrink-0 text-ink-3" />}
+            {active ? <Spinner size={13} className="shrink-0 text-accent" /> : <Icon size={13} className={`shrink-0 ${kind === 'push' ? 'text-ok' : kind === 'pull' ? 'text-info' : 'text-ink-2'}`} />}
             <span className={compact ? 'hidden min-w-0 truncate @min-[520px]:inline' : 'truncate'}>{active ? t(progress) : label}</span>
             {!compact && !active && count && <span className="shrink-0 text-[10px] tabular-nums text-ink-3">{count}</span>}
           </button>

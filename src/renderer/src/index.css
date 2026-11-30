@@ -32,6 +32,24 @@
  * appearance / macOS, see state/theme.ts) swaps them for the macOS dark palette.
  */
 :root {
+  --engine-claude: #a7472c;
+  --engine-claude-soft: rgb(217 119 87 / 0.12);
+  --engine-codex: #087258;
+  --engine-codex-soft: rgb(16 163 127 / 0.12);
+  --engine-gemini: #2358ce;
+  --engine-gemini-soft: rgb(49 134 255 / 0.12);
+  --engine-reasonix: #4338ca;
+  --engine-reasonix-soft: rgb(79 70 229 / 0.12);
+  --cap-skills: #6d28d9;
+  --cap-skills-soft: rgb(124 58 237 / 0.11);
+  --cap-agents: #4338ca;
+  --cap-agents-soft: rgb(67 56 202 / 0.11);
+  --cap-plugins: #9a4607;
+  --cap-plugins-soft: rgb(217 119 6 / 0.12);
+  --cap-mcp: #0f6b64;
+  --cap-mcp-soft: rgb(13 148 136 / 0.12);
+  --cap-context: #be123c;
+  --cap-context-soft: rgb(225 29 72 / 0.11);
   --ink: #1d1d1f;
   --ink-2: #6e6e73;
   --ink-3: #86868b;
@@ -79,6 +97,24 @@
 }
 
 .dark {
+  --engine-claude: #e58a6c;
+  --engine-claude-soft: rgb(217 119 87 / 0.16);
+  --engine-codex: #34d399;
+  --engine-codex-soft: rgb(16 163 127 / 0.16);
+  --engine-gemini: #60a5fa;
+  --engine-gemini-soft: rgb(49 134 255 / 0.16);
+  --engine-reasonix: #959eff;
+  --engine-reasonix-soft: rgb(79 70 229 / 0.16);
+  --cap-skills: #b49afa;
+  --cap-skills-soft: rgb(124 58 237 / 0.16);
+  --cap-agents: #959eff;
+  --cap-agents-soft: rgb(67 56 202 / 0.16);
+  --cap-plugins: #fbbf24;
+  --cap-plugins-soft: rgb(217 119 6 / 0.16);
+  --cap-mcp: #2dd4bf;
+  --cap-mcp-soft: rgb(13 148 136 / 0.16);
+  --cap-context: #fb8498;
+  --cap-context-soft: rgb(225 29 72 / 0.16);
   --ink: #f5f5f7;
   --ink-2: #a1a1a6;
   --ink-3: #6e6e73;
@@ -158,6 +194,27 @@
   --color-claude: #d97757;
   --color-gemini: #4285f4;
   --color-codex: #10a37f;
+}
+
+@theme inline {
+  --color-engine-claude: var(--engine-claude);
+  --color-engine-claude-soft: var(--engine-claude-soft);
+  --color-engine-codex: var(--engine-codex);
+  --color-engine-codex-soft: var(--engine-codex-soft);
+  --color-engine-gemini: var(--engine-gemini);
+  --color-engine-gemini-soft: var(--engine-gemini-soft);
+  --color-engine-reasonix: var(--engine-reasonix);
+  --color-engine-reasonix-soft: var(--engine-reasonix-soft);
+  --color-cap-skills: var(--cap-skills);
+  --color-cap-skills-soft: var(--cap-skills-soft);
+  --color-cap-agents: var(--cap-agents);
+  --color-cap-agents-soft: var(--cap-agents-soft);
+  --color-cap-plugins: var(--cap-plugins);
+  --color-cap-plugins-soft: var(--cap-plugins-soft);
+  --color-cap-mcp: var(--cap-mcp);
+  --color-cap-mcp-soft: var(--cap-mcp-soft);
+  --color-cap-context: var(--cap-context);
+  --color-cap-context-soft: var(--cap-context-soft);
 }
 
 html,
@@ -561,14 +618,17 @@ label {
 
 /* @mention / #file reference in the composer mirror: subtle 1px spread + inset ring keeps
    adjacent space-separated tags visually distinct while keeping exact textarea caret alignment */
-.mention-capsule {
+.mention-capsule,
+.capability-capsule {
   border-radius: 4px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.mention-capsule {
   background-color: color-mix(in srgb, var(--accent) 12%, transparent);
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent),
     inset 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent);
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
 }
 .dark .mention-capsule {
   background-color: color-mix(in srgb, var(--accent) 18%, transparent);

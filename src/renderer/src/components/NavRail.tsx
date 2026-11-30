@@ -11,7 +11,8 @@ import { getSidebarGroups, loadCollapsedProjects, saveCollapsedProjects } from '
 import { useStartThread } from '../state/threads'
 import { isReady, isSignedIn, underlineTab } from '../lib/ui'
 import { BrandMark, KindAvatar } from './common'
-import { IconArchive, IconCheck, IconChevronDown, IconEngine, IconFolder, IconGauge, IconGear, IconPin, IconPlus, IconRefresh, IconSearch, IconSidebar, IconX, Spinner } from './icons'
+import { IconArchive, IconChat, IconCheck, IconChevronDown, IconEngine, IconGauge, IconGear, IconPin, IconPlus, IconRefresh, IconSearch, IconSidebar, IconX, Spinner } from './icons'
+import { FolderIcon } from './FileTypeIcon'
 import { t } from '../state/i18n'
 import { useSettings } from '../state/settings'
 import { useDraft, pickDriver } from '../state/draft'
@@ -174,7 +175,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
           title={`${t('nav.hideSidebar')} (⌘\\)`}
           aria-label={t('nav.hideSidebar')}
         >
-          <IconSidebar size={16} strokeWidth={1.7} />
+          <IconSidebar size={16} strokeWidth={1.75} />
         </button>
       </div>
 
@@ -191,7 +192,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
           onClick={() => start(current?.projectDir ?? null)}
           className="no-drag flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-editor-hairline bg-elevated text-[13px] font-medium text-ink shadow-xs transition-colors hover:bg-fill active:scale-[0.98]"
         >
-          <IconPlus size={14} className="text-accent" /> {t('nav.newChat')}
+          <IconChat size={14} className="text-accent" aria-hidden /> {t('nav.newChat')}
         </button>
       </div>
 
@@ -238,7 +239,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
                 className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pr-1 pl-2.5 text-left text-[13.5px] font-semibold text-ink-2 transition-colors enabled:hover:bg-black/[0.04] dark:enabled:hover:bg-white/[0.05]"
                 title={dir || undefined}
               >
-                <IconFolder size={15} aria-hidden="true" className="shrink-0 text-ink-3" />
+                <FolderIcon size={16} expanded={!collapsed} />
                 <span className="min-w-0 flex-1 truncate">{dir ? baseName(dir) : t('nav.noProject')}</span>
                 <IconChevronDown size={13} aria-hidden="true" className={`shrink-0 text-ink-3 transition-transform duration-150 motion-reduce:transition-none ${collapsed ? '-rotate-90' : ''}`} />
               </button>
@@ -315,14 +316,14 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
       <div className="border-t border-editor-hairline px-3 pt-2 pb-4">
         <NavItem
           active={page === 'usage'}
-          icon={<IconGauge size={18} />}
+          icon={<IconGauge size={18} className="text-engine-codex" />}
           label={t('nav.usage')}
           onClick={() => navigate('usage')}
           trailing={<UsageSummary />}
         />
         <NavItem
           active={page === 'engines'}
-          icon={<IconEngine size={18} />}
+          icon={<IconEngine size={18} className="text-cap-agents" />}
           label={t('nav.engines')}
           onClick={() => navigate('engines')}
           trailing={
@@ -333,7 +334,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
             )
           }
         />
-        <NavItem active={settingsOpen} icon={<IconGear size={18} strokeWidth={1.7} />} label={t('nav.settings')} onClick={() => openSettings()} trailing={<kbd className="font-mono text-[11px] text-ink-3">⌘,</kbd>} />
+        <NavItem active={settingsOpen} icon={<IconGear size={18} strokeWidth={1.75} />} label={t('nav.settings')} onClick={() => openSettings()} trailing={<kbd className="font-mono text-[11px] text-ink-3">⌘,</kbd>} />
       </div>
       </div>
     </nav>
@@ -491,7 +492,7 @@ function HistoryList({ query }: { query: string }) {
       {groups.map(([dir, list]) => (
         <div key={dir || '_'} className="mb-3.5">
           <div className="group flex h-8 items-center gap-2 pr-1 pl-2.5 text-[13.5px] font-semibold text-ink-2" title={dir || t('hist.unknownProject')}>
-            <IconFolder size={15} className="shrink-0 text-ink-3" />
+            <FolderIcon size={16} expanded />
             <span className="min-w-0 flex-1 truncate">{dir ? baseName(dir) : t('hist.unknownProject')}</span>
             {dir && (
               <button

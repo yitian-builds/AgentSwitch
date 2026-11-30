@@ -215,6 +215,23 @@ export function buildCapabilityInsert(entry: QuickCapabilityItem, kind: ProfileK
   return { text, appendSpace: false, isCompact: false }
 }
 
+/** Finding exact insertions keeps mirror styling independent of the text sent to the CLI. */
+export function scanCapabilityReferences(text: string, references: ReadonlyMap<string, QuickCapabilityItem['type']>) {
+  const spans: { index: number; length: number; capability: QuickCapabilityItem['type'] }[] = []
+  for (const [reference, capability] of references) {
+    if (!reference) continue
+    let index = text.indexOf(reference)
+    while (index >= 0) {
+      const end = index + reference.length
+      if ((!index || /\s/u.test(text[index - 1])) && (end === text.length || /\s/u.test(text[end]))) {
+        spans.push({ index, length: reference.length, capability })
+      }
+      index = text.indexOf(reference, end)
+    }
+  }
+  return spans.sort((a, b) => a.index - b.index || b.length - a.length)
+}
+
 export function applyCapabilityInsert(value: string, rangeStart: number, rangeEnd: number, insert: CapabilityInsert, pickerMode: boolean) {
   const before = value.slice(0, rangeStart)
   const after = value.slice(rangeEnd)

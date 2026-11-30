@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveFileTypeMeta } from './fileTypeMeta'
+import { resolveFileTypeMeta, resolveFolderIconMeta } from './fileTypeMeta'
 
 describe('resolveFileTypeMeta', () => {
   it('recognizes common image extensions and image MIME types', () => {
@@ -46,8 +46,28 @@ describe('resolveFileTypeMeta', () => {
   it('falls back cleanly for unknown extensions and extensionless files', () => {
     expect(resolveFileTypeMeta('schema.sql')).toMatchObject({ category: 'file', label: 'SQL', icon: 'file' })
     expect(resolveFileTypeMeta('debug.log')).toMatchObject({ category: 'file', label: 'LOG', icon: 'file' })
-    expect(resolveFileTypeMeta('yarn.lock')).toMatchObject({ category: 'file', label: 'LOCK', icon: 'file' })
     expect(resolveFileTypeMeta('data.superlongext')).toMatchObject({ category: 'file', label: 'SUPER', icon: 'file' })
+    expect(resolveFileTypeMeta('example.constructor')).toMatchObject({ category: 'file', icon: 'file' })
     expect(resolveFileTypeMeta('LICENSE')).toMatchObject({ category: 'file', label: '', icon: 'file' })
   })
+})
+
+
+it.each(['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'Cargo.lock', 'uv.lock', 'bun.lockb'])(
+  'uses the slate configuration icon for %s',
+  (fileName) => expect(resolveFileTypeMeta(fileName)).toEqual({
+    category: 'config', label: 'LOCK', color: 'text-slate-500 dark:text-slate-400', icon: 'config'
+  })
+)
+
+it('uses matching rose tones for image, video and audio icons', () => {
+  const color = 'text-rose-600 dark:text-rose-400'
+  expect(resolveFileTypeMeta('image.svg')).toMatchObject({ icon: 'image', color })
+  expect(resolveFileTypeMeta('demo.mov')).toMatchObject({ icon: 'media', color })
+  expect(resolveFileTypeMeta('recording', 'audio/wav')).toMatchObject({ icon: 'media', color })
+})
+
+it('distinguishes folder states using both glyph and color', () => {
+  expect(resolveFolderIconMeta(false)).toEqual({ icon: 'folder', color: 'text-slate-600 dark:text-slate-400' })
+  expect(resolveFolderIconMeta(true)).toEqual({ icon: 'folder-open', color: 'text-sky-700 dark:text-sky-400' })
 })

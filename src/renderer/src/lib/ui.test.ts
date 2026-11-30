@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { ProfileState, ProfileStatus } from '@shared/types'
+import { KINDS, type ProfileState, type ProfileStatus } from '@shared/types'
 
 vi.mock('../state/i18n', () => ({ t: (key: string) => key }))
 
-import { accountBadge, isReady, isSignedIn } from './ui'
+import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, accountBadge, isReady, isSignedIn } from './ui'
 
 function makeProfile(status: ProfileStatus): ProfileState {
   return {
@@ -54,5 +54,24 @@ describe('profile status helpers', () => {
     expect(accountBadge(makeProfile('rate_limited')).label).toBe('status.rateLimited')
     expect(accountBadge(makeProfile('not_logged_in')).label).toBe('status.notLoggedIn')
     expect(accountBadge(makeProfile('uninstalled')).label).toBe('status.uninstalled')
+  })
+})
+
+
+describe('semantic tones', () => {
+  it.each(KINDS)('uses matching foreground, tint, and quota bar tokens for %s', (kind) => {
+    expect(ENGINE_TONE[kind]).toEqual({
+      text: `text-engine-${kind}`, soft: `bg-engine-${kind}-soft`, color: `var(--engine-${kind})`
+    })
+    expect(KIND_META[kind].color).toMatch(/^#[0-9a-f]{6}$/)
+  })
+
+  it.each(['skills', 'agents', 'plugins', 'mcp', 'context'] as const)('resolves a distinct tone for %s', (capability) => {
+    expect(EXT_CAPABILITY_TONE[capability]).toEqual({ text: `text-cap-${capability}`, soft: `bg-cap-${capability}-soft` })
+  })
+
+  it('shares the context tone between rules and hooks', () => {
+    expect(EXT_CAPABILITY_TONE.rules).toBe(EXT_CAPABILITY_TONE.context)
+    expect(EXT_CAPABILITY_TONE.hooks).toBe(EXT_CAPABILITY_TONE.context)
   })
 })

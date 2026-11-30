@@ -12,7 +12,7 @@ import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
 import { btnPrimary, btnSecondary } from '../lib/ui'
 import { isTabDirty, type EditorTab, type EditorViewMode, type PendingClosePrompt } from '../state/useCodeEditor'
 import { t } from '../state/i18n'
-import { FileTypeIcon } from './AttachmentBar'
+import { FileTypeIcon } from './FileTypeIcon'
 import { CodeDiffView } from './CodeDiffView'
 import { CodeEditor, type EditorCursorStatus, type EditorSelectionRange } from './CodeEditor'
 import { EditorFileTree } from './EditorFileTree'
@@ -547,7 +547,7 @@ export function CodeEditorPanel({
                           aria-current={selected || undefined}
                           className="no-drag flex h-full min-w-0 flex-1 items-center gap-1.5 text-left"
                         >
-                          <FileTypeIcon kind={meta.icon} size={13} className={`shrink-0 ${meta.color}`} />
+                          <FileTypeIcon meta={meta} size={14} />
                           <span className="truncate">{tab.name}</span>
                           {tabDirty && <span className="sr-only">{t('editor.unsaved')}</span>}
                         </button>
@@ -802,8 +802,8 @@ export function CodeEditorPanel({
             {!activeTab ? (
               <div className="flex h-full flex-col overflow-auto px-3 py-3">
                 <div className="m-auto flex max-w-full flex-col items-center gap-2 text-center">
-                  <div className="grid size-[34px] place-items-center rounded-md bg-editor-chrome text-ink-2">
-                    <IconFile size={17} aria-hidden />
+                  <div className="grid size-11 place-items-center rounded-xl bg-engine-gemini-soft text-engine-gemini">
+                    <IconFile size={18} aria-hidden />
                   </div>
                   <p className="text-[13px] font-medium text-ink">{t(projectDir ? 'editor.empty' : 'editor.treeNoWorkspace')}</p>
                   {projectDir && (

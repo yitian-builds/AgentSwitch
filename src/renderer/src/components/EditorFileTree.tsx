@@ -11,7 +11,7 @@ import { useApp } from '../state/AppContext'
 import { t } from '../state/i18n'
 import { EDITOR_TREE_MIN_W, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorFileTreePosition } from '../lib/editorLayout'
 import { EditorResizeHandle } from './EditorResizeHandle'
-import { FileTypeIcon } from './AttachmentBar'
+import { FileTypeIcon, FolderIcon } from './FileTypeIcon'
 import { IconChevronRight, IconCopy, IconExternal, IconFolder, IconFolderTree, IconRefresh, IconSearch, IconSidebar, IconX, Spinner } from './icons'
 
 export interface EditorFileTreeProps {
@@ -275,7 +275,7 @@ export function EditorFileTree({
           className={rowClass}
           aria-current={isActive || undefined}
         >
-          <FileTypeIcon kind={meta.icon} size={14} className={`shrink-0 ${meta.color}`} />
+          <FileTypeIcon meta={meta} size={14} />
           <span className="min-w-0 truncate">{entry.name}</span>
           {parentDir && <span className="min-w-0 truncate text-[10.5px] text-ink-3">{parentDir}</span>}
           <span className="flex-1" />
@@ -319,7 +319,7 @@ export function EditorFileTree({
                     className={`shrink-0 text-ink-3 transition-transform duration-100 ${expanded ? 'rotate-90' : ''}`}
                   />
                 )}
-                <IconFolder size={14} className="shrink-0 text-ink-2" />
+                <FolderIcon expanded={expanded} />
                 <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                 {hasChanges && <span className="size-[5px] shrink-0 rounded-full bg-amber-600/65 dark:bg-amber-400/60" />}
               </button>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useEscape } from '../lib/escStack'
-import { isSignedIn } from '../lib/ui'
+import { EXT_CAPABILITY_TONE, isSignedIn } from '../lib/ui'
 import { useApp, useSortedAccounts } from '../state/AppContext'
 import { activeThread, useChat } from '../state/chat'
 import { pickDriver, useDraft } from '../state/draft'
@@ -360,15 +360,17 @@ function ExtensionWorkspace({ account, data, tab, projectDir, revision, onReload
                 {expanded && rows.map((row) => {
                   const pinKey = extensionPinKey(row)
                   const pinned = pins.includes(pinKey)
-                  return <div key={row.id} className={`group flex min-h-7 min-w-0 items-center rounded-md pl-3 ${row.id === activeId ? 'bg-accent/10' : 'hover:bg-fill'}`}>
+                  const tone = EXT_CAPABILITY_TONE[row.type]
+                  return <div key={row.id} className={`group flex min-h-7 min-w-0 items-center rounded-md pl-3 ${row.id === activeId ? tone.soft : 'hover:bg-fill'}`}>
                     <button type="button" aria-pressed={row.id === activeId} onClick={() => {
                       preparation.current++
                       setSelection(row.id)
                       setEditing(null)
                     }} className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 py-1 text-left">
+                      <span className={`ml-1 size-1.5 shrink-0 rounded-full bg-current ${tone.text}`} aria-hidden />
                       {row.type === 'mcp' && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATE_DOT[row.item.state]}`} />}
                       <span className="min-w-0 flex-1">
-                        <span className={`block truncate text-[12.5px] leading-4 ${row.type === 'skills' || row.type === 'rules' ? 'font-mono' : ''} ${row.id === activeId ? 'text-accent' : 'text-ink'}`}>{row.label}</span>
+                        <span className={`block truncate text-[12.5px] leading-4 ${row.type === 'skills' || row.type === 'rules' ? 'font-mono' : ''} ${row.id === activeId ? tone.text : 'text-ink'}`}>{row.label}</span>
                         {row.subtitle && <span className="block truncate text-[11.5px] leading-4 text-ink-2">{row.subtitle}</span>}
                       </span>
                     </button>
@@ -687,16 +689,18 @@ export function QuickSkillsPopover({
     const description = capabilitySubtitle(entry, original)
     const label = capabilityLabel(entry)
     const highlighted = index === active
+    const tone = EXT_CAPABILITY_TONE[entry.type]
     return (
       <div key={`${pinKey}:${index}`} data-skill-index={index} onMouseEnter={() => onHover(index)}
-        className={`group flex min-w-0 items-center gap-1 rounded-md pr-1.5 ${highlighted ? 'bg-accent/10' : 'hover:bg-fill'}`}>
+        className={`group flex min-w-0 items-center gap-1 rounded-md pr-1.5 ${highlighted ? tone.soft : 'hover:bg-fill'}`}>
         <button type="button" aria-pressed={highlighted} onFocus={() => onHover(index)} onMouseDown={(event) => event.preventDefault()}
           onClick={() => onPick(entry)} className="flex min-w-0 flex-1 items-center gap-2 py-1 pl-2 text-left">
+          <span className={`size-1.5 shrink-0 rounded-full bg-current ${tone.text}`} aria-hidden />
           <span className="min-w-0 flex-1">
             <span className={`block truncate text-[12.5px] leading-4 text-ink ${entry.type === 'skills' || entry.type === 'rules' ? 'font-mono' : ''}`}>{label}</span>
             {description && <span className="block truncate text-[11.5px] leading-4 text-ink-2">{description}</span>}
           </span>
-          {showTypeBadge && <span className="shrink-0 rounded bg-fill px-1.5 py-0.5 text-[10px] leading-none text-ink-2">{t(TYPE_BADGE_KEY[entry.type])}</span>}
+          {showTypeBadge && <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none ${highlighted ? '' : tone.soft} ${tone.text}`}>{t(TYPE_BADGE_KEY[entry.type])}</span>}
         </button>
         {kind && <CapabilityPin kind={kind} pinKey={pinKey} pinned={starred}
           className={starred || highlighted ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'} />}
@@ -749,7 +753,7 @@ export function QuickSkillsPopover({
           const count = id === 'all' ? allCount : tabCounts[id]
           return (
             <button key={id} type="button" aria-pressed={effectiveTab === id} onMouseDown={(event) => event.preventDefault()} onClick={() => onTab(id)}
-              className={`flex shrink-0 items-center gap-1.5 border-b-2 px-2 text-[12px] whitespace-nowrap ${effectiveTab === id ? 'border-accent font-medium text-accent' : 'border-transparent text-ink-2 hover:text-ink'}`}>
+              className={`flex shrink-0 items-center gap-1.5 border-b-2 px-2 text-[12px] whitespace-nowrap ${effectiveTab === id ? `border-current font-medium ${id === 'all' ? 'text-accent' : EXT_CAPABILITY_TONE[id].text}` : 'border-transparent text-ink-2 hover:text-ink'}`}>
               {t(`ext.tab.${id}`)} <span className={`text-[11px] tabular-nums ${searching && id !== 'all' && count === 0 ? 'opacity-50' : 'opacity-80'}`}>{count}</span>
             </button>
           )
@@ -796,7 +800,7 @@ export function QuickSkillsPopover({
             </div>
             <div className="flex shrink-0 justify-end border-t border-hairline px-2.5 py-1">
               <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => onPick(selected)}
-                className="rounded-md px-2 py-0.5 text-[11.5px] font-medium text-accent hover:bg-accent/10">{t('ext.quickInsert')}</button>
+                className={`rounded-md px-2 py-0.5 text-[11.5px] font-medium hover:bg-fill ${EXT_CAPABILITY_TONE[selected.type].text}`}>{t('ext.quickInsert')}</button>
             </div>
           </aside>
         )}
@@ -895,7 +899,7 @@ export function ExtensionsSettingsView() {
         <div role="group" aria-label={t('set.extensions')} className="flex h-full shrink-0 items-stretch gap-1">
           {EXT_TABS.map((id) => (
             <button key={id} type="button" aria-pressed={tab === id} onClick={() => setTab(id)}
-              className={`border-b-2 px-1.5 pt-0.5 text-[12px] ${tab === id ? 'border-accent font-medium text-accent' : 'border-transparent text-ink-2 hover:text-ink'}`}>
+              className={`border-b-2 px-1.5 pt-0.5 text-[12px] ${tab === id ? `border-current font-medium ${EXT_CAPABILITY_TONE[id].text}` : 'border-transparent text-ink-2 hover:text-ink'}`}>
               {t(`ext.tab.${id}`)}
             </button>
           ))}
