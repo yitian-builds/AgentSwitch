@@ -1,4 +1,3 @@
-import { BASELINE_MODES, claudeProviderKind, claudeSecurityPolicy, type BaselineMode, type SecurityPreset } from '@shared/claudeSecurity'
 import { useApp } from '../state/AppContext'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { AutoApprove, EnvPreview, ProfileConfig, ProfileKind, ProfileState, PtyMode } from '@shared/types'
@@ -78,7 +77,6 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const conn = profile.apiKey
-  const security = form.kind === 'claude' ? claudeSecurityPolicy(form) : null
   const [modelsText, setModelsText] = useState((conn?.models ?? []).join('\n'))
   const [changingKey, setChangingKey] = useState(false)
 
@@ -119,7 +117,6 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
         defaultModel: form.defaultModel ?? '',
         autoApprove: resolvePermissionMode(profile.kind, form.autoApprove),
         ...(caps.supportsInteractiveTransport ? { agyTransport: acp ? 'acp' : 'print' } : {}),
-        ...(form.kind === 'claude' && form.claudeSecurity ? { claudeSecurity: form.claudeSecurity } : {}),
         extraEnv: textToEnv(envText)
       })
       if (modelConfigChanged) refreshModels()
@@ -129,19 +126,6 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
       setTimeout(() => setSaved(false), 1500)
     } catch (e) {
       setError(String(e))
-    }
-  }
-
-  const unlockBaseline = async () => {
-    if (!security || !window.confirm(t('guard.unlockConfirm'))) return
-    try {
-      await window.agentswitch.claudeSecurity.unlockBaseline(profile.id)
-      set('claudeSecurity', { ...security, baseline: {
-        mode: security.baseline.mode, regionAllowlist: security.baseline.regionAllowlist, locked: false
-      } })
-      setError(null)
-    } catch (error) {
-      setError(String(error))
     }
   }
 
@@ -338,59 +322,6 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
           </Field>
         </div>
         )}
-        {profile.kind === 'claude' && security && <details className="rounded-lg border border-editor-hairline p-3">
-          <summary className="cursor-pointer text-[13px] font-medium text-ink">{t('guard.title')}</summary>
-          <div className="mt-3 space-y-3">
-            <Field label={t('guard.preset')} hint={t(`guard.presetHint.${security.preset}`)}>
-              <select aria-label={t('guard.preset')} className={inputCls} value={security.preset}
-                onChange={(e) => {
-                  const preset = e.target.value as SecurityPreset
-                  const baseline = security.baseline.locked
-                    ? security.baseline
-                    : preset === 'strict_official'
-                      ? { ...security.baseline, mode: security.baseline.mode === 'disabled' ? 'same_country' as const : security.baseline.mode }
-                      : { ...security.baseline, mode: 'disabled' as const }
-                  set('claudeSecurity', { ...security, preset, baseline })
-                }}>
-                {(claudeProviderKind(form) === 'third_party_compat'
-                  ? ['third_party_isolated'] as const
-                  : ['balanced_official', 'strict_official', 'third_party_isolated'] as const)
-                  .map((preset) => <option key={preset} value={preset}>{t(`guard.${preset}`)}</option>)}
-              </select>
-            </Field>
-            {security.preset !== 'third_party_isolated' && <Field label={t('guard.proxy')} hint={t('guard.proxyHelp')}>
-              <input aria-label={t('guard.proxy')} className={mono} spellCheck={false} type="password"
-                placeholder="socks5h://127.0.0.1:1080" value={security.upstreamProxyUrl ?? ''}
-                onChange={(e) => set('claudeSecurity', { ...security, upstreamProxyUrl: e.target.value || null })} />
-            </Field>}
-            {(security.preset === 'strict_official' || security.baseline.locked) && <Field label={t('guard.baseline')} hint={
-              t(security.baseline.locked ? 'guard.baselineLocked' : 'guard.baselineUnlocked')
-            }>
-              <select aria-label={t('guard.baseline')} className={inputCls} disabled={security.baseline.locked}
-                value={security.baseline.mode} onChange={(e) => set('claudeSecurity', {
-                  ...security, baseline: { ...security.baseline, mode: e.target.value as BaselineMode }
-                })}>
-                {BASELINE_MODES.filter((mode) => mode !== 'disabled' || security.preset !== 'strict_official')
-                  .map((mode) => <option key={mode} value={mode}>{t(`guard.${mode}`)}</option>)}
-              </select>
-              {security.baseline.locked &&
-                <button type="button" className={btnGhost} onClick={() => void unlockBaseline()}>{t('guard.unlock')}</button>}
-              {security.baseline.mode === 'region_allowlist' && <input aria-label={t('guard.regions')}
-                className={mono} disabled={security.baseline.locked} placeholder={t('guard.regions')}
-                defaultValue={security.baseline.regionAllowlist?.join(', ') ?? ''}
-                onBlur={(e) => set('claudeSecurity', { ...security, baseline: {
-                  ...security.baseline, regionAllowlist: e.target.value.toUpperCase().split(/[ ,]+/).filter(Boolean)
-                } })} />}
-            </Field>}
-            <label className="flex items-center gap-2 text-[13px] text-ink">
-              <input type="checkbox" checked={!!security.allowLocalHttpMcp}
-                onChange={(e) => set('claudeSecurity', { ...security, allowLocalHttpMcp: e.target.checked })} />
-              {t('guard.mcp')}
-            </label>
-            {security.proxyAuthEnabled === false && <div className="text-xs text-warn">{t('guard.authRisk')}</div>}
-          </div>
-        </details>}
-
         <Field label={t('cfg.extraEnv')} hint={t('cfg.extraEnvHint')}>
           <textarea
             className={mono + ' h-24 resize-y py-2 leading-relaxed'}

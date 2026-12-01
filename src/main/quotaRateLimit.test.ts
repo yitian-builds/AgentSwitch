@@ -30,17 +30,6 @@ vi.mock('electron', () => ({
   safeStorage: {}
 }))
 
-vi.mock('./security/claudeQuotaGuard', () => ({
-  withClaudeQuotaGuard: (_id: string, signal: AbortSignal, run: (request: (
-    url: string, headers: Record<string, string>, body?: string
-  ) => Promise<unknown>) => Promise<unknown>) => run(async (url, headers, body) => {
-    const response = await fetchMock(url, { headers, method: body ? 'POST' : 'GET', body, signal })
-    const normalized: Record<string, string> = {}
-    response.headers?.forEach((value: string, key: string) => { normalized[key.toLowerCase()] = value })
-    return { status: response.status, text: await response.text(), headers: normalized }
-  })
-}))
-
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn: (...args: unknown[]) => spawnMock(...args)

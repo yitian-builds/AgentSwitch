@@ -1,7 +1,3 @@
-import { parseUpstream } from './security/upstreamDialer'
-import { claudeSecurityPolicy, migrateLegacyClaudeSecurity, validateClaudeSecurityPolicy, type ExitBaseline } from '@shared/claudeSecurity'
-import { claudeSecurityManager } from './security/guardSessionManager'
-import { isOfficialBase, sameBaseline, type PreflightInput } from './security/preflight'
 import type { RateLimitState } from '@shared/rateLimit'
 import { app } from 'electron'
 import { execFile, spawnSync } from 'node:child_process'
@@ -156,7 +152,7 @@ const managedDir = (id: ProfileId, kind: ProfileKind): string =>
 const profileDirEnv = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', gemini: 'HOME', reasonix: 'REASONIX_HOME', kiro: 'KIRO_HOME' } as const
 
 export function resolveProfileDir(cfg: ProfileConfig): string {
-  if (cfg.apiKey && (cfg.kind === 'kiro' || cfg.kind === 'claude')) return managedDir(cfg.id, cfg.kind)
+  if (cfg.kind === 'kiro' && cfg.apiKey) return managedDir(cfg.id, 'kiro')
   const dir = expandHome(cfg.extraEnv?.[profileDirEnv[cfg.kind]] || cfg.configDir)
   return cfg.kind === 'claude' && safeRealpath(dir) === safeRealpath(realHome) ? join(realHome, '.claude') : dir
 }
@@ -284,7 +280,7 @@ export function claudeDirs(): string[] {
 const hasAgySetup = (home: string): boolean =>
   agyKeychainItem(home) !== null || existsSync(join(home, '.gemini', 'antigravity-cli'))
 
-const MIGRATIONS = ['agy-import', 'claude-auth-login', 'kiro-import', 'claude-dynamic-default']
+const MIGRATIONS = ['agy-import', 'claude-auth-login', 'kiro-import']
 
 /** true when this run created the account store (a brand-new install). */
 export let firstRun = false
@@ -340,13 +336,6 @@ export function initProfiles(): void {
     }
     done.add('kiro-import')
   }
-  if (!done.has('claude-dynamic-default')) {
-    for (const p of store.profiles) {
-      const migrated = migrateLegacyClaudeSecurity(p)
-      if (migrated && migrated !== p.claudeSecurity) p.claudeSecurity = migrated
-    }
-    done.add('claude-dynamic-default')
-  }
   store.migrations = [...done]
   persist()
 }
@@ -356,10 +345,8 @@ const withDefaults = (p: ProfileConfig): ProfileConfig => {
   // Apply the same pinned-directory constraint to older Reasonix records as to settings edits.
   if (p.kind === 'reasonix') delete extraEnv.REASONIX_HOME
   if (p.kind === 'kiro') delete extraEnv.KIRO_API_KEY
-  const { claudeSecurity, ...base } = p
   return {
-    ...base,
-    ...(p.kind === 'claude' && claudeSecurity ? { claudeSecurity } : {}),
+    ...p,
     defaultModel: p.defaultModel ?? '',
     autoApprove: resolvePermissionMode(p.kind, p.autoApprove),
     ...(getProviderCapabilities(p.kind).supportsInteractiveTransport
@@ -587,16 +574,6 @@ export function updateProfile(id: ProfileId, patch: Partial<ProfileConfig>): Pro
   if (!getProviderCapabilities(cur.kind).supportsInteractiveTransport) delete rest.agyTransport
   else if (rest.agyTransport !== undefined && rest.agyTransport !== 'acp') rest.agyTransport = 'print'
   delete rest.apiKey
-  if (cur.kind !== 'claude') delete rest.claudeSecurity
-  else if (Object.hasOwn(rest, 'claudeSecurity')) {
-    if (!rest.claudeSecurity) throw new Error('Missing Claude security policy')
-    validateClaudeSecurityPolicy(cur, rest.claudeSecurity)
-    if (rest.claudeSecurity.upstreamProxyUrl?.trim()) parseUpstream(rest.claudeSecurity.upstreamProxyUrl.trim())
-    const existing = claudeSecurityPolicy(cur).baseline
-    if (existing.locked && !sameBaseline(existing, rest.claudeSecurity.baseline)) {
-      throw new Error('Confirm a replacement baseline through Claude Guard')
-    }
-  }
   if (cur.kind === 'reasonix') {
     delete rest.loginCommand
     if (rest.extraEnv) {
@@ -632,10 +609,6 @@ export function resetProfile(id: ProfileId): ProfileConfig {
 /** Removes the account and any credential file owned by AgentSwitch. */
 export function removeProfile(id: ProfileId): void {
   const cfg = store.profiles.find((p) => p.id === id)
-  if (cfg?.kind === 'claude') {
-    claudeSecurityManager.stopProfile(id)
-    cleanClaudeHostConflicts.delete(id)
-  }
   if (cfg?.kind === 'reasonix') {
     removeReasonixKey({
       dir: expandHome(cfg.configDir),
@@ -962,9 +935,7 @@ export function cliVersion(kind: ProfileKind, force = false): Promise<string | n
   versionCache.delete(kind)
   const base = getBaseEnv()
   delete base.KIRO_API_KEY
-  const env = kind === 'gemini' ? { ...base, AGY_CLI_DISABLE_AUTO_UPDATE: '1' } :
-    kind === 'kiro' ? { ...base, ...KIRO_PRIVACY_ENV } :
-      kind === 'claude' ? { HOME: realHome, PATH: base.PATH, DISABLE_AUTOUPDATER: '1' } : base
+  const env = kind === 'gemini' ? { ...base, AGY_CLI_DISABLE_AUTO_UPDATE: '1' } : kind === 'kiro' ? { ...base, ...KIRO_PRIVACY_ENV } : base
   const request = new Promise<string | null>((res) => {
     const child = execFile(bin, ['--version'], { env, timeout: 8000 }, (err, stdout) => {
       if (err) return res(null)
@@ -1228,102 +1199,6 @@ export function buildSpawnSpec(id: ProfileId, mode: Exclude<PtyMode, 'install'>,
   // Non-login, no rc files: PATH already resolved from the real login shell,
   // and an isolated HOME must not pick up a half-working ~/.zshrc.
   return { shell: SHELL, args: ['-fc', cmd], env, cwd, injected }
-}
-
-const cleanClaudeHostConflicts = new Set<ProfileId>()
-
-export function cleanClaudeConflicts(id: ProfileId): void {
-  const cfg = getConfig(id)
-  if (cfg.kind !== 'claude') throw new Error('Expected a Claude account')
-  const extraEnv = { ...cfg.extraEnv }
-  if (cfg.apiKey?.provider === 'deepseek' || cfg.apiKey?.provider === 'custom' ||
-    (extraEnv.ANTHROPIC_BASE_URL && !isOfficialBase(extraEnv.ANTHROPIC_BASE_URL))) delete extraEnv.ANTHROPIC_BASE_URL
-  delete extraEnv.CLAUDE_CODE_OAUTH_TOKEN
-  delete extraEnv.NO_PROXY
-  delete extraEnv.no_proxy
-  updateProfile(id, { extraEnv })
-  cleanClaudeHostConflicts.add(id)
-}
-
-export function saveClaudeBaseline(id: ProfileId, baseline: ExitBaseline): void {
-  const cfg = getConfig(id)
-  if (cfg.kind !== 'claude') throw new Error('Expected a Claude account')
-  const policy = { ...claudeSecurityPolicy(cfg), baseline }
-  validateClaudeSecurityPolicy(cfg, policy)
-  const index = store.profiles.findIndex((p) => p.id === id)
-  const previous = store.profiles[index]
-  store.profiles[index] = { ...previous, claudeSecurity: policy }
-  try { persist() } catch (error) {
-    store.profiles[index] = previous
-    throw error
-  }
-  if (baseline.locked) claudeSecurityManager.applyBaseline(id, baseline)
-}
-
-function claudeLaunchSettings(configDir: string, cwd: string): NonNullable<PreflightInput['settings']> {
-  const paths = new Set([join(configDir, 'settings.json')])
-  const managed = process.platform === 'darwin' ? '/Library/Application Support/ClaudeCode' :
-    process.platform === 'win32' ? join(process.env.ProgramFiles ?? 'C:\\Program Files', 'ClaudeCode') : '/etc/claude-code'
-  paths.add(join(managed, 'managed-settings.json'))
-  const overrides = join(managed, 'managed-settings.d')
-  const settings: NonNullable<PreflightInput['settings']> = []
-  try {
-    for (const name of readdirSync(overrides).sort()) {
-      if (!name.startsWith('.') && name.endsWith('.json')) paths.add(join(overrides, name))
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') settings.push({ path: overrides, invalid: true })
-  }
-  const projectPaths = (dir: string): void => {
-    paths.add(join(dir, '.claude/settings.json'))
-    paths.add(join(dir, '.claude/settings.local.json'))
-  }
-  const realCwd = safeRealpath(cwd)
-  projectPaths(realCwd)
-  for (let root = realCwd; dirname(root) !== root; root = dirname(root)) {
-    if (!existsSync(join(root, '.git'))) continue
-    projectPaths(root)
-    break
-  }
-  for (const path of paths) {
-    try {
-      const stat = statSync(path)
-      if (!stat.isFile() || stat.size > 1024 * 1024) {
-        settings.push({ path, invalid: true })
-        continue
-      }
-      const value = JSON.parse(readFileSync(path, 'utf8'))
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        settings.push({ path, invalid: true })
-        continue
-      }
-      settings.push({ path, env: value.env, credentialHelper: !!(value.apiKeyHelper || value.policyHelper || value.forceLoginGatewayUrl) })
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') settings.push({ path, invalid: true })
-    }
-  }
-  return settings
-}
-
-export function claudeLaunchInput(id: ProfileId, mode: Exclude<PtyMode, 'install'>, context: { cwd?: string; args?: unknown; oauthQuota?: boolean }, command?: string): PreflightInput {
-  const cfg = getConfig(id)
-  if (cfg.kind !== 'claude') throw new Error('Expected a Claude account')
-  const configDir = safeRealpath(resolveProfileDir(cfg))
-  const spec = buildSpawnSpec(id, mode, command, false)
-  const cwd = context.cwd && existsSync(context.cwd) ? context.cwd : spec.cwd
-  return {
-    cfg,
-    env: { ...spec.env, HOME: realHome },
-    hostEnv: getBaseEnv(),
-    credentials: accountKeyEnv(cfg),
-    configDir,
-    systemDir: isSystemClaudeDir(configDir),
-    otherDirs: listConfigs().filter((other) => other.kind === 'claude' && other.id !== id)
-      .map((other) => safeRealpath(resolveProfileDir(other))).sort(),
-    launchContext: { mode, shell: spec.shell, args: spec.args, bin: kindBinaryPath('claude'), cwd, context },
-    settings: context.oauthQuota ? undefined : claudeLaunchSettings(configDir, cwd),
-    cleanHostConflicts: cleanClaudeHostConflicts.has(id)
-  }
 }
 
 export function envPreview(id: ProfileId, mode: PtyMode): EnvPreview {

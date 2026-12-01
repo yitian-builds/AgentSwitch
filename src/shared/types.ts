@@ -1,4 +1,3 @@
-import type { ClaudeSecurityPolicy } from './claudeSecurity'
 import type { Locale } from './i18n'
 import type { TranscriptEntry } from './transcript'
 import type { ReplyMarks } from './markers'
@@ -85,7 +84,6 @@ export interface KindState extends KindConfig {
 
 /** One account, persisted in userData/config.json. */
 export interface ProfileConfig {
-  claudeSecurity?: ClaudeSecurityPolicy
   id: ProfileId
   name: string
   kind: ProfileKind
@@ -747,15 +745,6 @@ export interface EnvPreview {
 }
 
 export const IPC = {
-  claudeSecurityList: 'claudeSecurity:list',
-  claudeSecurityChanged: 'claudeSecurity:changed',
-  claudeSecurityRunPreflight: 'claudeSecurity:runPreflight',
-  claudeSecurityOverride: 'claudeSecurity:override',
-  claudeSecurityRecover: 'claudeSecurity:recover',
-  claudeSecurityLockBaseline: 'claudeSecurity:lockBaseline',
-  claudeSecurityUnlockBaseline: 'claudeSecurity:unlockBaseline',
-  claudeSecurityCleanConflicts: 'claudeSecurity:cleanConflicts',
-  claudeSecurityStop: 'claudeSecurity:stop',
   themeGetSync: 'theme:getSync',
   themeSet: 'theme:set',
   themeChanged: 'theme:changed',
