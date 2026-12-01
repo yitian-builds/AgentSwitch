@@ -78,7 +78,7 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const conn = profile.apiKey
-  const security = claudeSecurityPolicy(form)
+  const security = form.kind === 'claude' ? claudeSecurityPolicy(form) : null
   const [modelsText, setModelsText] = useState((conn?.models ?? []).join('\n'))
   const [changingKey, setChangingKey] = useState(false)
 
@@ -133,7 +133,7 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
   }
 
   const unlockBaseline = async () => {
-    if (!window.confirm(t('guard.unlockConfirm'))) return
+    if (!security || !window.confirm(t('guard.unlockConfirm'))) return
     try {
       await window.agentswitch.claudeSecurity.unlockBaseline(profile.id)
       set('claudeSecurity', { ...security, baseline: {
@@ -338,7 +338,7 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
           </Field>
         </div>
         )}
-        {profile.kind === 'claude' && <details className="rounded-lg border border-editor-hairline p-3">
+        {profile.kind === 'claude' && security && <details className="rounded-lg border border-editor-hairline p-3">
           <summary className="cursor-pointer text-[13px] font-medium text-ink">{t('guard.title')}</summary>
           <div className="mt-3 space-y-3">
             <Field label={t('guard.preset')}>

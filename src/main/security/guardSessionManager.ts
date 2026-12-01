@@ -65,6 +65,7 @@ export class GuardSessionManager {
     hidden?: boolean
   } = {}): Promise<{ report: PreflightReport; plan?: LaunchSecurityPlan }> {
     let input = structuredClone(read())
+    if (input.cfg.kind !== 'claude') throw new Error('Expected a Claude account')
     let approval: LaunchSecurityPlan | undefined
     const initialPolicy = claudeSecurityPolicy(input.cfg)
     const sessionKey = opts.sessionKey ?? randomUUID()

@@ -349,8 +349,10 @@ const withDefaults = (p: ProfileConfig): ProfileConfig => {
   // Apply the same pinned-directory constraint to older Reasonix records as to settings edits.
   if (p.kind === 'reasonix') delete extraEnv.REASONIX_HOME
   if (p.kind === 'kiro') delete extraEnv.KIRO_API_KEY
+  const { claudeSecurity, ...base } = p
   return {
-    ...p,
+    ...base,
+    ...(p.kind === 'claude' && claudeSecurity ? { claudeSecurity } : {}),
     defaultModel: p.defaultModel ?? '',
     autoApprove: resolvePermissionMode(p.kind, p.autoApprove),
     ...(getProviderCapabilities(p.kind).supportsInteractiveTransport

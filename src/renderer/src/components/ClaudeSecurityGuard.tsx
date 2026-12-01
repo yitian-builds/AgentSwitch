@@ -10,7 +10,8 @@ const Sessions = createContext<GuardSessionSnapshot[]>([])
 export function ClaudeSecurityGuardProvider({ children }: { children: ReactNode }) {
   const [sessions, setSessions] = useState<GuardSessionSnapshot[]>([])
   useEffect(() => {
-    const api = window.agentswitch.claudeSecurity
+    const api = window.agentswitch?.claudeSecurity
+    if (!api) return
     let changed = false
     let mounted = true
     const unsubscribe = api.onChanged((next) => { changed = true; setSessions(next) })

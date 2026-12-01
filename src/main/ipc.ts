@@ -459,6 +459,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   ipcMain.handle(IPC.claudeSecurityList, () => claudeSecurityManager.list())
   ipcMain.handle(IPC.claudeSecurityRunPreflight, async (_e, id: unknown, key?: string) => {
     const pid = assertId(id)
+    if (getConfig(pid).kind !== 'claude') throw new Error('Expected a Claude account')
     if (key) {
       const launch = claudeSecurityManager.list().find((session) => session.sessionKey === key && session.profileId === pid)
       if (!launch) throw new Error('Unknown Claude security session')
@@ -478,6 +479,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   ipcMain.handle(IPC.claudeSecurityLockBaseline, (_e, id: unknown, observed: ExitProfile, mode?: BaselineMode) => {
     const pid = assertId(id)
     const cfg = getConfig(pid)
+    if (cfg.kind !== 'claude') throw new Error('Expected a Claude account')
     const exit = claudeSecurityManager.list().find((session) => session.profileId === pid &&
       session.exitProfile?.ip === observed?.ip && session.exitProfile?.probedAt === observed?.probedAt)?.exitProfile
     if (!exit || regionBlocked(exit)) throw new Error('No eligible Claude exit observation')
@@ -495,8 +497,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
 
   ipcMain.handle(IPC.claudeSecurityUnlockBaseline, (_e, id: unknown, confirmed: unknown) => {
     const pid = assertId(id)
+    const cfg = getConfig(pid)
+    if (cfg.kind !== 'claude') throw new Error('Expected a Claude account')
     if (confirmed !== true) throw new Error('Baseline unlock needs explicit confirmation')
-    const { baseline } = claudeSecurityPolicy(getConfig(pid))
+    const { baseline } = claudeSecurityPolicy(cfg)
     saveClaudeBaseline(pid, { mode: baseline.mode, locked: false, regionAllowlist: baseline.regionAllowlist })
     broadcast()
   })
@@ -509,12 +513,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     const cfg = getConfig(id)
     if (!ptyModeAllowed(cfg, req.mode)) throw new Error(t('apikey.noLogin'))
     const cwd = typeof req.cwd === 'string' && isAbsolute(req.cwd) ? req.cwd : undefined
-    const read = () => claudeLaunchInput(id, req.mode, { cwd }, req.command)
-    const guardKey = cfg.kind === 'claude' ? randomUUID() : undefined
-    const pending = new AbortController()
+    const isClaude = cfg.kind === 'claude'
+    const read = isClaude ? () => claudeLaunchInput(id, req.mode, { cwd }, req.command) : undefined
+    const guardKey = isClaude ? randomUUID() : undefined
+    const pending = isClaude ? new AbortController() : undefined
     try {
       let plan: LaunchSecurityPlan | undefined
-      if (guardKey) {
+      if (guardKey && read && pending) {
         pendingPtyGuards.get(id)?.abort()
         pendingPtyGuards.set(id, pending)
         const prepared = await claudeSecurityManager.prepare(read, () => cliVersion('claude'), {
@@ -523,24 +528,6 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
         pending.signal.throwIfAborted()
         if (!prepared.plan) throw new Error(t('guard.launchBlocked'))
         plan = prepared.plan
-      }
-      const spec = buildSpawnSpec(id, req.mode, req.command, true)
-      if (cwd) {
-        try {
-          if (statSync(cwd).isDirectory()) spec.cwd = cwd
-        } catch { /* moved or deleted: keep the home folder */ }
-      }
-      if (plan) {
-        spec.env = { ...plan.sanitizedEnv }
-        // Use the whitelist for diagnostics too, without showing session proxy credentials.
-        delete spec.injected.HTTP_PROXY
-        delete spec.injected.HTTPS_PROXY
-        delete spec.injected.http_proxy
-        delete spec.injected.https_proxy
-        delete spec.injected.ALL_PROXY
-        delete spec.injected.all_proxy
-        if (req.mode === 'shell') spec.args = ['-fi']
-        claudeSecurityManager.claim(plan, read())
       }
       if (req.mode === 'login') {
         const latest = getConfig(id)
@@ -554,6 +541,26 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
         clearAccountUsageCache(id, { keepStats: true })
         clearProfileKeychainCache(resolveProfileDir(latest))
         clearIsolatedCredentials(latest)
+      }
+      const spec = buildSpawnSpec(id, req.mode, req.command, true)
+      if (cwd) {
+        try {
+          if (statSync(cwd).isDirectory()) spec.cwd = cwd
+        } catch { /* moved or deleted: keep the home folder */ }
+      }
+      if (plan && read) {
+        spec.env = { ...plan.sanitizedEnv }
+        // Use the whitelist for diagnostics too, without showing session proxy credentials.
+        delete spec.injected.HTTP_PROXY
+        delete spec.injected.HTTPS_PROXY
+        delete spec.injected.http_proxy
+        delete spec.injected.https_proxy
+        delete spec.injected.ALL_PROXY
+        delete spec.injected.all_proxy
+        if (req.mode === 'shell') spec.args = ['-fi']
+        claudeSecurityManager.claim(plan, read())
+      }
+      if (req.mode === 'login') {
         const before = loginSignature(id)
         pauseAccountQuota(id, true)
         watchLogin(id, before)
@@ -569,7 +576,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
       if (guardKey && ptyGuards.get(id) === guardKey) ptyGuards.delete(id)
       throw error
     } finally {
-      if (pendingPtyGuards.get(id) === pending) pendingPtyGuards.delete(id)
+      if (pending && pendingPtyGuards.get(id) === pending) pendingPtyGuards.delete(id)
     }
   })
   let termSeq = 0

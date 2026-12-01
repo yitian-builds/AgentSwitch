@@ -121,6 +121,7 @@ export interface PreflightOptions {
 
 export async function runPreflight(sessionKey: string, input: PreflightInput, options: PreflightOptions) {
   const { cfg, env, hostEnv } = input
+  if (cfg.kind !== 'claude') throw new Error('Expected a Claude account')
   const providerKind = claudeProviderKind(cfg)
   const thirdParty = providerKind === 'third_party_compat'
   const policy = claudeSecurityPolicy(cfg)
