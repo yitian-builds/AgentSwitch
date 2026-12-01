@@ -63,6 +63,8 @@ export type PreflightReasonCode =
   | 'probe_failed'
   | 'region_blocked'
   | 'egress_unstable'
+  | 'dynamic_mode_skipped'
+  | 'baseline_disabled'
   | 'baseline_unlocked'
   | 'baseline_mismatch'
   | 'dependency_egress_probe_failed'
@@ -118,7 +120,14 @@ export interface ProbeAttempt {
   error?: string
 }
 
-export type LockDisabledReason = 'third_party' | 'no_ipv4' | 'blocked_region' | 'hard_failure' | 'unstable' | 'recheck_required'
+export type LockDisabledReason =
+  | 'third_party'
+  | 'baseline_disabled'
+  | 'no_ipv4'
+  | 'blocked_region'
+  | 'hard_failure'
+  | 'unstable'
+  | 'recheck_required'
 
 export interface PreflightCheckItem {
   id:
@@ -234,10 +243,23 @@ export function defaultPolicyForProfile(cfg: Pick<ProfileConfig, 'apiKey'>): Cla
   const kind = claudeProviderKind(cfg)
   return {
     enabled: true,
-    preset: kind === 'official_oauth' ? 'strict_official' : kind === 'official_api' ? 'balanced_official' : 'third_party_isolated',
+    preset: kind === 'third_party_compat' ? 'third_party_isolated' : 'balanced_official',
     upstreamProxyUrl: null,
-    baseline: { mode: kind === 'third_party_compat' ? 'disabled' : 'same_country', locked: false }
+    baseline: { mode: 'disabled', locked: false }
   }
+}
+
+export function migrateLegacyClaudeSecurity(cfg: Pick<ProfileConfig, 'kind' | 'apiKey' | 'claudeSecurity'>): ClaudeSecurityPolicy | undefined {
+  if (cfg.kind !== 'claude' || !cfg.claudeSecurity) return undefined
+  if (claudeProviderKind(cfg) === 'third_party_compat') return cfg.claudeSecurity
+  if (cfg.claudeSecurity.preset === 'strict_official' && cfg.claudeSecurity.baseline?.locked === false) {
+    return {
+      ...cfg.claudeSecurity,
+      preset: 'balanced_official',
+      baseline: { ...cfg.claudeSecurity.baseline, mode: 'disabled', locked: false }
+    }
+  }
+  return cfg.claudeSecurity
 }
 
 export function claudeSecurityPolicy(cfg: ProfileConfig): ClaudeSecurityPolicy {
@@ -257,7 +279,7 @@ export function validateClaudeSecurityPolicy(cfg: ProfileConfig, policy: ClaudeS
     throw new Error('Invalid Claude security policy')
   }
   if (defaults.preset === 'third_party_isolated' ? policy.preset !== defaults.preset :
-    !['strict_official', 'balanced_official'].includes(policy.preset) || !policy.enabled ||
+    !['strict_official', 'balanced_official', 'third_party_isolated'].includes(policy.preset) || !policy.enabled ||
     (policy.preset === 'strict_official' && policy.baseline.mode === 'disabled')) {
     throw new Error('Claude security preset is incompatible with this account')
   }

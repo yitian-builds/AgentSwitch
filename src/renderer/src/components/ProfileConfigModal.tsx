@@ -1,4 +1,4 @@
-import { BASELINE_MODES, claudeSecurityPolicy, type BaselineMode, type SecurityPreset } from '@shared/claudeSecurity'
+import { BASELINE_MODES, claudeProviderKind, claudeSecurityPolicy, type BaselineMode, type SecurityPreset } from '@shared/claudeSecurity'
 import { useApp } from '../state/AppContext'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { AutoApprove, EnvPreview, ProfileConfig, ProfileKind, ProfileState, PtyMode } from '@shared/types'
@@ -341,27 +341,36 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
         {profile.kind === 'claude' && security && <details className="rounded-lg border border-editor-hairline p-3">
           <summary className="cursor-pointer text-[13px] font-medium text-ink">{t('guard.title')}</summary>
           <div className="mt-3 space-y-3">
-            <Field label={t('guard.preset')}>
+            <Field label={t('guard.preset')} hint={t(`guard.presetHint.${security.preset}`)}>
               <select aria-label={t('guard.preset')} className={inputCls} value={security.preset}
-                onChange={(e) => set('claudeSecurity', { ...security, preset: e.target.value as SecurityPreset })}>
-                {(security.preset === 'third_party_isolated'
-                  ? ['third_party_isolated'] as const : ['strict_official', 'balanced_official'] as const)
+                onChange={(e) => {
+                  const preset = e.target.value as SecurityPreset
+                  const baseline = security.baseline.locked
+                    ? security.baseline
+                    : preset === 'strict_official'
+                      ? { ...security.baseline, mode: security.baseline.mode === 'disabled' ? 'same_country' as const : security.baseline.mode }
+                      : { ...security.baseline, mode: 'disabled' as const }
+                  set('claudeSecurity', { ...security, preset, baseline })
+                }}>
+                {(claudeProviderKind(form) === 'third_party_compat'
+                  ? ['third_party_isolated'] as const
+                  : ['balanced_official', 'strict_official', 'third_party_isolated'] as const)
                   .map((preset) => <option key={preset} value={preset}>{t(`guard.${preset}`)}</option>)}
               </select>
             </Field>
-            <Field label={t('guard.proxy')} hint={t('guard.proxyHelp')}>
+            {security.preset !== 'third_party_isolated' && <Field label={t('guard.proxy')} hint={t('guard.proxyHelp')}>
               <input aria-label={t('guard.proxy')} className={mono} spellCheck={false} type="password"
                 placeholder="socks5h://127.0.0.1:1080" value={security.upstreamProxyUrl ?? ''}
                 onChange={(e) => set('claudeSecurity', { ...security, upstreamProxyUrl: e.target.value || null })} />
-            </Field>
-            {security.preset !== 'third_party_isolated' && <Field label={t('guard.baseline')} hint={
+            </Field>}
+            {(security.preset === 'strict_official' || security.baseline.locked) && <Field label={t('guard.baseline')} hint={
               t(security.baseline.locked ? 'guard.baselineLocked' : 'guard.baselineUnlocked')
             }>
               <select aria-label={t('guard.baseline')} className={inputCls} disabled={security.baseline.locked}
                 value={security.baseline.mode} onChange={(e) => set('claudeSecurity', {
                   ...security, baseline: { ...security.baseline, mode: e.target.value as BaselineMode }
                 })}>
-                {BASELINE_MODES.filter((mode) => mode !== 'disabled' || security.preset === 'balanced_official')
+                {BASELINE_MODES.filter((mode) => mode !== 'disabled' || security.preset !== 'strict_official')
                   .map((mode) => <option key={mode} value={mode}>{t(`guard.${mode}`)}</option>)}
               </select>
               {security.baseline.locked &&

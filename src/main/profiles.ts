@@ -1,5 +1,5 @@
 import { parseUpstream } from './security/upstreamDialer'
-import { claudeSecurityPolicy, validateClaudeSecurityPolicy, type ExitBaseline } from '@shared/claudeSecurity'
+import { claudeSecurityPolicy, migrateLegacyClaudeSecurity, validateClaudeSecurityPolicy, type ExitBaseline } from '@shared/claudeSecurity'
 import { claudeSecurityManager } from './security/guardSessionManager'
 import { isOfficialBase, sameBaseline, type PreflightInput } from './security/preflight'
 import type { RateLimitState } from '@shared/rateLimit'
@@ -284,7 +284,7 @@ export function claudeDirs(): string[] {
 const hasAgySetup = (home: string): boolean =>
   agyKeychainItem(home) !== null || existsSync(join(home, '.gemini', 'antigravity-cli'))
 
-const MIGRATIONS = ['agy-import', 'claude-auth-login', 'kiro-import']
+const MIGRATIONS = ['agy-import', 'claude-auth-login', 'kiro-import', 'claude-dynamic-default']
 
 /** true when this run created the account store (a brand-new install). */
 export let firstRun = false
@@ -339,6 +339,13 @@ export function initProfiles(): void {
       })
     }
     done.add('kiro-import')
+  }
+  if (!done.has('claude-dynamic-default')) {
+    for (const p of store.profiles) {
+      const migrated = migrateLegacyClaudeSecurity(p)
+      if (migrated && migrated !== p.claudeSecurity) p.claudeSecurity = migrated
+    }
+    done.add('claude-dynamic-default')
   }
   store.migrations = [...done]
   persist()

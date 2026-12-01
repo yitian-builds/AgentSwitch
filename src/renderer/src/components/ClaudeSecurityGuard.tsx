@@ -7,8 +7,8 @@ import { IconLock } from './icons'
 
 const Sessions = createContext<GuardSessionSnapshot[]>([])
 
-export function ClaudeSecurityGuardProvider({ children }: { children: ReactNode }) {
-  const [sessions, setSessions] = useState<GuardSessionSnapshot[]>([])
+export function ClaudeSecurityGuardProvider({ children, initialSessions = [] }: { children: ReactNode; initialSessions?: GuardSessionSnapshot[] }) {
+  const [sessions, setSessions] = useState<GuardSessionSnapshot[]>(initialSessions)
   useEffect(() => {
     const api = window.agentswitch?.claudeSecurity
     if (!api) return
@@ -88,6 +88,8 @@ export function checkMessage(check: PreflightCheckItem): string {
     case 'egress_unstable': return data?.secondaryIpv4 || data?.secondaryIpv6 ? t('guard.egressMismatch', {
       first: exit, second: [data.secondaryCountry, data.secondaryIpv4 ?? data.secondaryIpv6].filter(Boolean).join(' · ')
     }) : t('guard.secondProbeFailed', { detail })
+    case 'dynamic_mode_skipped': return t('guard.dynamicModeSkipped')
+    case 'baseline_disabled': return t('guard.baselineDisabled')
     case 'baseline_unlocked': return t('guard.baselineMissing', { exit })
     case 'baseline_mismatch': return t('guard.baselineMismatch', { expected: data?.expectedBaseline || t('guard.noBaselineData'), exit })
     case 'dependency_egress_probe_failed': return t('guard.dependencyProbe')
@@ -177,11 +179,13 @@ export function ClaudeSecurityDecision() {
   const pending = useContext(Sessions).find((session) => session.state === 'BLOCKED' || session.state === 'NEEDS_OVERRIDE')
   const { run, busy, error } = useGuardAction(pending?.sessionKey)
   if (!pending) return null
-  const api = window.agentswitch.claudeSecurity
-  const retry = () => api.runPreflight(pending.profileId, pending.sessionKey)
-  const close = () => { void run(() => api.stop(pending.sessionKey)) }
+  const api = () => window.agentswitch.claudeSecurity
+  const retry = () => api().runPreflight(pending.profileId, pending.sessionKey)
+  const close = () => { void run(() => api().stop(pending.sessionKey)) }
   const report = pending.lastReport
   const anomalies = report?.checks.filter((check) => check.outcome === 'fail' || check.outcome === 'warn') ?? []
+  const showLock = !!report && pending.providerKind !== 'third_party_compat' && pending.baseline.mode !== 'disabled' &&
+    report.diagnostics.baseline.mode !== 'disabled'
   return (
     <Modal onClose={close} width={510}>
       <div className="space-y-4 p-5">
@@ -201,24 +205,24 @@ export function ClaudeSecurityDecision() {
         </ul>
         {report && <GuardDetectionDetails key={`${report.sessionKey}:${report.completedAt}`} report={report} />}
         {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-        {report && pending.providerKind !== 'third_party_compat' && !report.canLockCurrentEgress && (
+        {showLock && !report.canLockCurrentEgress && (
           <p className="text-xs text-ink-3">{t(`guard.lockReason.${report.lockDisabledReason ?? 'recheck_required'}`)}</p>
         )}
         <div className="flex flex-nowrap items-center justify-end gap-2">
           <button type="button" className={btnGhost + ' shrink-0 whitespace-nowrap'} onClick={close}>{t('common.cancel')}</button>
           {anomalies.some((check) => check.actionHint === 'clean_base_url') &&
             <button type="button" className={btnSecondary + ' shrink-0 whitespace-nowrap'} disabled={busy} onClick={() => void run(async () => {
-              await api.cleanConflicts(pending.profileId)
+              await api().cleanConflicts(pending.profileId)
               await retry()
             })}>{t('guard.clean')}</button>}
-          {report && pending.providerKind !== 'third_party_compat' &&
+          {showLock &&
             <LockCurrentExit report={report} busy={busy} showReason={false} onLock={() => void run(async () => {
               if (await lockExit(pending)) await retry()
             })} />}
           <button type="button" className={btnSecondary + ' shrink-0 whitespace-nowrap'} disabled={busy} onClick={() => void run(retry)}>{t('guard.retry')}</button>
           {pending.state === 'NEEDS_OVERRIDE' &&
             <button type="button" className={btnPrimary + ' shrink-0 whitespace-nowrap'} disabled={busy}
-              onClick={() => void run(() => api.override(pending.sessionKey))}>{t('guard.override')}</button>}
+              onClick={() => void run(() => api().override(pending.sessionKey))}>{t('guard.override')}</button>}
         </div>
       </div>
     </Modal>
@@ -253,7 +257,7 @@ export function ClaudeGuardPill({ threadId, profileIds }: { threadId?: string; p
             {session.proxyAuthFallbackRisk && <p className="text-warn">{t('guard.authRisk')}</p>}
             {session.lastReport?.checks.filter((check) => check.outcome === 'warn').map((check) =>
               <p key={check.id} className="text-warn" >{checkMessage(check)}</p>)}
-            {session.providerKind !== 'third_party_compat' &&
+            {session.providerKind !== 'third_party_compat' && session.baseline.mode !== 'disabled' &&
               <LockCurrentExit report={session.lastReport} busy={busy || session.state !== 'ARMED_ACTIVE'} onLock={() => void run(() => lockExit(session))} />}
           </div>)}
           {error && <p role="alert" className="text-danger">{error}</p>}
@@ -280,7 +284,7 @@ function TrippedGuard({ session }: { session: GuardSessionSnapshot }) {
       <div className="font-semibold">{session.profileName} · {t('guard.tripped')}{reason && ` · ${t(`guard.${reason}`)}`}</div>
       <div>{error || t('guard.tripHelp')}</div>
     </div>
-    {session.providerKind !== 'third_party_compat' &&
+    {session.providerKind !== 'third_party_compat' && session.baseline.mode !== 'disabled' &&
       <LockCurrentExit report={session.lastReport} busy={busy || session.state === 'RECOVERING'} showReason={false} onLock={() => void run(() => lockExit(session))} />}
     <button type="button" className={btnSecondary + ' shrink-0 whitespace-nowrap'} disabled={busy || session.state === 'RECOVERING'}
       onClick={() => void run(() => window.agentswitch.claudeSecurity.recover(session.sessionKey))}>{t('guard.recover')}</button>

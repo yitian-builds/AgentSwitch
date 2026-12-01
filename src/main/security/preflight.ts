@@ -142,7 +142,8 @@ export function reportWithChecks(report: Omit<PreflightReport, 'canLockCurrentEg
   const regionDenied = exitProfile && regionBlocked(exitProfile)
   const otherBlock = checks.some(({ severity, outcome, reasonCode, id }) => severity === 'hard' && outcome === 'fail' &&
     (id !== 'exit_baseline_match' || (reasonCode !== 'baseline_unlocked' && reasonCode !== 'baseline_mismatch')))
-  const lockDisabledReason = overrideLockReason ?? (providerKind === 'third_party_compat' ? 'third_party' :
+  const lockDisabledReason = overrideLockReason ?? (providerKind === 'third_party_compat' || report.preset === 'third_party_isolated' ? 'third_party' :
+    baseline.mode === 'disabled' ? 'baseline_disabled' :
     regionDenied ? 'blocked_region' :
       !exitProfile || isIP(exitProfile.ip) !== 4 || !/^[A-Z]{2}$/.test(exitProfile.country) || exitProfile.country === 'XX'
         ? otherBlock && !checks.some(({ id }) => id === 'exit_probe_and_region') ? 'hard_failure' : 'no_ipv4' :
@@ -172,6 +173,7 @@ export async function probeEgress(upstream: Upstream, options: Pick<PreflightOpt
   }
   const { probe, signal } = options
   const thirdParty = providerKind === 'third_party_compat'
+  const strictBaseline = !thirdParty && policy.preset === 'strict_official' && policy.baseline.mode !== 'disabled'
   const observation = (enrich: boolean): Promise<DetailedExit> => {
     const started = performance.now()
     return probe.exitDetailed(upstream, signal, enrich).catch((error: unknown) => {
@@ -180,54 +182,61 @@ export async function probeEgress(upstream: Upstream, options: Pick<PreflightOpt
     })
   }
   const [primary, secondary, leaks] = await Promise.all([
-    observation(true), observation(false), probe.leaks(upstream, signal)
+    observation(true), strictBaseline ? observation(false) : Promise.resolve(null), probe.leaks(upstream, signal)
   ])
   signal.throwIfAborted()
   const first = primary.profile
-  const second = secondary.profile
+  const second = secondary?.profile ?? null
   const detectedRegion = !thirdParty && !!first && regionBlocked(first)
   const exitData = { ...exitEvidence(first), durationMs: primary.durationMs, attempts: primary.attempts }
-  const otherExit = {
+  const otherExit = secondary ? {
     ...exitEvidence(first), durationMs: secondary.durationMs, attempts: secondary.attempts,
     secondaryIpv4: second && isIP(second.ip) === 4 ? second.ip : undefined,
     secondaryIpv6: second && isIP(second.ip) === 6 ? second.ip : undefined, secondaryCountry: second?.country
-  }
+  } : undefined
   let dependency: PreflightReasonCode | undefined
   if (!first) {
     const reason = attemptDetails(primary.attempts)
     add('exit_probe_and_region', 'hard', 'fail', 'probe_failed', `Exit probe failed (${reason})`, { ...exitData, errorDetail: reason })
     dependency = 'dependency_egress_probe_failed'
-    add('exit_stability', 'info', 'skipped', dependency, 'Primary exit observation is unavailable', otherExit)
+    add('exit_stability', 'info', 'skipped', strictBaseline ? dependency : 'dynamic_mode_skipped',
+      strictBaseline ? 'Primary exit observation is unavailable' : 'Dual-tunnel consistency check is skipped in dynamic mode', otherExit)
   } else if (detectedRegion) {
     add('exit_probe_and_region', 'hard', 'fail', 'region_blocked', `Exit region ${first.country} is blocked`, exitData)
     dependency = 'dependency_region_blocked'
-    add('exit_stability', 'info', 'skipped', dependency, 'Exit region is blocked', otherExit)
+    add('exit_stability', 'info', 'skipped', strictBaseline ? dependency : 'dynamic_mode_skipped',
+      strictBaseline ? 'Exit region is blocked' : 'Dual-tunnel consistency check is skipped in dynamic mode', otherExit)
   } else {
     add('exit_probe_and_region', 'hard', 'pass', 'ok', 'Exit region accepted', exitData)
-    if (!second || first.ip !== second.ip || first.country !== second.country) {
-      dependency = 'dependency_egress_unstable'
-      const reason = !second ? attemptDetails(secondary.attempts) : undefined
-      add('exit_stability', 'hard', 'fail', 'egress_unstable', !second ? `Second exit probe failed (${reason})` :
+    if (!strictBaseline) {
+      add('exit_stability', 'info', 'skipped', 'dynamic_mode_skipped', 'Dual-tunnel consistency check is skipped in dynamic mode')
+    } else if (!second || first.ip !== second.ip || first.country !== second.country) {
+      const reason = !second ? attemptDetails(secondary?.attempts ?? []) : undefined
+      add('exit_stability', 'info', 'warn', 'egress_unstable', !second ? `Second exit probe failed (${reason})` :
         `Independent tunnels disagree (${first.country} · ${first.ip} vs ${second.country} · ${second.ip})`,
         { ...otherExit, errorDetail: reason })
     } else {
-      add('exit_stability', 'hard', 'pass', 'ok', 'Independent tunnels report the same exit', otherExit)
+      add('exit_stability', 'info', 'pass', 'ok', 'Independent tunnels report the same exit', otherExit)
     }
   }
 
-  if (dependency) {
-    add('exit_baseline_match', 'info', 'skipped', dependency, 'Baseline comparison requires a verified stable exit')
-  } else if (first && !thirdParty) {
+  if (!thirdParty) {
     const baseline = policy.baseline
-    const expected = baseline.mode === 'region_allowlist' ? baseline.regionAllowlist?.join(', ') :
-      baseline.mode === 'disabled' ? undefined : egressLabel({ ip: baseline.ip ?? '', city: baseline.city, country: baseline.country ?? '' })
-    const evidence = { ...exitEvidence(first), expectedBaseline: expected }
-    if (policy.preset === 'strict_official' && !baseline.locked) {
-      add('exit_baseline_match', 'hard', 'fail', 'baseline_unlocked', `Exit baseline is not locked (${egressLabel(first)})`, evidence, 'lock_baseline')
-    } else if (!baselineMatches(baseline, first, initialExit ?? first)) {
-      add('exit_baseline_match', 'hard', 'fail', 'baseline_mismatch',
-        `Exit differs from the baseline (expected ${expected || baseline.mode}, measured ${egressLabel(first)})`, evidence, 'lock_baseline')
-    } else add('exit_baseline_match', 'hard', 'pass', 'ok', 'Exit matches the baseline', evidence)
+    if (baseline.mode === 'disabled') {
+      add('exit_baseline_match', 'info', 'skipped', 'baseline_disabled', 'Exit baseline comparison is disabled')
+    } else if (dependency) {
+      add('exit_baseline_match', 'info', 'skipped', dependency, 'Baseline comparison requires a verified exit')
+    } else if (first) {
+      const expected = baseline.mode === 'region_allowlist' ? baseline.regionAllowlist?.join(', ') :
+        egressLabel({ ip: baseline.ip ?? '', city: baseline.city, country: baseline.country ?? '' })
+      const evidence = { ...exitEvidence(first), expectedBaseline: expected }
+      if (policy.preset === 'strict_official' && !baseline.locked) {
+        add('exit_baseline_match', 'hard', 'fail', 'baseline_unlocked', `Exit baseline is not locked (${egressLabel(first)})`, evidence, 'lock_baseline')
+      } else if (!baselineMatches(baseline, first, initialExit ?? first)) {
+        add('exit_baseline_match', 'hard', 'fail', 'baseline_mismatch',
+          `Exit differs from the baseline (expected ${expected || baseline.mode}, measured ${egressLabel(first)})`, evidence, 'lock_baseline')
+      } else add('exit_baseline_match', 'hard', 'pass', 'ok', 'Exit matches the baseline', evidence)
+    }
   }
 
   const { ipv6Status, dnsStatus } = leaks
@@ -323,12 +332,13 @@ export async function runPreflight(sessionKey: string, input: PreflightInput, op
     })
   }
 
+  const isolationOnly = thirdParty || policy.preset === 'third_party_isolated'
   const proxyFrom = (source: Record<string, string>): string | undefined =>
     source.https_proxy || source.HTTPS_PROXY || source.http_proxy || source.HTTP_PROXY || source.all_proxy || source.ALL_PROXY
-  const proxyUrl = policy.upstreamProxyUrl?.trim() || (!thirdParty ? proxyFrom(cfg.extraEnv) || proxyFrom(env) : '')
+  const proxyUrl = !isolationOnly ? (policy.upstreamProxyUrl?.trim() || proxyFrom(cfg.extraEnv) || proxyFrom(env)) : ''
   try {
     if (proxyUrl && policy.enabled) upstream = parseUpstream(proxyUrl)
-    if (!thirdParty && !upstream) throw new Error('Missing upstream proxy')
+    if (!isolationOnly && !upstream) throw new Error('Missing upstream proxy')
     const bypass = envSources.some((source) => [source.NO_PROXY, source.no_proxy].some((value) =>
       value?.split(/[\s,]+/).some((entry) => /\*|anthropic\.com|claude\.ai/i.test(entry))))
     const legacy = upstream?.scheme === 'socks5'

@@ -272,4 +272,37 @@ describe('Non-Claude isolation from Claude Security Guard', () => {
     expect(prepareSpy).not.toHaveBeenCalled()
     prepareSpy.mockRestore()
   })
+
+  it('migrates persisted unlocked strict_official Claude profiles to dynamic mode while preserving locked ones', () => {
+    const unlockedDir = join(userData, 'profiles', 'claude-unlocked')
+    const lockedDir = join(userData, 'profiles', 'claude-locked')
+    const unlocked = fixture('claude', unlockedDir, {
+      id: 'claude-unlocked',
+      claudeSecurity: {
+        enabled: true,
+        preset: 'strict_official',
+        upstreamProxyUrl: null,
+        baseline: { mode: 'same_country', locked: false }
+      }
+    })
+    const locked = fixture('claude', lockedDir, {
+      id: 'claude-locked',
+      claudeSecurity: {
+        enabled: true,
+        preset: 'strict_official',
+        upstreamProxyUrl: null,
+        baseline: { mode: 'same_country', locked: true, country: 'US' }
+      }
+    })
+    init(unlocked, locked)
+
+    expect(profiles.getConfig('claude-unlocked').claudeSecurity).toMatchObject({
+      preset: 'balanced_official',
+      baseline: { mode: 'disabled', locked: false }
+    })
+    expect(profiles.getConfig('claude-locked').claudeSecurity).toMatchObject({
+      preset: 'strict_official',
+      baseline: { mode: 'same_country', locked: true, country: 'US' }
+    })
+  })
 })

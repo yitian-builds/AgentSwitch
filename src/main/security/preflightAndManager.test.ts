@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { claudeSecurityPolicy, defaultPolicyForProfile, sanitizeDiagnostics, type ExitProfile, type PreflightReport } from '@shared/claudeSecurity'
+import {
+  claudeSecurityPolicy, defaultPolicyForProfile, migrateLegacyClaudeSecurity, sanitizeDiagnostics,
+  type ExitProfile, type PreflightReport
+} from '@shared/claudeSecurity'
 import type { ProfileConfig } from '@shared/types'
 import { createProbe, exitTimezone, type DetailedExit, type LeakProbeResult } from './exitProbe'
 import { GuardSessionManager } from './guardSessionManager'
@@ -17,9 +20,18 @@ const exit = (overrides: Partial<ExitProfile> = {}): ExitProfile => ({
   asn: 'AS1234', timezone: 'America/Los_Angeles', source: 'mock', probedAt: 123, ...overrides
 })
 
+function dynamicInput(overrides: Partial<PreflightInput> = {}): PreflightInput {
+  return {
+    cfg: { ...cfg },
+    env: { HOME: '/home/user', PATH: '/usr/bin', ALL_PROXY: 'socks5://127.0.0.1:1080' },
+    credentials: {}, hostEnv: {}, configDir: cfg.configDir, systemDir: false, otherDirs: [], launchContext: null,
+    ...overrides
+  }
+}
+
 function input(overrides: Partial<PreflightInput> = {}): PreflightInput {
   return {
-    cfg: { ...cfg, claudeSecurity: { ...defaultPolicyForProfile(cfg),
+    cfg: { ...cfg, claudeSecurity: { ...defaultPolicyForProfile(cfg), preset: 'strict_official',
       baseline: { mode: 'same_country', locked: true, country: 'US' }
     } },
     env: { HOME: '/home/user', PATH: '/usr/bin', ALL_PROXY: 'socks5://127.0.0.1:1080' },
@@ -45,10 +57,44 @@ function manager(platform: NodeJS.Platform = 'linux') {
 afterEach(() => { for (const instance of managers.splice(0)) instance.stopAll(); vi.useRealTimers() })
 
 describe('Claude preflight', () => {
-  it('selects the provider-specific presets', () => {
-    expect(defaultPolicyForProfile(cfg).preset).toBe('strict_official')
-    expect(defaultPolicyForProfile({ apiKey: { provider: 'official' } }).preset).toBe('balanced_official')
-    expect(defaultPolicyForProfile({ apiKey: { provider: 'deepseek' } }).preset).toBe('third_party_isolated')
+  it('defaults official accounts to seamless dynamic guard and isolates third-party gateways', () => {
+    expect(defaultPolicyForProfile(cfg)).toMatchObject({ preset: 'balanced_official', baseline: { mode: 'disabled', locked: false } })
+    expect(defaultPolicyForProfile({ apiKey: { provider: 'official' } })).toMatchObject({ preset: 'balanced_official', baseline: { mode: 'disabled', locked: false } })
+    expect(defaultPolicyForProfile({ apiKey: { provider: 'deepseek' } })).toMatchObject({ preset: 'third_party_isolated', baseline: { mode: 'disabled', locked: false } })
+  })
+
+  it('starts a new official profile seamlessly without baseline lock or duplicate tunnel probe', async () => {
+    const { instance, probe } = manager()
+    const data = dynamicInput()
+    const { report, plan } = await instance.prepare(() => data, version)
+    expect(report.state).toBe('ARMED_ACTIVE')
+    expect(plan?.guardPort).toEqual(expect.any(Number))
+    expect(probe.exitDetailed).toHaveBeenCalledTimes(1)
+    expect(check(report, 'exit_probe_and_region')?.outcome).toBe('pass')
+    expect(check(report, 'exit_stability')).toMatchObject({ outcome: 'skipped', reasonCode: 'dynamic_mode_skipped' })
+    expect(check(report, 'exit_baseline_match')).toMatchObject({ outcome: 'skipped', reasonCode: 'baseline_disabled' })
+    expect(report.canLockCurrentEgress).toBe(false)
+    expect(report.lockDisabledReason).toBe('baseline_disabled')
+  })
+
+  it('migrates legacy unlocked strict_official profiles to dynamic mode while preserving locked baselines', async () => {
+    const legacyUnlocked: ProfileConfig = {
+      ...cfg,
+      claudeSecurity: { enabled: true, preset: 'strict_official', upstreamProxyUrl: null, baseline: { mode: 'same_country', locked: false } }
+    }
+    const migrated = migrateLegacyClaudeSecurity(legacyUnlocked)
+    expect(migrated).toMatchObject({ preset: 'balanced_official', baseline: { mode: 'disabled', locked: false } })
+
+    const legacyLocked: ProfileConfig = {
+      ...cfg,
+      claudeSecurity: { enabled: true, preset: 'strict_official', upstreamProxyUrl: null, baseline: { mode: 'same_country', locked: true, country: 'US' } }
+    }
+    expect(migrateLegacyClaudeSecurity(legacyLocked)).toEqual(legacyLocked.claudeSecurity)
+
+    const { instance, probe } = manager()
+    const { report } = await instance.prepare(() => dynamicInput({ cfg: { ...legacyUnlocked, claudeSecurity: migrated } }), version, { preview: true })
+    expect(report.state).toBe('ARMED_ACTIVE')
+    expect(probe.exitDetailed).toHaveBeenCalledTimes(1)
   })
 
   it('blocks old shared Keychain access in strict mode and requires confirmation in balanced mode', async () => {
@@ -272,12 +318,12 @@ describe('Stage 2 evidence and locking', () => {
     ['unlocked', true, 'baseline_unlocked'],
     ['mismatch', true, 'baseline_mismatch'],
     ['region', false, 'dependency_region_blocked'],
-    ['drift', false, 'dependency_egress_unstable'],
+    ['drift', false, 'baseline_unlocked'],
     ['stage0', false, undefined]
   ] as const)('enforces the report and persistence gate for %s', async (scenario, allowed, reason) => {
     const { instance, probe } = manager()
     const data = input()
-    if (scenario === 'unlocked') data.cfg.claudeSecurity!.baseline.locked = false
+    if (scenario === 'unlocked' || scenario === 'drift') data.cfg.claudeSecurity!.baseline.locked = false
     if (scenario === 'mismatch') data.cfg.claudeSecurity!.baseline.country = 'SG'
     if (scenario === 'stage0') data.otherDirs.push(data.configDir)
     if (scenario === 'region') probe.exitDetailed.mockResolvedValueOnce({ profile: exit({ country: 'HK' }), durationMs: 12, attempts: [] })
@@ -287,6 +333,10 @@ describe('Stage 2 evidence and locking', () => {
     await vi.waitFor(() => expect(instance.list()[0]?.state).toBe('BLOCKED'))
     const report = instance.list()[0].lastReport!
     expect(check(report, 'exit_baseline_match')?.reasonCode).toBe(reason)
+    if (scenario === 'drift') {
+      expect(check(report, 'exit_stability')).toMatchObject({ outcome: 'warn', reasonCode: 'egress_unstable' })
+      expect(report.lockDisabledReason).toBe('unstable')
+    }
     expect(report.canLockCurrentEgress).toBe(allowed)
     const observed = report.exitProfile ?? exit()
     expect(instance.lockObservation(cfg.id, observed)).toEqual(allowed ? observed : undefined)
@@ -356,6 +406,68 @@ describe('Claude Guard sessions', () => {
     } finally { kill.mockRestore() }
   })
 
+  it('allows free proxy switching across supported regions in dynamic mode without tripping active tunnels', async () => {
+    const { instance, probe } = manager()
+    const data = dynamicInput()
+    probe.exitDetailed.mockResolvedValueOnce({ profile: exit({ ip: '1.1.1.1', country: 'US', city: 'Los Angeles' }), durationMs: 12, attempts: [] })
+    const { plan } = await instance.prepare(() => data, version, { sessionKey: 'dynamic-switch' })
+    instance.claim(plan!, data)
+    expect(instance.list()[0]).toMatchObject({ state: 'ARMED_ACTIVE', exitProfile: { ip: '1.1.1.1', country: 'US' } })
+
+    probe.exit.mockResolvedValueOnce(exit({ ip: '2.2.2.2', country: 'JP', city: 'Tokyo', region: '13' }))
+    await instance.heartbeat('dynamic-switch')
+    expect(instance.list()[0]).toMatchObject({
+      state: 'ARMED_ACTIVE',
+      tripReason: null,
+      guardPort: plan!.guardPort,
+      exitProfile: { ip: '2.2.2.2', country: 'JP', city: 'Tokyo' }
+    })
+    expect(instance.list()[0].leaseRemainingMs).toBeGreaterThan(80_000)
+
+    // Switching into a blocked region still trips immediately and tears down active tunnels.
+    probe.exit.mockResolvedValueOnce(exit({ ip: '3.3.3.3', country: 'HK', city: 'Hong Kong' }))
+    await instance.heartbeat('dynamic-switch')
+    expect(instance.list()[0]).toMatchObject({
+      state: 'TRIPPED_LOCKED',
+      tripReason: 'region_blocked',
+      leaseRemainingMs: 0,
+      guardPort: plan!.guardPort
+    })
+  })
+
+  it('tolerates transient proxy reload failures via fast retry and trips after maxConsecutiveFailures', async () => {
+    const { instance, probe } = manager()
+    const data = dynamicInput()
+    const { plan } = await instance.prepare(() => data, version, { sessionKey: 'reload-tolerate' })
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    instance.claim(plan!, data)
+    probe.exit.mockClear()
+
+    // 1st transient ECONNREFUSED during node switch -> HEARTBEAT_DEGRADED + fast retry in 4s
+    probe.exit.mockRejectedValueOnce(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:7890'), { code: 'ECONNREFUSED' }))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(instance.list()[0]).toMatchObject({ state: 'HEARTBEAT_DEGRADED', leaseRemainingMs: 60_000 })
+
+    // Proxy reload finishes within 4s -> recovers to ARMED_ACTIVE seamlessly with renewed lease
+    probe.exit.mockResolvedValueOnce(exit({ ip: '4.4.4.4', country: 'SG', city: 'Singapore' }))
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(instance.list()[0]).toMatchObject({
+      state: 'ARMED_ACTIVE',
+      tripReason: null,
+      leaseRemainingMs: 90_000,
+      exitProfile: { ip: '4.4.4.4', country: 'SG' }
+    })
+
+    // 3 consecutive failures -> TRIPPED_LOCKED (upstream_failed) with zero direct fallback
+    probe.exit.mockRejectedValue(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:7890'), { code: 'ECONNREFUSED' }))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(instance.list()[0].state).toBe('HEARTBEAT_DEGRADED')
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(instance.list()[0].state).toBe('HEARTBEAT_DEGRADED')
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(instance.list()[0]).toMatchObject({ state: 'TRIPPED_LOCKED', tripReason: 'upstream_failed', leaseRemainingMs: 0 })
+  })
+
   it('rechecks every 30 seconds and renews the monotonic lease only after a healthy observation', async () => {
     const { instance, probe } = manager()
     const data = input()
@@ -368,12 +480,13 @@ describe('Claude Guard sessions', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(probe.exit).toHaveBeenCalledOnce()
     expect(instance.list()[0].leaseRemainingMs).toBe(90_000)
-    probe.exit.mockRejectedValueOnce(new Error('Tunnel request timed out'))
+    probe.exit.mockRejectedValue(new Error('Tunnel request timed out'))
     await vi.advanceTimersByTimeAsync(30_000)
     expect(instance.list()[0]).toMatchObject({ state: 'HEARTBEAT_DEGRADED', leaseRemainingMs: 60_000 })
-    probe.exit.mockRejectedValueOnce(new Error('Tunnel request timed out'))
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect(instance.list()[0]).toMatchObject({ state: 'TRIPPED_LOCKED', leaseRemainingMs: 0 })
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(instance.list()[0]).toMatchObject({ state: 'HEARTBEAT_DEGRADED', leaseRemainingMs: 56_000 })
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(instance.list()[0]).toMatchObject({ state: 'TRIPPED_LOCKED', tripReason: 'upstream_failed', leaseRemainingMs: 0 })
   })
 
   it('requires fresh two-tunnel evidence for an exit that changed while the Guard was armed', async () => {
@@ -421,7 +534,7 @@ describe('Claude Guard sessions', () => {
     await instance.override('launch')
     const { plan } = await pending
     expect(plan?.report.state).toBe('ARMED_ACTIVE')
-    expect(probe.exitDetailed.mock.calls.length).toBeGreaterThanOrEqual(6)
+    expect(probe.exitDetailed.mock.calls.length).toBeGreaterThanOrEqual(3)
     instance.claim(plan!, data)
     await expect(instance.override('launch')).rejects.toThrow()
   })

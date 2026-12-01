@@ -26,6 +26,8 @@ interface Session {
 
 type Dependencies = Partial<Pick<PreflightOptions, 'probe' | 'platform' | 'makeGuard'>> & {
   heartbeatMs?: number
+  degradedRetryMs?: number
+  maxConsecutiveFailures?: number
 }
 
 export class GuardSessionManager {
@@ -138,6 +140,16 @@ export class GuardSessionManager {
     }
   }
 
+  private scheduleHeartbeat(session: Session, delayMs = this.deps.heartbeatMs ?? 30_000): void {
+    clearTimeout(session.timer)
+    session.timer = undefined
+    if (session.abort.signal.aborted || !session.upstream) return
+    session.timer = setTimeout(() => {
+      session.timer = undefined
+      void this.heartbeat(session.snapshot.sessionKey)
+    }, delayMs).unref()
+  }
+
   claim(plan: LaunchSecurityPlan, current: PreflightInput): void {
     const session = this.sessions.get(plan.sessionKey)
     if (!session || session.plan !== plan || session.snapshot.state !== 'PREFLIGHT_RUNNING' || !verifyLaunchPlan(plan, current)) {
@@ -147,9 +159,7 @@ export class GuardSessionManager {
     session.plan = undefined
     session.proxy?.recoverLease()
     this.state(session, 'ARMED_ACTIVE')
-    if (session.upstream) {
-      session.timer = setInterval(() => { void this.heartbeat(plan.sessionKey) }, this.deps.heartbeatMs ?? 30_000).unref()
-    }
+    if (session.upstream) this.scheduleHeartbeat(session)
   }
 
   private decide(key: string, decision: 'retry' | 'override'): Promise<PreflightReport> {
@@ -175,6 +185,8 @@ export class GuardSessionManager {
 
   private locked(session: Session, reason: string): void {
     if (session.abort.signal.aborted || session.snapshot.state === 'STOPPED') return
+    clearTimeout(session.timer)
+    session.timer = undefined
     session.snapshot.tripReason = reason
     this.invalidateLock(session)
     this.state(session, 'TRIPPED_LOCKED')
@@ -220,21 +232,24 @@ export class GuardSessionManager {
       session.snapshot.lastHeartbeatAt = Date.now()
       const initial = session.initialExit
       if (providerKind !== 'third_party_compat' && regionBlocked(exit)) return this.trip(session, 'region_blocked')
-      if (providerKind !== 'third_party_compat' && !baselineMatches(baseline, exit, initial)) return this.trip(session, 'baseline_drift')
-      if (providerKind !== 'third_party_compat' && baseline.mode !== 'disabled' && initial && initial.ip !== exit.ip) {
-        return this.trip(session, 'ip_drift')
+      if (providerKind !== 'third_party_compat' && baseline.locked && baseline.mode !== 'disabled') {
+        if (!baselineMatches(baseline, exit, initial)) return this.trip(session, 'baseline_drift')
+        if (initial && initial.ip !== exit.ip) return this.trip(session, 'ip_drift')
       }
       session.failures = 0
       session.snapshot.tripReason = null
       session.proxy.recoverLease()
       this.state(session, 'ARMED_ACTIVE')
-    } catch (error) {
+      this.scheduleHeartbeat(session)
+    } catch {
       if (!stillCurrent()) return
       session.failures++
-      if (session.failures === 1 && error instanceof Error && /timed out|timeout/i.test(error.message) &&
-        session.proxy.isLeaseValid()) {
+      if (!session.proxy.isLeaseValid()) return this.trip(session, 'lease_expired')
+      const maxFailures = this.deps.maxConsecutiveFailures ?? 3
+      if (session.failures < maxFailures) {
         this.invalidateLock(session)
         this.state(session, 'HEARTBEAT_DEGRADED')
+        this.scheduleHeartbeat(session, this.deps.degradedRetryMs ?? 4_000)
       } else this.trip(session, 'upstream_failed')
     }
   }
@@ -288,6 +303,7 @@ export class GuardSessionManager {
         session.snapshot.tripReason = null
         session.proxy?.recoverLease()
         this.state(session, 'ARMED_ACTIVE')
+        this.scheduleHeartbeat(session)
       }
     } catch {
       this.trip(session, 'upstream_failed')
@@ -324,7 +340,7 @@ export class GuardSessionManager {
     session.abort.abort()
     session.decide?.('stop')
     session.nextReport?.(null)
-    clearInterval(session.timer)
+    clearTimeout(session.timer)
     session.proxy?.stop()
     this.state(session, 'STOPPED')
   }

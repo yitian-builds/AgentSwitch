@@ -1,8 +1,8 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import type { PreflightReport } from '@shared/claudeSecurity'
-import { GuardDetectionDetails, LockCurrentExit } from './ClaudeSecurityGuard'
+import type { GuardSessionSnapshot, PreflightReport } from '@shared/claudeSecurity'
+import { ClaudeSecurityDecision, ClaudeSecurityGuardProvider, GuardDetectionDetails, LockCurrentExit } from './ClaudeSecurityGuard'
 
 vi.mock('../state/i18n', async () => {
   const { translate } = await import('@shared/i18n')
@@ -68,5 +68,46 @@ describe('Claude Guard diagnostics controls', () => {
     expect(enabled).toContain('whitespace-nowrap')
     expect(enabled).toContain('>锁定当前出口</button>')
     expect(enabled).toContain('title="锁定当前出口（US · Seattle · 8.8.8.8）"')
+  })
+
+  it('hides the lock button in ClaudeSecurityDecision when baseline mode is disabled (dynamic mode)', () => {
+    const dynamicReport: PreflightReport = {
+      ...blocked,
+      preset: 'balanced_official',
+      canLockCurrentEgress: false,
+      lockDisabledReason: 'baseline_disabled',
+      diagnostics: {
+        ...blocked.diagnostics,
+        preset: 'balanced_official',
+        baseline: { mode: 'disabled', locked: false },
+        canLockCurrentEgress: false,
+        lockDisabledReason: 'baseline_disabled'
+      }
+    }
+    const session: GuardSessionSnapshot = {
+      sessionKey: 'dynamic-blocked',
+      profileId: 'claude-1',
+      profileName: 'Claude 账号 1',
+      providerKind: 'official_oauth',
+      preset: 'balanced_official',
+      state: 'BLOCKED',
+      guardPort: null,
+      exitProfile: null,
+      baseline: { mode: 'disabled', locked: false },
+      leaseRemainingMs: null,
+      tripReason: null,
+      lastHeartbeatAt: null,
+      lastReport: dynamicReport
+    }
+    const html = renderToStaticMarkup(
+      createElement(ClaudeSecurityGuardProvider, {
+        initialSessions: [session],
+        children: createElement(ClaudeSecurityDecision)
+      })
+    )
+    expect(html).toContain('启动已阻断')
+    expect(html).toContain('重试检测')
+    expect(html).not.toContain('锁定当前出口')
+    expect(html).not.toContain('当前为无感护盾模式，未启用固定出口锁定')
   })
 })
