@@ -1,7 +1,7 @@
 import { connect, isIP, Socket } from 'node:net'
 
 export class UpstreamDialError extends Error {
-  constructor(message: string, readonly status: 403 | 502 = 502) {
+  constructor(message: string, readonly status: 403 | 502 = 502, readonly code?: string, readonly httpStatus?: number) {
     super(message)
     this.name = 'UpstreamDialError'
   }
@@ -40,7 +40,7 @@ export function assertPublicTarget(host: string, port: number): void {
   const domain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)$/.test(normalized) &&
     !/\.(?:localhost|local|internal|lan|home|arpa|invalid|test|onion)$/.test(normalized)
   if (reserved || (!ipv4 && !domain) || host.length > 253 || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new UpstreamDialError('Destination is forbidden', 403)
+    throw new UpstreamDialError('Destination is forbidden', 403, 'TARGET_FORBIDDEN')
   }
 }
 
@@ -56,7 +56,7 @@ function readHandshake(socket: Socket, complete: (buffer: Buffer) => number): Pr
       socket.off('close', onClose)
     }
     const onError = (error: Error): void => { cleanup(); reject(error) }
-    const onClose = (): void => onError(new Error('Upstream closed during handshake'))
+    const onClose = (): void => onError(new UpstreamDialError('Upstream closed during handshake', 502, 'UPSTREAM_CLOSED'))
     const onData = (chunk: Buffer): void => {
       buffer = Buffer.concat([buffer, chunk])
       try {
@@ -97,7 +97,8 @@ async function socksHandshake(socket: Socket, upstream: Upstream, host: string, 
   socket.write(Buffer.concat([Buffer.from([5, 1, 0, 3, name.length]), name, Buffer.from([port >> 8, port & 255])]))
   await readHandshake(socket, (buffer) => {
     if (buffer.length < 5) return 0
-    if (buffer[0] !== 5 || buffer[1] !== 0 || buffer[2] !== 0) throw new Error('SOCKS5 tunnel rejected')
+    if (buffer[0] !== 5 || buffer[2] !== 0) throw new Error('Invalid SOCKS5 response')
+    if (buffer[1] !== 0) throw new UpstreamDialError('SOCKS5 tunnel rejected', 502, `SOCKS5_REPLY_${buffer[1]}`)
     switch (buffer[3]) {
       case 1: return 10
       case 3: return 7 + buffer[4]
@@ -128,15 +129,19 @@ export const dialUpstream: DialUpstream = async (upstream, host, port, signal) =
         if (end > 16384) throw new Error('Upstream response exceeded size limit')
         return end < 0 ? 0 : end + 4
       })
-      if (!/^HTTP\/1\.[01] 200(?: |\r\n)/.test(reply.toString('latin1'))) throw new Error('HTTP upstream tunnel rejected')
+      const status = Number(/^HTTP\/1\.[01] (\d{3})(?: |\r\n)/.exec(reply.toString('latin1'))?.[1])
+      if (status !== 200) throw new UpstreamDialError('HTTP upstream tunnel rejected', 502, 'PROXY_CONNECT_REJECTED', status || undefined)
     } else {
       await socksHandshake(socket, upstream, host, port)
     }
     if (socket.destroyed || deadline.aborted) throw new Error('Upstream tunnel closed')
     return socket
-  } catch {
+  } catch (error) {
     socket.destroy()
-    throw new UpstreamDialError(deadline.aborted ? 'Upstream dial timed out or was cancelled' : 'Upstream tunnel failed')
+    if (deadline.aborted) throw new UpstreamDialError(signal?.aborted && signal.reason?.name !== 'TimeoutError'
+      ? 'Upstream dial cancelled' : 'Upstream dial timed out', 502, signal?.aborted && signal.reason?.name !== 'TimeoutError' ? 'ABORT_ERR' : 'ETIMEDOUT')
+    if (error instanceof UpstreamDialError) throw error
+    throw new UpstreamDialError('Upstream tunnel failed', 502, (error as NodeJS.ErrnoException).code)
   } finally {
     deadline.removeEventListener('abort', abort)
   }

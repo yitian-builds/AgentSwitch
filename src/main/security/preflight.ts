@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto'
+import { isIP } from 'node:net'
 import { isDeepStrictEqual } from 'node:util'
 import {
-  claudeProviderKind, claudeSecurityPolicy, validateClaudeSecurityPolicy, type ClaudeSecurityPolicy,
-  type ExitBaseline, type ExitProfile, type LaunchSecurityPlan, type PreflightCheckItem, type PreflightReport
+  claudeProviderKind, claudeSecurityPolicy, sanitizeDiagnostics, validateClaudeSecurityPolicy, type ClaudeSecurityPolicy,
+  type ClaudeProviderKind, type ExitBaseline, type ExitProfile, type LaunchSecurityPlan, type LockDisabledReason,
+  type PreflightCheckEvidence, type PreflightCheckItem, type PreflightReasonCode, type PreflightReport, type ProbeAttempt
 } from '@shared/claudeSecurity'
 import type { ProfileConfig } from '@shared/types'
-import { createProbe, exitTimezone } from './exitProbe'
+import { createProbe, describeProbeError, exitTimezone, type DetailedExit } from './exitProbe'
 import { LocalGuardProxy } from './localGuardProxy'
 import { parseUpstream, type Upstream } from './upstreamDialer'
 
@@ -74,11 +76,13 @@ function stableValue(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, val]) => [key, stableValue(val)]))
 }
 
-const fingerprint = (input: PreflightInput): string =>
-  createHash('sha256').update(JSON.stringify(stableValue(input))).digest('hex')
+export const securityConfigFingerprint = (input: PreflightInput): string =>
+  createHash('sha256').update(JSON.stringify(stableValue({
+    ...input, cfg: { ...input.cfg, claudeSecurity: claudeSecurityPolicy(input.cfg) }
+  }))).digest('hex')
 
 export function verifyLaunchPlan(plan: LaunchSecurityPlan, input: PreflightInput): boolean {
-  return Date.now() <= plan.expiresAt && plan.configFingerprint === fingerprint(input)
+  return Date.now() <= plan.expiresAt && plan.configFingerprint === securityConfigFingerprint(input)
 }
 
 export function sanitizeEnv(input: PreflightInput, policy: ClaudeSecurityPolicy, exit: ExitProfile | null, proxy?: LocalGuardProxy): Record<string, string> {
@@ -119,6 +123,138 @@ export interface PreflightOptions {
   makeGuard: (upstream: Upstream, requireAuth: boolean) => LocalGuardProxy
 }
 
+function egressLabel(exit: Pick<ExitProfile, 'country' | 'city' | 'ip'>): string {
+  return [exit.country, exit.city, exit.ip].filter(Boolean).join(' · ')
+}
+
+function exitEvidence(exit: ExitProfile | null): PreflightCheckEvidence {
+  if (!exit) return {}
+  return {
+    ipv4: isIP(exit.ip) === 4 ? exit.ip : undefined, ipv6: isIP(exit.ip) === 6 ? exit.ip : undefined,
+    country: exit.country, city: exit.city, region: exit.region, asn: exit.asn, source: exit.source
+  }
+}
+
+export function reportWithChecks(report: Omit<PreflightReport, 'canLockCurrentEgress' | 'lockDisabledReason' | 'lockPreviewLabel' | 'diagnostics'>,
+  baseline: ExitBaseline, upstream?: PreflightReport['diagnostics']['upstreamProxy'], overrideLockReason?: LockDisabledReason): PreflightReport {
+  const { exitProfile, providerKind } = report
+  const checks = sanitizeDiagnostics(report.checks)
+  const regionDenied = exitProfile && regionBlocked(exitProfile)
+  const otherBlock = checks.some(({ severity, outcome, reasonCode, id }) => severity === 'hard' && outcome === 'fail' &&
+    (id !== 'exit_baseline_match' || (reasonCode !== 'baseline_unlocked' && reasonCode !== 'baseline_mismatch')))
+  const lockDisabledReason = overrideLockReason ?? (providerKind === 'third_party_compat' ? 'third_party' :
+    regionDenied ? 'blocked_region' :
+      !exitProfile || isIP(exitProfile.ip) !== 4 || !/^[A-Z]{2}$/.test(exitProfile.country) || exitProfile.country === 'XX'
+        ? otherBlock && !checks.some(({ id }) => id === 'exit_probe_and_region') ? 'hard_failure' : 'no_ipv4' :
+        checks.find(({ id }) => id === 'exit_stability')?.outcome !== 'pass' ? 'unstable' : otherBlock ? 'hard_failure' : undefined)
+  const canLockCurrentEgress = !lockDisabledReason
+  return frozen({
+    ...report, checks, canLockCurrentEgress, lockDisabledReason,
+    lockPreviewLabel: canLockCurrentEgress && exitProfile ? sanitizeDiagnostics(egressLabel(exitProfile)) : undefined,
+    diagnostics: sanitizeDiagnostics({
+      profileId: report.profileId, providerKind, preset: report.preset, state: report.state, exitProfile, baseline,
+      upstreamProxy: upstream && { scheme: upstream.scheme, host: upstream.host, port: upstream.port },
+      checks, canLockCurrentEgress, lockDisabledReason
+    })
+  })
+}
+
+const attemptDetails = (attempts: ProbeAttempt[]): string =>
+  attempts.filter((attempt) => !attempt.ok).map((attempt) => `${attempt.source}: ${attempt.error}`).join(' / ')
+
+export async function probeEgress(upstream: Upstream, options: Pick<PreflightOptions, 'probe' | 'signal'>,
+  providerKind: ClaudeProviderKind, policy: ClaudeSecurityPolicy, initialExit?: ExitProfile) {
+  const checks: PreflightCheckItem[] = []
+  const add = (id: PreflightCheckItem['id'], severity: PreflightCheckItem['severity'], outcome: PreflightCheckItem['outcome'],
+    reasonCode: PreflightReasonCode, summary: string, evidence?: PreflightCheckEvidence,
+    actionHint?: PreflightCheckItem['actionHint']): void => {
+    checks.push({ stage: 2, id, severity, outcome, reasonCode, summary, evidence, durationMs: evidence?.durationMs ?? 0, actionHint })
+  }
+  const { probe, signal } = options
+  const thirdParty = providerKind === 'third_party_compat'
+  const observation = (enrich: boolean): Promise<DetailedExit> => {
+    const started = performance.now()
+    return probe.exitDetailed(upstream, signal, enrich).catch((error: unknown) => {
+      const durationMs = Math.round(performance.now() - started)
+      return { profile: null, durationMs, attempts: [{ source: 'Exit probe', ok: false, durationMs, ...describeProbeError(error) }] }
+    })
+  }
+  const [primary, secondary, leaks] = await Promise.all([
+    observation(true), observation(false), probe.leaks(upstream, signal)
+  ])
+  signal.throwIfAborted()
+  const first = primary.profile
+  const second = secondary.profile
+  const detectedRegion = !thirdParty && !!first && regionBlocked(first)
+  const exitData = { ...exitEvidence(first), durationMs: primary.durationMs, attempts: primary.attempts }
+  const otherExit = {
+    ...exitEvidence(first), durationMs: secondary.durationMs, attempts: secondary.attempts,
+    secondaryIpv4: second && isIP(second.ip) === 4 ? second.ip : undefined,
+    secondaryIpv6: second && isIP(second.ip) === 6 ? second.ip : undefined, secondaryCountry: second?.country
+  }
+  let dependency: PreflightReasonCode | undefined
+  if (!first) {
+    const reason = attemptDetails(primary.attempts)
+    add('exit_probe_and_region', 'hard', 'fail', 'probe_failed', `Exit probe failed (${reason})`, { ...exitData, errorDetail: reason })
+    dependency = 'dependency_egress_probe_failed'
+    add('exit_stability', 'info', 'skipped', dependency, 'Primary exit observation is unavailable', otherExit)
+  } else if (detectedRegion) {
+    add('exit_probe_and_region', 'hard', 'fail', 'region_blocked', `Exit region ${first.country} is blocked`, exitData)
+    dependency = 'dependency_region_blocked'
+    add('exit_stability', 'info', 'skipped', dependency, 'Exit region is blocked', otherExit)
+  } else {
+    add('exit_probe_and_region', 'hard', 'pass', 'ok', 'Exit region accepted', exitData)
+    if (!second || first.ip !== second.ip || first.country !== second.country) {
+      dependency = 'dependency_egress_unstable'
+      const reason = !second ? attemptDetails(secondary.attempts) : undefined
+      add('exit_stability', 'hard', 'fail', 'egress_unstable', !second ? `Second exit probe failed (${reason})` :
+        `Independent tunnels disagree (${first.country} · ${first.ip} vs ${second.country} · ${second.ip})`,
+        { ...otherExit, errorDetail: reason })
+    } else {
+      add('exit_stability', 'hard', 'pass', 'ok', 'Independent tunnels report the same exit', otherExit)
+    }
+  }
+
+  if (dependency) {
+    add('exit_baseline_match', 'info', 'skipped', dependency, 'Baseline comparison requires a verified stable exit')
+  } else if (first && !thirdParty) {
+    const baseline = policy.baseline
+    const expected = baseline.mode === 'region_allowlist' ? baseline.regionAllowlist?.join(', ') :
+      baseline.mode === 'disabled' ? undefined : egressLabel({ ip: baseline.ip ?? '', city: baseline.city, country: baseline.country ?? '' })
+    const evidence = { ...exitEvidence(first), expectedBaseline: expected }
+    if (policy.preset === 'strict_official' && !baseline.locked) {
+      add('exit_baseline_match', 'hard', 'fail', 'baseline_unlocked', `Exit baseline is not locked (${egressLabel(first)})`, evidence, 'lock_baseline')
+    } else if (!baselineMatches(baseline, first, initialExit ?? first)) {
+      add('exit_baseline_match', 'hard', 'fail', 'baseline_mismatch',
+        `Exit differs from the baseline (expected ${expected || baseline.mode}, measured ${egressLabel(first)})`, evidence, 'lock_baseline')
+    } else add('exit_baseline_match', 'hard', 'pass', 'ok', 'Exit matches the baseline', evidence)
+  }
+
+  const { ipv6Status, dnsStatus } = leaks
+  const evidence = {
+    ipv6: leaks.ipv6, ipv6Status, dnsStatus, dnsAnswers: leaks.dnsAnswers, durationMs: leaks.durationMs,
+    attempts: leaks.attempts, errorCode: leaks.ipv6ErrorCode, errorDetail: [leaks.ipv6Error, leaks.dnsError].filter(Boolean).join(' / ') || undefined
+  }
+  if (ipv6Status === 'leak_detected' || dnsStatus === 'leak_detected') {
+    add('ipv6_dns_leak', 'hard', 'fail', 'leak_detected', [
+      ipv6Status === 'leak_detected' && `IPv6 probe observed a host address (${leaks.ipv6})`,
+      dnsStatus === 'leak_detected' && `DNS probe returned a restricted address (${leaks.dnsAnswers?.join(', ')})`
+    ].filter(Boolean).join('. '), evidence)
+  } else if (ipv6Status === 'probe_unavailable' || dnsStatus === 'probe_unavailable') {
+    add('ipv6_dns_leak', 'info', 'warn', 'probe_unavailable',
+      `Leak probe unavailable (${[ipv6Status === 'probe_unavailable' && leaks.ipv6Error, dnsStatus === 'probe_unavailable' && leaks.dnsError].filter(Boolean).join(' / ')})`, evidence)
+  } else {
+    add('ipv6_dns_leak', 'info', 'pass', ipv6Status === 'blocked' ? 'ipv6_blocked_safe' : 'ipv6_tunneled_safe',
+      ipv6Status === 'blocked' ? 'IPv6 tunnel was explicitly refused' : 'IPv6 probe observed a separate tunnel address', evidence)
+  }
+  const repOutcome = primary.reputation ?? 'skipped'
+  add('ip_reputation', 'info', repOutcome, repOutcome === 'warn' ? 'reputation_warn' :
+    repOutcome === 'skipped' ? 'reputation_skipped' : 'ok', repOutcome === 'warn' ? 'Exit is labeled as a proxy or hosting network' :
+    repOutcome === 'skipped' ? 'IP reputation metadata unavailable' : 'No proxy or hosting labels reported',
+    { source: 'ipwho.is', durationMs: 0 })
+  return { exitProfile: first, checks }
+}
+
 export async function runPreflight(sessionKey: string, input: PreflightInput, options: PreflightOptions) {
   const { cfg, env, hostEnv } = input
   if (cfg.kind !== 'claude') throw new Error('Expected a Claude account')
@@ -130,39 +266,44 @@ export async function runPreflight(sessionKey: string, input: PreflightInput, op
   let proxy: LocalGuardProxy | undefined
   let upstream: Upstream | undefined
   const check = (stage: PreflightCheckItem['stage'], id: PreflightCheckItem['id'], severity: PreflightCheckItem['severity'],
-    outcome: PreflightCheckItem['outcome'], summary: string, actionHint?: PreflightCheckItem['actionHint']): void => {
-    checks.push({ stage, id, severity, outcome, summary, actionHint })
+    outcome: PreflightCheckItem['outcome'], summary: string, actionHint?: PreflightCheckItem['actionHint'],
+    reasonCode: PreflightReasonCode = 'ok', durationMs = 0): void => {
+    checks.push({ stage, id, severity, outcome, summary, actionHint, reasonCode, durationMs })
   }
   const hardFailure = (): boolean => checks.some((item) => item.severity === 'hard' && item.outcome === 'fail')
   const result = () => {
-    const report: PreflightReport = frozen({
+    const report = reportWithChecks({
       sessionKey, profileId: cfg.id, providerKind, preset: policy.preset, checks, exitProfile, completedAt: Date.now(),
       proxyAuthFallbackRisk: proxy && policy.proxyAuthEnabled === false ? 'Other local processes can use this guard port.' : undefined,
       state: hardFailure() ? 'BLOCKED' : checks.some((item) => item.outcome === 'warn' && item.severity === 'soft' &&
         item.id === 'claude_keychain_version') ? 'NEEDS_OVERRIDE' : 'ARMED_ACTIVE'
-    })
+    }, policy.baseline, upstream)
     return { report, proxy, upstream, policy }
   }
 
   try { validateClaudeSecurityPolicy(cfg, policy) } catch {
-    check(0, 'proxy_scheme_and_no_proxy', 'hard', 'fail', 'Invalid or incompatible security policy')
+    check(0, 'proxy_scheme_and_no_proxy', 'hard', 'fail', 'Invalid or incompatible security policy', undefined, 'proxy_missing_or_invalid')
     return result()
   }
 
-  const hasConflict = input.otherDirs.includes(input.configDir) || (thirdParty && input.systemDir)
-  check(0, 'config_dir_isolation', 'hard', hasConflict ? 'fail' : 'pass', hasConflict ? 'Claude configuration directory is shared' : 'Claude configuration directory is isolated')
+  const directoryConflict = input.otherDirs.includes(input.configDir) ? 'Another Claude account shares this configuration directory' :
+    thirdParty && input.systemDir ? 'The third-party account uses the system Claude directory' : undefined
+  check(0, 'config_dir_isolation', 'hard', directoryConflict ? 'fail' : 'pass',
+    directoryConflict ?? 'Claude configuration directory is isolated', undefined, directoryConflict ? 'config_dir_conflict' : 'ok')
 
   const envSources = [cfg.extraEnv, input.cleanHostConflicts ? {} : hostEnv, env]
   const baseConflict = thirdParty
-    ? !input.credentials.ANTHROPIC_AUTH_TOKEN || !input.credentials.ANTHROPIC_BASE_URL || ![input.credentials.ANTHROPIC_BASE_URL, ...envSources.map((source) => source.ANTHROPIC_BASE_URL).filter(Boolean)]
-      .every((value) => [input.credentials.ANTHROPIC_BASE_URL, ...(policy.allowedBaseUrls ?? [])].some((allowed) => gatewayAllowed(value, allowed))) ||
-      envSources.some((source) => !!source.CLAUDE_CODE_OAUTH_TOKEN)
+    ? !input.credentials.ANTHROPIC_BASE_URL || ![input.credentials.ANTHROPIC_BASE_URL, ...envSources.map((source) => source.ANTHROPIC_BASE_URL).filter(Boolean)]
+      .every((value) => [input.credentials.ANTHROPIC_BASE_URL, ...(policy.allowedBaseUrls ?? [])].some((allowed) => gatewayAllowed(value, allowed)))
     : [...envSources.map((source) => source.ANTHROPIC_BASE_URL), cfg.apiKey?.baseUrl].some((value) => value && !isOfficialBase(value))
+  const oauthConflict = thirdParty && envSources.some((source) => !!source.CLAUDE_CODE_OAUTH_TOKEN)
   const missingKey = providerKind === 'official_api' ? !input.credentials.ANTHROPIC_API_KEY :
     thirdParty && !input.credentials.ANTHROPIC_AUTH_TOKEN
-  check(0, 'base_url_boundary', 'hard', baseConflict || missingKey ? 'fail' : 'pass',
-    missingKey ? 'This Claude API account has no stored key' : baseConflict ? 'Conflicting Claude endpoint or credentials' :
-      'Claude endpoint matches account boundary', baseConflict && !missingKey ? 'clean_base_url' : undefined)
+  check(0, 'base_url_boundary', 'hard', baseConflict || missingKey || oauthConflict ? 'fail' : 'pass',
+    missingKey ? 'This Claude API account has no stored key' : baseConflict ? 'The configured provider does not allow this Claude API endpoint' :
+      oauthConflict ? 'An official Claude OAuth token is present in a third-party account environment' : 'Claude endpoint matches account boundary',
+    (baseConflict || oauthConflict) && !missingKey ? 'clean_base_url' : undefined,
+    missingKey ? 'missing_api_key' : baseConflict ? 'base_url_conflict' : oauthConflict ? 'oauth_token_conflict' : 'ok')
 
   const unsafeSettings = input.settings?.find(({ env: settingsEnv, invalid, credentialHelper }) =>
     invalid || credentialHelper || Object.entries(settingsEnv ?? {}).some(([key, value]) => {
@@ -178,7 +319,7 @@ export async function runPreflight(sessionKey: string, input: PreflightInput, op
   if (unsafeSettings) {
     checks.push({
       stage: 0, id: 'settings_boundary', severity: 'hard', outcome: 'fail',
-      summary: 'Claude settings can override the guarded environment', detail: unsafeSettings.path
+      summary: 'Claude settings can override the guarded environment', detail: unsafeSettings.path, reasonCode: 'settings_override', durationMs: 0
     })
   }
 
@@ -193,61 +334,41 @@ export async function runPreflight(sessionKey: string, input: PreflightInput, op
     const legacy = upstream?.scheme === 'socks5'
     check(0, 'proxy_scheme_and_no_proxy', 'info', bypass || legacy ? 'warn' : 'pass',
       [bypass && 'Broad NO_PROXY entries were removed', legacy && 'Use socks5h:// for explicit remote DNS'].filter(Boolean).join('. ') || 'Proxy settings validated',
-      legacy ? 'upgrade_socks5h' : undefined)
+      legacy ? 'upgrade_socks5h' : undefined, bypass ? 'no_proxy_bypass' : legacy ? 'proxy_scheme_legacy' : 'ok')
   } catch {
-    check(0, 'proxy_scheme_and_no_proxy', 'hard', 'fail', 'Set an HTTP or SOCKS5h upstream proxy with a numeric IP address')
+    check(0, 'proxy_scheme_and_no_proxy', 'hard', 'fail', 'Set an HTTP or SOCKS5h upstream proxy with a numeric IP address', undefined, 'proxy_missing_or_invalid')
   }
 
   if ((options.platform ?? process.platform) === 'darwin' && (!input.systemDir || input.otherDirs.length)) {
+    const started = performance.now()
     const version = (await options.cliVersion().catch(() => null))?.match(/(\d+)\.(\d+)\.(\d+)/)
     const old = version && (+version[1] < 2 || (+version[1] === 2 && (+version[2] < 1 || (+version[2] === 1 && +version[3] <= 19))))
     if (old || !version) {
       const severity = policy.preset === 'balanced_official' ? 'soft' : 'hard'
       check(0, 'claude_keychain_version', severity, severity === 'hard' ? 'fail' : 'warn',
-        old ? 'Claude Code 2.1.19 and older can share macOS Keychain credentials' : 'Unable to verify Claude Code Keychain isolation', 'upgrade_claude')
-    } else check(0, 'claude_keychain_version', 'info', 'pass', 'Claude Code version supports directory-scoped Keychain credentials')
+        old ? 'Claude Code 2.1.19 and older can share macOS Keychain credentials' : 'Unable to verify Claude Code Keychain isolation', 'upgrade_claude', old ? 'keychain_version_old' : 'keychain_version_unknown', Math.round(performance.now() - started))
+    } else check(0, 'claude_keychain_version', 'info', 'pass', 'Claude Code version supports directory-scoped Keychain credentials', undefined, 'ok', Math.round(performance.now() - started))
   }
 
   if (hardFailure()) return result()
   options.signal.throwIfAborted()
   if (upstream) {
     proxy = options.makeGuard(upstream, policy.proxyAuthEnabled !== false)
+    const started = performance.now()
     try {
       await proxy.start()
       await proxy.runFailClosedDrill()
-      check(1, 'guard_fail_closed_drill', 'hard', 'pass', 'Locked and simulated failure requests were rejected')
+      check(1, 'guard_fail_closed_drill', 'hard', 'pass', 'Locked and simulated failure requests were rejected', undefined, 'ok', Math.round(performance.now() - started))
     } catch {
-      if (!options.signal.aborted) check(1, 'guard_fail_closed_drill', 'hard', 'fail', 'Guard fail-closed drill failed')
+      if (!options.signal.aborted) check(1, 'guard_fail_closed_drill', 'hard', 'fail', 'Guard fail-closed drill failed', undefined, 'drill_failed', Math.round(performance.now() - started))
     }
     options.signal.throwIfAborted()
     if (hardFailure()) return result()
-    const [profiles, leaks, reputation] = await Promise.all([
-      Promise.allSettled([options.probe.exit(upstream, options.signal, true), options.probe.exit(upstream, options.signal)]),
-      options.probe.leaks(upstream, options.signal), options.probe.reputation(upstream, options.signal)
-    ])
-    options.signal.throwIfAborted()
-    const [first, second] = profiles.map((profile) => profile.status === 'fulfilled' ? profile.value : null)
-    exitProfile = first
-    const safe = !!first && (thirdParty || !regionBlocked(first))
-    check(2, 'exit_probe_and_region', 'hard', safe ? 'pass' : 'fail',
-      first ? safe ? 'Exit region accepted' : 'Exit region is blocked' : 'Unable to determine the proxy exit')
-    const stable = !!first && !!second && first.ip === second.ip && first.country === second.country
-    check(2, 'exit_stability', 'hard', stable ? 'pass' : 'fail', stable ? 'Independent tunnels report the same exit' : 'Independent tunnels disagree or failed')
-    if (first && !thirdParty) {
-      const match = baselineMatches(policy.baseline, first, first)
-      const mustLock = policy.preset === 'strict_official' && !policy.baseline.locked
-      check(2, 'exit_baseline_match', 'hard', match && !mustLock ? 'pass' : 'fail',
-        match && !mustLock ? 'Exit matches the baseline' : mustLock ? 'Confirm the exit baseline before starting' : 'Exit does not match the baseline',
-        'lock_baseline')
-    }
-    const alternateIpv6 = !!leaks.ipv6 && leaks.ipv6 !== first?.ip
-    check(2, 'ipv6_dns_leak', 'info', alternateIpv6 ? 'warn' : leaks.dns && leaks.ipv6 ? 'pass' : 'skipped',
-      [leaks.dns ? 'Tunneled DNS responded' : 'Tunneled DNS was unavailable',
-        alternateIpv6 ? 'A separate tunneled IPv6 exit was observed' : leaks.ipv6 ? 'Tunneled IPv6 exit verified' : 'Tunneled IPv6 was unavailable'].join('. '))
-    check(2, 'ip_reputation', 'info', reputation, reputation === 'warn' ? 'Exit may be a proxy, VPN or hosting network' :
-      reputation === 'skipped' ? 'IP reputation unavailable' : 'No proxy or hosting labels reported')
+    const observation = await probeEgress(upstream, options, providerKind, policy)
+    exitProfile = observation.exitProfile
+    checks.push(...observation.checks)
   } else {
-    check(1, 'guard_fail_closed_drill', 'info', 'skipped', 'No upstream configured for this isolated gateway')
+    check(1, 'guard_fail_closed_drill', 'info', 'skipped', 'No upstream configured for this isolated gateway', undefined, 'drill_skipped')
   }
   return result()
 }
@@ -256,7 +377,7 @@ export function buildLaunchPlan(input: PreflightInput, report: PreflightReport, 
   const issuedAt = Date.now()
   return frozen({
     sessionKey: report.sessionKey, profileId: input.cfg.id, providerKind: report.providerKind, preset: policy.preset,
-    configFingerprint: fingerprint(input), issuedAt, expiresAt: issuedAt + 60_000, guardPort: proxy?.port ?? null,
+    configFingerprint: securityConfigFingerprint(input), issuedAt, expiresAt: issuedAt + 60_000, guardPort: proxy?.port ?? null,
     sanitizedEnv: sanitizeEnv(input, policy, report.exitProfile, proxy), report
   })
 }

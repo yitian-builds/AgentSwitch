@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { claudeSecurityPolicy, defaultPolicyForProfile, type ExitProfile } from '@shared/claudeSecurity'
+import { claudeSecurityPolicy, defaultPolicyForProfile, sanitizeDiagnostics, type ExitProfile, type PreflightReport } from '@shared/claudeSecurity'
 import type { ProfileConfig } from '@shared/types'
-import { createProbe, exitTimezone } from './exitProbe'
+import { createProbe, exitTimezone, type DetailedExit, type LeakProbeResult } from './exitProbe'
 import { GuardSessionManager } from './guardSessionManager'
 import { verifyLaunchPlan, type PreflightInput } from './preflight'
 import { parseUpstream } from './upstreamDialer'
@@ -31,7 +31,11 @@ const version = () => Promise.resolve('2.1.20')
 const managers: GuardSessionManager[] = []
 function manager(platform: NodeJS.Platform = 'linux') {
   const probe = {
-    exit: vi.fn(async () => exit()), leaks: vi.fn(async () => ({ ipv6: null, dns: true })),
+    exit: vi.fn(async () => exit()),
+    exitDetailed: vi.fn(async (): Promise<DetailedExit> => ({ profile: exit(), durationMs: 15, attempts: [] })),
+    leaks: vi.fn(async (): Promise<LeakProbeResult> => ({
+      ipv6: null, ipv6Status: 'blocked', dnsStatus: 'ok', durationMs: 11, attempts: []
+    })),
     reputation: vi.fn(async () => 'skipped' as const)
   }
   const instance = new GuardSessionManager({ probe, platform })
@@ -53,7 +57,7 @@ describe('Claude preflight', () => {
     const strict = await instance.prepare(() => input(), old, { preview: true })
     expect(strict.report.state).toBe('BLOCKED')
     expect(strict.report.checks).toContainEqual(expect.objectContaining({ id: 'claude_keychain_version', outcome: 'fail' }))
-    expect(probe.exit).not.toHaveBeenCalled()
+    expect(probe.exitDetailed).not.toHaveBeenCalled()
     const balanced = input()
     balanced.cfg.apiKey = { provider: 'official' }
     balanced.credentials.ANTHROPIC_API_KEY = 'official-key'
@@ -71,7 +75,7 @@ describe('Claude preflight', () => {
       CLAUDE_CODE_OAUTH_TOKEN: 'host-secret', CI: '1' })
     const blocked = await instance.prepare(() => data, version, { preview: true })
     expect(blocked.report.state).toBe('BLOCKED')
-    expect(probe.exit).not.toHaveBeenCalled()
+    expect(probe.exitDetailed).not.toHaveBeenCalled()
     data.cleanHostConflicts = true
     const { plan } = await instance.prepare(() => data, version)
     expect(plan?.sanitizedEnv).toEqual({
@@ -93,7 +97,7 @@ describe('Claude preflight', () => {
     expect(plan?.guardPort).toBeNull()
     expect(plan?.sanitizedEnv.ANTHROPIC_AUTH_TOKEN).toBe('provider-token')
     expect(plan?.sanitizedEnv.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined()
-    expect(probe.exit).not.toHaveBeenCalled()
+    expect(probe.exitDetailed).not.toHaveBeenCalled()
   })
 
   it('blocks proxy and credential overrides loaded from Claude settings before network probes', async () => {
@@ -137,13 +141,181 @@ describe('Claude preflight', () => {
       if (url === 'dns') return '{"Status":0,"Answer":[{"type":1,"data":"8.8.8.8"}]}'
       throw new Error('timed out')
     })
-    const probe = createProbe(fetch, { trace: 'trace', json: 'json', ipv6: 'ipv6', dns: 'dns', reputation: 'rep' })
+    const probe = createProbe(fetch, { trace: 'trace', json: 'json', ipv6: 'ipv6', dns: 'dns', reputation: 'rep' }, () => [])
     const profile = await probe.exit(upstream)
     expect(profile).toMatchObject({ ip: '8.8.8.8', country: 'JP', city: 'Tokyo', asn: 'AS123' })
     expect(exitTimezone(profile)).toBe('Asia/Tokyo')
-    await expect(probe.leaks(upstream)).resolves.toEqual({ ipv6: '2001:4860:4860::8888', dns: true })
+    await expect(probe.leaks(upstream)).resolves.toMatchObject({ ipv6: '2001:4860:4860::8888', ipv6Status: 'tunneled_ok', dnsStatus: 'ok' })
     await expect(probe.reputation(upstream)).resolves.toBe('skipped')
     expect(fetch.mock.calls.every(([proxy]) => proxy === upstream)).toBe(true)
+  })
+})
+
+const endpoints = { trace: 'trace', json: 'json', ipv6: 'ipv6', dns: 'dns', reputation: 'reputation' }
+const check = (report: PreflightReport, id: string) => report.checks.find((item) => item.id === id)
+const probeBody = (url: string): string => {
+  if (url === 'trace') return 'ip=8.8.8.8\nloc=US'
+  if (url === 'json') return '{"ip":"8.8.8.8","country_code":"US","city":"Seattle"}'
+  if (url === 'ipv6') return '{"ip":"2001:4860:4860::8888"}'
+  if (url === 'dns') return '{"Status":0,"Answer":[{"type":1,"data":"8.8.8.8"}]}'
+  return '{}'
+}
+
+async function previewWith(fetch: Parameters<typeof createProbe>[0], local: string[] = []) {
+  const instance = new GuardSessionManager({ probe: createProbe(fetch, endpoints, () => local), platform: 'linux' })
+  managers.push(instance)
+  const data = input()
+  data.cfg.claudeSecurity!.baseline.locked = false
+  return (await instance.prepare(() => data, version, { preview: true })).report
+}
+
+describe('Stage 2 evidence and locking', () => {
+  it('preserves primary timeout and fallback 429 and skips dependent checks', async () => {
+    const report = await previewWith(async (_proxy, url) => {
+      if (url === 'trace') throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' })
+      if (url === 'json') throw new Error('Probe HTTP status 429')
+      return probeBody(url)
+    })
+    expect(report.state).toBe('BLOCKED')
+    expect(report.checks.filter(({ stage, outcome }) => stage === 2 && outcome === 'fail').map(({ id }) => id)).toEqual(['exit_probe_and_region'])
+    expect(check(report, 'exit_probe_and_region')).toMatchObject({
+      reasonCode: 'probe_failed', durationMs: expect.any(Number),
+      evidence: { attempts: [expect.objectContaining({ source: 'Cloudflare', errorCode: 'ETIMEDOUT', durationMs: expect.any(Number) }),
+        expect.objectContaining({ source: 'ipwho.is', httpStatus: 429 })] }
+    })
+    for (const id of ['exit_stability', 'exit_baseline_match']) {
+      expect(check(report, id)).toMatchObject({ outcome: 'skipped', reasonCode: 'dependency_egress_probe_failed' })
+    }
+    expect(report.canLockCurrentEgress).toBe(false)
+  })
+
+  it.each(['timed out', 'Probe HTTP status 429'])('uses one blocking check when both providers report %s', async (message) => {
+    const report = await previewWith(async (_proxy, url) => {
+      if (url === 'trace' || url === 'json') throw new Error(message)
+      return probeBody(url)
+    })
+    expect(report.checks.filter((item) => item.outcome === 'fail').map((item) => item.id)).toEqual(['exit_probe_and_region'])
+    expect(report.canLockCurrentEgress).toBe(false)
+  })
+
+  it.each([
+    ['ECONNRESET', [], 'ipv6_blocked_safe', 'pass', 'blocked', true],
+    ['ECONNREFUSED', [], 'ipv6_blocked_safe', 'pass', 'blocked', true],
+    ['ENETUNREACH', [], 'ipv6_blocked_safe', 'pass', 'blocked', true],
+    ['dual-stack', [], 'ipv6_tunneled_safe', 'pass', 'tunneled_ok', true],
+    ['dual-stack', ['2001:4860:4860:0:0:0:0:8888'], 'leak_detected', 'fail', 'leak_detected', false],
+    ['timeout', [], 'probe_unavailable', 'warn', 'probe_unavailable', true],
+    ['429', [], 'probe_unavailable', 'warn', 'probe_unavailable', true],
+    ['endpoint-502', [], 'probe_unavailable', 'warn', 'probe_unavailable', true]
+  ] as const)('classifies %s using the actual IPv6 evidence (%j)', async (failure, local, reasonCode, outcome, ipv6Status, canLock) => {
+    const report = await previewWith(async (_proxy, url) => {
+      if (url === 'ipv6' && ['ECONNRESET', 'ECONNREFUSED', 'ENETUNREACH'].includes(failure)) {
+        throw Object.assign(new Error(failure), { code: failure })
+      }
+      if (url === 'ipv6' && failure === 'timeout') throw new Error('timed out')
+      if (url === 'ipv6' && failure === '429') throw new Error('Probe HTTP status 429')
+      if (url === 'ipv6' && failure === 'endpoint-502') throw new Error('Probe HTTP status 502')
+      return probeBody(url)
+    }, [...local])
+    expect(check(report, 'ipv6_dns_leak')).toMatchObject({ reasonCode, outcome,
+      severity: outcome === 'fail' ? 'hard' : 'info', evidence: { ipv6Status } })
+    expect(report.canLockCurrentEgress).toBe(canLock)
+  })
+
+  it('runs both Stage 2 exit probes concurrently and reuses the single ipwho.is response for reputation', async () => {
+    let releaseFirstTrace!: () => void
+    const firstTraceGate = new Promise<void>((resolve) => { releaseFirstTrace = resolve })
+    let traceCalls = 0
+    let jsonCalls = 0
+    let reputationCalls = 0
+    const report = await previewWith(async (_proxy, url) => {
+      if (url === 'trace') {
+        traceCalls += 1
+        if (traceCalls === 1) await firstTraceGate
+        if (traceCalls === 2) releaseFirstTrace()
+        return probeBody(url)
+      }
+      if (url === 'json') {
+        jsonCalls += 1
+        return probeBody(url)
+      }
+      if (url === 'reputation') {
+        reputationCalls += 1
+        return '{"success":true,"security":{"proxy":true}}'
+      }
+      return probeBody(url)
+    })
+    expect(traceCalls).toBe(2)
+    expect(jsonCalls).toBe(1)
+    expect(reputationCalls).toBe(0)
+    expect(check(report, 'exit_probe_and_region')?.outcome).toBe('pass')
+    expect(check(report, 'exit_stability')?.outcome).toBe('pass')
+    expect(check(report, 'ip_reputation')).toMatchObject({ outcome: 'skipped', reasonCode: 'reputation_skipped', durationMs: 0 })
+
+    const warned = await previewWith(async (_proxy, url) => url === 'json'
+      ? '{"ip":"8.8.8.8","country_code":"US","city":"Seattle","security":{"proxy":true}}'
+      : probeBody(url))
+    expect(check(warned, 'ip_reputation')).toMatchObject({ outcome: 'warn', reasonCode: 'reputation_warn', durationMs: 0 })
+  })
+
+  it('blocks a private DoH answer even when a public answer is present', async () => {
+    const report = await previewWith(async (_proxy, url) => url === 'dns' ?
+      '{"Status":0,"Answer":[{"type":1,"data":"8.8.8.8"},{"type":1,"data":"127.0.0.1"}]}' : probeBody(url))
+    expect(check(report, 'ipv6_dns_leak')).toMatchObject({
+      reasonCode: 'leak_detected', severity: 'hard', outcome: 'fail',
+      evidence: { dnsStatus: 'leak_detected', dnsAnswers: ['8.8.8.8', '127.0.0.1'] }
+    })
+    expect(report.canLockCurrentEgress).toBe(false)
+  })
+
+  it.each([
+    ['unlocked', true, 'baseline_unlocked'],
+    ['mismatch', true, 'baseline_mismatch'],
+    ['region', false, 'dependency_region_blocked'],
+    ['drift', false, 'dependency_egress_unstable'],
+    ['stage0', false, undefined]
+  ] as const)('enforces the report and persistence gate for %s', async (scenario, allowed, reason) => {
+    const { instance, probe } = manager()
+    const data = input()
+    if (scenario === 'unlocked') data.cfg.claudeSecurity!.baseline.locked = false
+    if (scenario === 'mismatch') data.cfg.claudeSecurity!.baseline.country = 'SG'
+    if (scenario === 'stage0') data.otherDirs.push(data.configDir)
+    if (scenario === 'region') probe.exitDetailed.mockResolvedValueOnce({ profile: exit({ country: 'HK' }), durationMs: 12, attempts: [] })
+    if (scenario === 'drift') probe.exitDetailed.mockResolvedValueOnce({ profile: exit({ ip: '1.1.1.1' }), durationMs: 12, attempts: [] })
+    const pending = instance.prepare(() => data, version, { interactive: true, sessionKey: scenario })
+    const finished = pending.catch(() => undefined)
+    await vi.waitFor(() => expect(instance.list()[0]?.state).toBe('BLOCKED'))
+    const report = instance.list()[0].lastReport!
+    expect(check(report, 'exit_baseline_match')?.reasonCode).toBe(reason)
+    expect(report.canLockCurrentEgress).toBe(allowed)
+    const observed = report.exitProfile ?? exit()
+    expect(instance.lockObservation(cfg.id, observed)).toEqual(allowed ? observed : undefined)
+    if (allowed) {
+      expect(report.lockPreviewLabel).toBe('US · Seattle · 8.8.8.8')
+      expect(instance.lockObservation(cfg.id, { ...observed, probedAt: 0 })).toBeUndefined()
+      data.settings = [{ path: '/settings.json', env: { NO_PROXY: '*' } }]
+      expect(instance.lockObservation(cfg.id, observed)).toBeUndefined()
+    } else expect(report.lockDisabledReason).toBeTruthy()
+    instance.stop(scenario)
+    await finished
+  })
+
+  it('omits stored and inline credentials from the copied report', async () => {
+    const { instance } = manager()
+    const data = input()
+    data.cfg.claudeSecurity!.upstreamProxyUrl = 'socks5h://username:proxy-password@127.0.0.1:1080'
+    data.credentials = { ANTHROPIC_API_KEY: 'private-key' }
+    data.hostEnv = { SESSION_TOKEN: 'private-session', PROXY_AUTHORIZATION: 'Basic private-header' }
+    const { report } = await instance.prepare(() => data, version, { preview: true })
+    expect(report.diagnostics.upstreamProxy).toEqual({ scheme: 'socks5h', host: '127.0.0.1', port: 1080 })
+    expect(JSON.stringify(report.diagnostics)).not.toMatch(/username|proxy-password|private-key|private-session|private-header/)
+    const sanitized = sanitizeDiagnostics({
+      endpoint: 'HTTP://myuser:my%40password@127.0.0.1:8080/?api_key=query-value',
+      nested: [{ 'Proxy-Authorization': 'header-value', sessionToken: 'session-value', apiKey: 'key-value',
+        password: 'password-value', message: 'Authorization: Bearer inline-value' }]
+    })
+    expect(JSON.stringify(sanitized)).not.toMatch(/myuser|my%40password|query-value|header-value|session-value|key-value|password-value|inline-value/)
+    expect(sanitized.endpoint).toContain('HTTP://127.0.0.1:8080/')
   })
 })
 
@@ -171,7 +343,8 @@ describe('Claude Guard sessions', () => {
       expect(instance.list().find((session) => session.sessionKey === 'two')?.state).toBe('ARMED_ACTIVE')
       expect(first.cfg.claudeSecurity?.baseline).toEqual({ mode: 'same_country', locked: true, country: 'US' })
       // Recovering on a different compliant US IP succeeds in same_country mode without mutating the locked baseline.
-      probe.exit.mockResolvedValueOnce(exit({ ip: '1.1.1.1', country: 'US' }))
+      const observation = { profile: exit({ ip: '1.1.1.1', country: 'US' }), durationMs: 10, attempts: [] }
+      probe.exitDetailed.mockResolvedValueOnce(observation).mockResolvedValueOnce(observation)
       const recovered = await instance.recover('one')
       expect(recovered).toMatchObject({ state: 'ARMED_ACTIVE', guardPort: a.plan!.guardPort })
       expect(recovered.leaseRemainingMs).toBeGreaterThan(0)
@@ -203,6 +376,37 @@ describe('Claude Guard sessions', () => {
     expect(instance.list()[0]).toMatchObject({ state: 'TRIPPED_LOCKED', leaseRemainingMs: 0 })
   })
 
+  it('requires fresh two-tunnel evidence for an exit that changed while the Guard was armed', async () => {
+    const { instance, probe } = manager()
+    const data = input()
+    data.cfg.claudeSecurity!.baseline = { mode: 'strict_ip', locked: true, ip: '8.8.8.8' }
+    const { plan } = await instance.prepare(() => data, version, { sessionKey: 'strict' })
+    instance.claim(plan!, data)
+    const replacement = exit({ ip: '1.1.1.1', probedAt: 124 })
+    probe.exit.mockResolvedValueOnce(replacement)
+    await instance.heartbeat('strict')
+    expect(instance.lockObservation(cfg.id, plan!.report.exitProfile!)).toBeUndefined()
+    expect(instance.lockObservation(cfg.id, replacement)).toBeUndefined()
+
+    probe.exitDetailed.mockResolvedValue({ profile: replacement, durationMs: 15, attempts: [] })
+    probe.leaks.mockResolvedValueOnce({
+      ipv6: '2001:4860:4860::8888', ipv6Status: 'leak_detected', dnsStatus: 'ok', durationMs: 11, attempts: []
+    })
+    const leaking = await instance.recover('strict')
+    expect(leaking).toMatchObject({
+      state: 'TRIPPED_LOCKED', tripReason: 'leak_detected', leaseRemainingMs: 0, lastReport: { canLockCurrentEgress: false }
+    })
+    expect(instance.lockObservation(cfg.id, replacement)).toBeUndefined()
+
+    const clean = await instance.recover('strict')
+    expect(clean).toMatchObject({ state: 'TRIPPED_LOCKED', tripReason: 'baseline_drift', lastReport: { canLockCurrentEgress: true } })
+    expect(instance.lockObservation(cfg.id, replacement)).toEqual(replacement)
+    data.cfg.claudeSecurity!.baseline.ip = replacement.ip
+    instance.applyBaseline(cfg.id, data.cfg.claudeSecurity!.baseline)
+    const recovered = await instance.recover('strict')
+    expect(recovered).toMatchObject({ state: 'ARMED_ACTIVE', lastReport: { canLockCurrentEgress: true } })
+  })
+
   it('binds a soft override to one launch and rechecks changed configuration', async () => {
     const { instance, probe } = manager('darwin')
     const data = input()
@@ -217,7 +421,7 @@ describe('Claude Guard sessions', () => {
     await instance.override('launch')
     const { plan } = await pending
     expect(plan?.report.state).toBe('ARMED_ACTIVE')
-    expect(probe.exit.mock.calls.length).toBeGreaterThanOrEqual(6)
+    expect(probe.exitDetailed.mock.calls.length).toBeGreaterThanOrEqual(6)
     instance.claim(plan!, data)
     await expect(instance.override('launch')).rejects.toThrow()
   })

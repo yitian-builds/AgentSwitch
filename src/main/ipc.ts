@@ -1,6 +1,6 @@
 import { BASELINE_MODES, claudeSecurityPolicy, type BaselineMode, type ExitProfile, type LaunchSecurityPlan } from '@shared/claudeSecurity'
 import { claudeSecurityManager } from './security/guardSessionManager'
-import { baselineMatches, regionBlocked } from './security/preflight'
+import { baselineMatches } from './security/preflight'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import {
   IPC,
@@ -480,9 +480,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     const pid = assertId(id)
     const cfg = getConfig(pid)
     if (cfg.kind !== 'claude') throw new Error('Expected a Claude account')
-    const exit = claudeSecurityManager.list().find((session) => session.profileId === pid &&
-      session.exitProfile?.ip === observed?.ip && session.exitProfile?.probedAt === observed?.probedAt)?.exitProfile
-    if (!exit || regionBlocked(exit)) throw new Error('No eligible Claude exit observation')
+    const exit = claudeSecurityManager.lockObservation(pid, observed)
+    if (!exit) throw new Error('No eligible Claude exit observation')
     const current = claudeSecurityPolicy(cfg).baseline
     const baseline = {
       mode: mode && BASELINE_MODES.includes(mode) ? mode : current.mode,

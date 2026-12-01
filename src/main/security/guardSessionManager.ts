@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { claudeProviderKind, claudeSecurityPolicy, type ExitProfile, type GuardSessionSnapshot, type LaunchSecurityPlan, type PreflightReport } from '@shared/claudeSecurity'
 import { createProbe } from './exitProbe'
 import { LocalGuardProxy } from './localGuardProxy'
-import { baselineMatches, buildLaunchPlan, frozen, regionBlocked, runPreflight, verifyLaunchPlan, type PreflightInput, type PreflightOptions } from './preflight'
+import { baselineMatches, buildLaunchPlan, probeEgress, regionBlocked, reportWithChecks, runPreflight, securityConfigFingerprint, verifyLaunchPlan, type PreflightInput, type PreflightOptions } from './preflight'
 import { type Upstream } from './upstreamDialer'
 
 type Decision = 'retry' | 'override' | 'stop'
@@ -20,6 +20,8 @@ interface Session {
   nextReport?: (report: PreflightReport | null) => void
   failures: number
   hidden?: boolean
+  read: () => PreflightInput
+  reportFingerprint?: string
 }
 
 type Dependencies = Partial<Pick<PreflightOptions, 'probe' | 'platform' | 'makeGuard'>> & {
@@ -71,7 +73,7 @@ export class GuardSessionManager {
     const sessionKey = opts.sessionKey ?? randomUUID()
     if (this.sessions.has(sessionKey)) throw new Error('Claude security session already exists')
     const session: Session = {
-      abort: new AbortController(), failures: 0, hidden: opts.hidden,
+      abort: new AbortController(), failures: 0, hidden: opts.hidden, read,
       snapshot: {
         sessionKey, profileId: input.cfg.id, profileName: input.cfg.name, state: 'IDLE',
         threadId: opts.threadId,
@@ -94,6 +96,7 @@ export class GuardSessionManager {
         })
         session.abort.signal.throwIfAborted()
         const { report, policy, proxy, upstream } = attempt
+        session.reportFingerprint = securityConfigFingerprint(input)
         Object.assign(session.snapshot, {
           providerKind: report.providerKind, preset: policy.preset, baseline: structuredClone(policy.baseline),
           exitProfile: report.exitProfile, lastReport: report, proxyAuthFallbackRisk: report.proxyAuthFallbackRisk
@@ -118,7 +121,7 @@ export class GuardSessionManager {
           input = structuredClone(read())
           continue
         }
-        const accepted = report.state === 'ARMED_ACTIVE' ? report : frozen({ ...report, state: 'ARMED_ACTIVE' as const })
+        const accepted = report.state === 'ARMED_ACTIVE' ? report : reportWithChecks({ ...report, state: 'ARMED_ACTIVE' }, policy.baseline, upstream)
         session.snapshot.lastReport = accepted
         session.upstream = upstream
         session.initialExit = accepted.exitProfile ?? undefined
@@ -173,6 +176,7 @@ export class GuardSessionManager {
   private locked(session: Session, reason: string): void {
     if (session.abort.signal.aborted || session.snapshot.state === 'STOPPED') return
     session.snapshot.tripReason = reason
+    this.invalidateLock(session)
     this.state(session, 'TRIPPED_LOCKED')
   }
 
@@ -181,24 +185,45 @@ export class GuardSessionManager {
     if (session.snapshot.state !== 'TRIPPED_LOCKED') this.locked(session, reason)
   }
 
-  private async recheck(session: Session, recovering: boolean): Promise<void> {
+  private invalidateLock(session: Session): void {
+    const report = session.snapshot.lastReport
+    if (!report?.canLockCurrentEgress) return
+    session.snapshot.lastReport = reportWithChecks(report, session.snapshot.baseline, report.diagnostics.upstreamProxy, 'recheck_required')
+  }
+
+  lockObservation(profileId: string, observed: ExitProfile | undefined): ExitProfile | undefined {
+    for (const session of this.sessions.values()) {
+      const { lastReport: report, state, exitProfile } = session.snapshot
+      const exit = report?.exitProfile
+      if (session.hidden || session.snapshot.profileId !== profileId || !report?.canLockCurrentEgress || !observed || !exit ||
+        !['BLOCKED', 'NEEDS_OVERRIDE', 'ARMED_ACTIVE', 'TRIPPED_LOCKED'].includes(state) ||
+        observed.ip !== exit.ip || observed.country !== exit.country || observed.probedAt !== exit.probedAt ||
+        exitProfile?.ip !== exit.ip || exitProfile.country !== exit.country) continue
+      if (state === 'ARMED_ACTIVE' && !session.proxy?.isLeaseValid()) continue
+      try {
+        if (securityConfigFingerprint(session.read()) === session.reportFingerprint) return exit
+      } catch { /* An unreadable launch configuration cannot authorize a lock. */ }
+    }
+    return undefined
+  }
+
+  private async recheck(session: Session): Promise<void> {
     if (!session.upstream || !session.proxy) return
-    const expectedState = recovering ? 'RECOVERING' : session.snapshot.state
+    const expectedState = session.snapshot.state
     const stillCurrent = (): boolean => !session.abort.signal.aborted && session.snapshot.state === expectedState
     try {
       const exit = await this.probe.exit(session.upstream, session.abort.signal, ['same_city', 'region_allowlist'].includes(session.snapshot.baseline.mode))
       if (!stillCurrent()) return
-      if (!recovering && !session.proxy.isLeaseValid()) return this.trip(session, 'lease_expired')
+      if (!session.proxy.isLeaseValid()) return this.trip(session, 'lease_expired')
       const { providerKind, baseline } = session.snapshot
       session.snapshot.exitProfile = exit
       session.snapshot.lastHeartbeatAt = Date.now()
       const initial = session.initialExit
       if (providerKind !== 'third_party_compat' && regionBlocked(exit)) return this.trip(session, 'region_blocked')
       if (providerKind !== 'third_party_compat' && !baselineMatches(baseline, exit, initial)) return this.trip(session, 'baseline_drift')
-      if (!recovering && providerKind !== 'third_party_compat' && baseline.mode !== 'disabled' && initial && initial.ip !== exit.ip) {
+      if (providerKind !== 'third_party_compat' && baseline.mode !== 'disabled' && initial && initial.ip !== exit.ip) {
         return this.trip(session, 'ip_drift')
       }
-      if (recovering) session.initialExit = exit
       session.failures = 0
       session.snapshot.tripReason = null
       session.proxy.recoverLease()
@@ -206,8 +231,9 @@ export class GuardSessionManager {
     } catch (error) {
       if (!stillCurrent()) return
       session.failures++
-      if (!recovering && session.failures === 1 && error instanceof Error && /timed out|timeout/i.test(error.message) &&
+      if (session.failures === 1 && error instanceof Error && /timed out|timeout/i.test(error.message) &&
         session.proxy.isLeaseValid()) {
+        this.invalidateLock(session)
         this.state(session, 'HEARTBEAT_DEGRADED')
       } else this.trip(session, 'upstream_failed')
     }
@@ -218,7 +244,7 @@ export class GuardSessionManager {
     if (!session || !['ARMED_ACTIVE', 'HEARTBEAT_DEGRADED'].includes(session.snapshot.state)) return
     if (session.check) return session.check
     if (session.proxy && !session.proxy.isLeaseValid()) return this.trip(session, 'lease_expired')
-    session.check = this.recheck(session, false)
+    session.check = this.recheck(session)
     try { await session.check } finally { session.check = undefined }
   }
 
@@ -226,15 +252,63 @@ export class GuardSessionManager {
     const session = this.sessions.get(key)
     if (!session || session.snapshot.state !== 'TRIPPED_LOCKED' || !session.upstream) throw new Error('Claude Guard is not tripped')
     this.state(session, 'RECOVERING')
+    const isRecovering = () => !session.abort.signal.aborted && session.snapshot.state === 'RECOVERING'
     await session.check
-    await this.recheck(session, true)
+    if (!isRecovering()) return this.snapshotOf(session)
+    try {
+      const current = session.read()
+      const fingerprint = securityConfigFingerprint(current)
+      const previous = session.snapshot.lastReport
+      const { baseline, providerKind, preset } = session.snapshot
+      const policy = { ...claudeSecurityPolicy(current.cfg), baseline, preset }
+      // Keep the established listener locked while revalidating this upstream.
+      const observation = await probeEgress(session.upstream, { probe: this.probe, signal: session.abort.signal }, providerKind, policy, session.initialExit)
+      if (!isRecovering()) return this.snapshotOf(session)
+      const blocked = observation.checks.filter((check) => check.severity === 'hard' && check.outcome === 'fail')
+      const failure = blocked.find((check) => check.id !== 'exit_baseline_match') ?? blocked[0]
+      if (previous) {
+        const diagnosticsUpstream = previous.diagnostics.upstreamProxy
+        // A changed launch configuration cannot authorize a new lock on evidence from the old route.
+        const verifiedConfig = fingerprint === session.reportFingerprint && fingerprint === securityConfigFingerprint(session.read())
+        session.snapshot.lastReport = reportWithChecks({
+          ...previous, ...observation, checks: [...previous.checks.filter(({ stage }) => stage !== 2), ...observation.checks],
+          state: failure ? 'BLOCKED' : 'ARMED_ACTIVE', completedAt: Date.now()
+        }, baseline, diagnosticsUpstream, verifiedConfig ? undefined : 'recheck_required')
+      }
+      session.snapshot.exitProfile = observation.exitProfile
+      session.snapshot.lastHeartbeatAt = Date.now()
+      if (failure || !observation.exitProfile) {
+        session.snapshot.tripReason = failure?.reasonCode === 'region_blocked' ? 'region_blocked' :
+          failure?.reasonCode === 'leak_detected' ? 'leak_detected' :
+          failure?.id === 'exit_baseline_match' ? 'baseline_drift' : 'upstream_failed'
+        this.state(session, 'TRIPPED_LOCKED')
+      } else {
+        session.initialExit = observation.exitProfile
+        session.failures = 0
+        session.snapshot.tripReason = null
+        session.proxy?.recoverLease()
+        this.state(session, 'ARMED_ACTIVE')
+      }
+    } catch {
+      this.trip(session, 'upstream_failed')
+    }
     return this.snapshotOf(session)
   }
 
   applyBaseline(profileId: string, baseline: GuardSessionSnapshot['baseline']): void {
     for (const session of this.sessions.values()) {
       if (session.snapshot.profileId !== profileId) continue
+      const current = (() => { try { return session.read() } catch { return undefined } })()
+      if (current && session.reportFingerprint) {
+        const cfg = current.cfg
+        const previousBaseline = session.snapshot.baseline
+        const previousPolicy = { ...claudeSecurityPolicy(cfg), baseline: previousBaseline }
+        if (securityConfigFingerprint({ ...current, cfg: { ...cfg, claudeSecurity: previousPolicy } }) === session.reportFingerprint) {
+          session.reportFingerprint = securityConfigFingerprint(current)
+        }
+      }
       session.snapshot.baseline = structuredClone(baseline)
+      this.invalidateLock(session)
       if (session.snapshot.state === 'TRIPPED_LOCKED' && session.snapshot.exitProfile &&
         !regionBlocked(session.snapshot.exitProfile) && baselineMatches(baseline, session.snapshot.exitProfile)) {
         session.initialExit = session.snapshot.exitProfile

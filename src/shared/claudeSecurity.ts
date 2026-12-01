@@ -58,6 +58,68 @@ export interface ExitProfile {
 export type CheckSeverity = 'hard' | 'soft' | 'info'
 export type CheckOutcome = 'pass' | 'warn' | 'fail' | 'skipped'
 
+export type PreflightReasonCode =
+  | 'ok'
+  | 'probe_failed'
+  | 'region_blocked'
+  | 'egress_unstable'
+  | 'baseline_unlocked'
+  | 'baseline_mismatch'
+  | 'dependency_egress_probe_failed'
+  | 'dependency_egress_unstable'
+  | 'dependency_region_blocked'
+  | 'ipv6_blocked_safe'
+  | 'ipv6_tunneled_safe'
+  | 'leak_detected'
+  | 'probe_unavailable'
+  | 'reputation_warn'
+  | 'reputation_skipped'
+  | 'config_dir_conflict'
+  | 'keychain_version_old'
+  | 'keychain_version_unknown'
+  | 'base_url_conflict'
+  | 'oauth_token_conflict'
+  | 'missing_api_key'
+  | 'settings_override'
+  | 'proxy_missing_or_invalid'
+  | 'proxy_scheme_legacy'
+  | 'no_proxy_bypass'
+  | 'drill_failed'
+  | 'drill_skipped'
+
+export interface PreflightCheckEvidence {
+  durationMs?: number
+  source?: string
+  ipv4?: string
+  ipv6?: string | null
+  country?: string
+  city?: string
+  region?: string
+  asn?: string
+  dnsStatus?: string
+  secondaryIpv4?: string
+  secondaryIpv6?: string
+  expectedBaseline?: string
+  httpStatus?: number
+  errorCode?: string
+  errorDetail?: string
+  secondaryCountry?: string
+  dnsAnswers?: string[]
+  attempts?: ProbeAttempt[]
+  ipv6Status?: string
+}
+
+export interface ProbeAttempt {
+  source: string
+  ok: boolean
+  durationMs: number
+  httpStatus?: number
+  errorCode?: string
+  error?: string
+}
+
+export type LockDisabledReason = 'third_party' | 'no_ipv4' | 'blocked_region' | 'hard_failure' | 'unstable' | 'recheck_required'
+
 export interface PreflightCheckItem {
   id:
     | 'config_dir_isolation'
@@ -75,8 +137,24 @@ export interface PreflightCheckItem {
   severity: CheckSeverity
   outcome: CheckOutcome
   summary: string
+  reasonCode?: PreflightReasonCode
+  durationMs?: number
+  evidence?: PreflightCheckEvidence
   detail?: string
   actionHint?: 'lock_baseline' | 'clean_base_url' | 'upgrade_socks5h' | 'upgrade_claude' | 'recover'
+}
+
+export interface PreflightDiagnostics {
+  profileId: string
+  providerKind: ClaudeProviderKind
+  preset: SecurityPreset
+  state: PreflightReport['state']
+  exitProfile: ExitProfile | null
+  baseline: ExitBaseline
+  upstreamProxy?: { scheme: string; host: string; port: number }
+  checks: PreflightCheckItem[]
+  canLockCurrentEgress: boolean
+  lockDisabledReason?: LockDisabledReason
 }
 
 export interface PreflightReport {
@@ -89,6 +167,10 @@ export interface PreflightReport {
   exitProfile: ExitProfile | null
   proxyAuthFallbackRisk?: string
   completedAt: number
+  canLockCurrentEgress: boolean
+  lockDisabledReason?: LockDisabledReason
+  lockPreviewLabel?: string
+  diagnostics: PreflightDiagnostics
 }
 
 export interface LaunchSecurityPlan {
@@ -120,6 +202,25 @@ export interface GuardSessionSnapshot {
   lastHeartbeatAt: number | null
   lastReport: PreflightReport | null
   proxyAuthFallbackRisk?: string
+}
+
+const SENSITIVE_FIELD = /pass|secret|token|auth|key|cookie|credential/i
+
+/** Remove credential fields and inline credentials before report data crosses IPC or reaches the clipboard. */
+export function sanitizeDiagnostics<T>(raw: T): T {
+  if (typeof raw === 'string') {
+    return raw
+      .replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]*@/gi, '$1')
+      .replace(/((?:proxy[-_ ]?)?authorization|(?:set[-_ ]?)?cookie)\s*[:=]\s*[^\r\n]*/gi, '$1: [redacted]')
+      .replace(/\b(?:Basic|Bearer)\s+[a-z0-9+/_.=-]{4,}/gi, '[redacted]')
+      .replace(/\b([\w-]*(?:password|passwd|secret|token|api[-_ ]?key|credentials?)[\w-]*)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s&#;,]+)/gi, '$1=[redacted]') as T
+  }
+  if (Array.isArray(raw)) return raw.map(sanitizeDiagnostics) as T
+  if (raw && typeof raw === 'object') {
+    return Object.fromEntries(Object.entries(raw).filter(([key]) => !SENSITIVE_FIELD.test(key))
+      .map(([key, value]) => [key, sanitizeDiagnostics(value)])) as T
+  }
+  return raw
 }
 
 export const BASELINE_MODES = ['strict_ip', 'same_city', 'same_country', 'region_allowlist', 'disabled'] as const
