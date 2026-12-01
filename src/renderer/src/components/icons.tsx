@@ -386,3 +386,13 @@ export const IconMinimap = (p: P) => (
     <path d="M17.2 8h1.3M17.2 11h1.3M17.2 14h1.3" />
   </svg>
 )
+export const IconGrip = ({ size = 14, ...rest }: P) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" stroke="none" {...rest}>
+    <circle cx="9" cy="6" r="1.5" />
+    <circle cx="15" cy="6" r="1.5" />
+    <circle cx="9" cy="12" r="1.5" />
+    <circle cx="15" cy="12" r="1.5" />
+    <circle cx="9" cy="18" r="1.5" />
+    <circle cx="15" cy="18" r="1.5" />
+  </svg>
+)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { GEMINI_AI_STUDIO_USAGE_URL, KIRO_CONSOLE_URL, type AccountBalance, type AccountUsage, type AccountWindowLogRequest, type AccountWindowLogSummary, type BalanceInfo, type BankedResets, type GeminiKeyCheck, type ModelPrice, type PriceRate, type ProfileId, type ProfileKind, type ProfileState, type QuotaGroup, type QuotaWindow, type RequestLogPage, type UsageTotals } from '@shared/types'
 import { canUseSubscriptionQuota } from '@shared/providerCapabilities'
@@ -6,6 +6,16 @@ import { activeQuotaLimitResetAt, isProfileRateLimited, isQuotaErrorRateLimitedA
 import { estimateSevenDayUsage, formatSevenDayEstimateTime, type SevenDayEstimate } from '../lib/sevenDayEstimate'
 import { useLayer } from '../lib/escStack'
 import { clampAnchoredPopoverPosition } from '../lib/floatingPosition'
+import {
+  clearUsageAccountOrder,
+  hasCustomAccountOrder,
+  loadUsageAccountOrder,
+  moveAccountByDelta,
+  pruneAccountOrder,
+  reorderAccountIds,
+  saveUsageAccountOrder,
+  sortAccountsByCustomOrder
+} from '../lib/usageAccountOrder'
 import { ENGINE_TONE, KIND_META, accountBadge, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
 import { useApp } from '../state/AppContext'
 import { currentLocale, t, tNode } from '../state/i18n'
@@ -30,7 +40,7 @@ import {
   useUsage
 } from '../state/usage'
 import { KindAvatar, Modal, ProfileAvatar } from './common'
-import { IconChevronDown, IconEdit, IconExternal, IconPlus, IconRefresh, Spinner } from './icons'
+import { IconChevronDown, IconEdit, IconExternal, IconGrip, IconPlus, IconRefresh, Spinner } from './icons'
 import { RequestLogView } from './RequestLogView'
 import { SevenDayQuotaDetails } from './SevenDayQuotaDetails'
 
@@ -329,7 +339,12 @@ function Stat({ label, value, sub }: { label: string; value: string; sub?: strin
   )
 }
 
-const SectionTitle = ({ children }: { children: string }) => <h2 className="mt-8 mb-3 px-1 text-[13px] font-semibold text-ink-2">{children}</h2>
+const SectionTitle = ({ children, action }: { children: string; action?: ReactNode }) => (
+  <div className="mt-8 mb-3 flex items-center justify-between gap-2 px-1">
+    <h2 className="text-[13px] font-semibold text-ink-2">{children}</h2>
+    {action}
+  </div>
+)
 
 export function getLiveBankedResets(bankedResets: BankedResets | null | undefined, now = Date.now()): BankedResets | null {
   if (!bankedResets) return null
@@ -1363,22 +1378,48 @@ function ModelTable({
 type UsageTab = 'logs' | 'accounts' | 'models'
 let lastUsageTab: UsageTab = 'logs'
 
+const DRAG_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [role="tab"], [role="button"], [role="menuitem"], [contenteditable="true"], .select-text'
+
+function isBlockedDragOrigin(target: EventTarget | null): boolean {
+  const el = target instanceof Element ? target : target instanceof Node ? target.parentElement : null
+  if (!el) return false
+  if (el.closest('[data-drag-handle]')) return false
+  return !!el.closest(DRAG_INTERACTIVE_SELECTOR)
+}
+
 /** 用量限额 page body: multi-tab view (Request Logs, Providers/Accounts, Models). */
-function AccountQuotaGrid({ profiles, snap, idlest, refreshToken }: {
+function AccountQuotaGrid({ profiles, snap, idlest, refreshToken, onOrderChange }: {
   profiles: ProfileState[]
   snap: ReturnType<typeof useUsage>
   idlest: ReadonlySet<ProfileId>
   refreshToken: number
+  onOrderChange: (nextOrder: string[]) => void
 }) {
   const [selectedGroups, setSelectedGroups] = useState(() => new Map<ProfileId, { model: string | null; key: string }>())
   const [batch, setBatch] = useState<{ now: number; summaries: Map<ProfileId, AccountWindowLogSummary> }>()
-  const cards = useMemo(() => profiles.map((p) => {
+  const [draggingId, setDraggingId] = useState<ProfileId | null>(null)
+  const [dragOverId, setDragOverId] = useState<ProfileId | null>(null)
+  const [previewOrder, setPreviewOrder] = useState<string[] | null>(null)
+  const [announcement, setAnnouncement] = useState('')
+  const pointerTargetRef = useRef<EventTarget | null>(null)
+  const droppedRef = useRef(false)
+  const lastSwapAtRef = useRef(0)
+  const handleRefs = useRef(new Map<ProfileId, HTMLButtonElement>())
+
+  const baseCards = useMemo(() => profiles.map((p) => {
     const u = snap?.accounts[p.id]
     const effective = effectiveQuota(u, p.defaultModel)
     const selected = selectedGroups.get(p.id)
     const group = resolveActiveQuotaGroup(u?.quota?.groups, selected?.model === p.defaultModel ? selected.key : null, effective.group)
-    return { p, u, group, resetAt: (group ? group.sevenDay : effective.sevenDay)?.resetsAt ?? null }
+    return { id: p.id, p, u, group, resetAt: (group ? group.sevenDay : effective.sevenDay)?.resetsAt ?? null }
   }), [profiles, snap, selectedGroups])
+
+  const cards = useMemo(
+    () => (previewOrder ? sortAccountsByCustomOrder(baseCards, previewOrder) : baseCards),
+    [baseCards, previewOrder]
+  )
+
+  const canReorder = cards.length > 1
 
   useEffect(() => {
     let active = true
@@ -1388,7 +1429,7 @@ function AccountQuotaGrid({ profiles, snap, idlest, refreshToken }: {
       const version = ++generation
       const now = Date.now()
       const requests: AccountWindowLogRequest[] = []
-      for (const { p, resetAt } of cards) {
+      for (const { p, resetAt } of baseCards) {
         if (resetAt !== null && Number.isFinite(new Date(resetAt).getTime()) && resetAt > now) requests.push({ accountId: p.id, resetAt, now })
       }
       if (!requests.length) {
@@ -1413,22 +1454,153 @@ function AccountQuotaGrid({ profiles, snap, idlest, refreshToken }: {
       clearInterval(timer)
       unsubscribe()
     }
-  }, [cards, refreshToken])
+  }, [baseCards, refreshToken])
+
+  const clearDrag = () => {
+    setDraggingId(null)
+    setDragOverId(null)
+    setPreviewOrder(null)
+    pointerTargetRef.current = null
+  }
+
+  const handleDragStart = (id: ProfileId, e: DragEvent<HTMLDivElement>) => {
+    if (!canReorder) {
+      e.preventDefault()
+      return
+    }
+    const origin = pointerTargetRef.current ?? e.target
+    const hasTextSelection = typeof window !== 'undefined' && !!window.getSelection?.()?.toString().trim()
+    if (isBlockedDragOrigin(origin) || hasTextSelection) {
+      e.preventDefault()
+      return
+    }
+    droppedRef.current = false
+    lastSwapAtRef.current = 0
+    setDraggingId(id)
+    setDragOverId(id)
+    setPreviewOrder(baseCards.map((c) => c.id))
+    e.dataTransfer.effectAllowed = 'move'
+    try {
+      e.dataTransfer.setData('text/plain', id)
+    } catch {
+      /* ignore restricted dataTransfer */
+    }
+  }
+
+  const handleDragOver = (targetId: ProfileId, e: DragEvent<HTMLDivElement>) => {
+    if (!draggingId) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'move'
+    if (targetId === draggingId) return
+    const nowMs = Date.now()
+    if (nowMs - lastSwapAtRef.current < 60) return
+    lastSwapAtRef.current = nowMs
+    setDragOverId(targetId)
+    setPreviewOrder((prev) => {
+      const live = prev ?? baseCards.map((c) => c.id)
+      return reorderAccountIds(live, draggingId, targetId)
+    })
+  }
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!draggingId) return
+    e.preventDefault()
+    droppedRef.current = true
+    const finalOrder = previewOrder ?? baseCards.map((c) => c.id)
+    onOrderChange(finalOrder)
+    clearDrag()
+  }
+
+  const handleDragEnd = () => {
+    clearDrag()
+  }
+
+  const handleKeyboardReorder = (p: ProfileState, e: KeyboardEvent<HTMLButtonElement>) => {
+    if (!canReorder) return
+    let delta = 0
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') delta = -1
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') delta = 1
+    else if (e.key === 'Home') delta = -cards.length
+    else if (e.key === 'End') delta = cards.length
+    else return
+    e.preventDefault()
+    const currentIds = cards.map((c) => c.id)
+    const nextIds = moveAccountByDelta(currentIds, p.id, delta)
+    const nextPos = nextIds.indexOf(p.id) + 1
+    if (nextIds.every((id, idx) => id === currentIds[idx])) return
+    onOrderChange(nextIds)
+    setAnnouncement(t('usage.orderMoved', { name: p.name, pos: nextPos }))
+    requestAnimationFrame(() => {
+      handleRefs.current.get(p.id)?.focus({ preventScroll: true })
+    })
+  }
 
   const now = Date.now()
   return (
-    <div className="grid grid-cols-1 gap-3 @[660px]:grid-cols-2 @[1080px]:grid-cols-3">
-      {cards.map(({ p, u, group, resetAt }) => {
-        const row = batch?.summaries.get(p.id)
-        const summary = row && row.resetAt === resetAt && row.resetAt > now ? row : undefined
-        return (
-          p.kind === 'kiro' ? <KiroUsageCard key={p.id} p={p} u={u} /> :
-          <QuotaCard key={p.id} p={p} u={u} activeGroup={group} idlest={idlest.has(p.id)} summary={summary}
-            forecastAt={summary && batch ? batch.now : now}
-            onSelectGroup={(key) => setSelectedGroups((previous) => new Map(previous).set(p.id, { model: p.defaultModel, key }))} />
-        )
-      })}
-    </div>
+    <>
+      <div className="sr-only" role="status" aria-live="polite">{announcement}</div>
+      <div
+        onDragOver={(e) => {
+          if (!draggingId) return
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'move'
+        }}
+        onDrop={handleDrop}
+        className="grid grid-cols-1 gap-3 @[660px]:grid-cols-2 @[1080px]:grid-cols-3"
+      >
+        {cards.map(({ p, u, group, resetAt }, index) => {
+          const row = batch?.summaries.get(p.id)
+          const summary = row && row.resetAt === resetAt && row.resetAt > now ? row : undefined
+          const isDragging = draggingId === p.id
+          const isDropTarget = dragOverId === p.id && draggingId !== null && draggingId !== p.id
+          return (
+            <div
+              key={p.id}
+              draggable={canReorder}
+              onPointerDownCapture={(e) => { pointerTargetRef.current = e.target }}
+              onDragStart={(e) => handleDragStart(p.id, e)}
+              onDragOver={(e) => handleDragOver(p.id, e)}
+              onDrop={handleDrop}
+              onDragEnd={handleDragEnd}
+              className={`group/quota-card relative flex min-w-0 flex-col rounded-xl transition-[opacity,box-shadow] duration-150 [&>div]:flex-1 ${
+                canReorder ? (isDragging ? 'cursor-grabbing opacity-45 ring-2 ring-accent/50' : 'cursor-grab') : ''
+              } ${isDropTarget ? 'ring-2 ring-accent' : ''}`}
+            >
+              {canReorder && (
+                <button
+                  ref={(el) => {
+                    if (el) handleRefs.current.set(p.id, el)
+                    else handleRefs.current.delete(p.id)
+                  }}
+                  type="button"
+                  data-drag-handle="true"
+                  draggable={false}
+                  title={t('usage.dragToReorder')}
+                  aria-label={t('usage.dragCardLabel', { name: p.name, pos: index + 1, total: cards.length })}
+                  onKeyDown={(e) => handleKeyboardReorder(p, e)}
+                  className="absolute top-3.5 left-0.5 z-10 flex h-5 w-3.5 cursor-grab items-center justify-center rounded text-ink-3/80 opacity-0 transition-[opacity,color,background-color] group-hover/quota-card:opacity-100 group-focus-within/quota-card:opacity-100 hover:bg-fill hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent active:cursor-grabbing"
+                >
+                  <IconGrip size={11} aria-hidden="true" />
+                </button>
+              )}
+              {p.kind === 'kiro' ? (
+                <KiroUsageCard p={p} u={u} />
+              ) : (
+                <QuotaCard
+                  p={p}
+                  u={u}
+                  activeGroup={group}
+                  idlest={idlest.has(p.id)}
+                  summary={summary}
+                  forecastAt={summary && batch ? batch.now : now}
+                  onSelectGroup={(key) => setSelectedGroups((previous) => new Map(previous).set(p.id, { model: p.defaultModel, key }))}
+                />
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </>
   )
 }
 
@@ -1436,6 +1608,7 @@ export function UsageView({ onClose, refreshToken = 0 }: { onClose?: () => void;
   const { profiles } = useApp()
   const snap = useUsage()
   const [tab, setTabState] = useState<UsageTab>(lastUsageTab)
+  const [savedOrder, setSavedOrder] = useState<string[]>(() => loadUsageAccountOrder())
   const [logTotal, setLogTotal] = useState<number>(0)
   const updateLogTotal = useCallback((counts: RequestLogPage['counts']) => setLogTotal(counts.total), [])
   const setTab = (next: UsageTab) => {
@@ -1554,9 +1727,34 @@ export function UsageView({ onClose, refreshToken = 0 }: { onClose?: () => void;
               <Stat label={t('usage.statRuns')} value={String(total.runs)} sub={t('usage.statRunsSub')} />
             </div>
 
-            <SectionTitle>{t('usage.quotaSection')}</SectionTitle>
+            <SectionTitle
+              action={hasCustomAccountOrder(cards, savedOrder) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearUsageAccountOrder()
+                    setSavedOrder([])
+                  }}
+                  className="inline-flex h-6 items-center rounded-md px-2 text-[11.5px] font-medium text-ink-3 transition-colors hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+                >
+                  {t('usage.resetOrder')}
+                </button>
+              ) : undefined}
+            >
+              {t('usage.quotaSection')}
+            </SectionTitle>
             {cards.length ? (
-              <AccountQuotaGrid profiles={cards} snap={snap} idlest={idlest} refreshToken={refreshToken} />
+              <AccountQuotaGrid
+                profiles={sortAccountsByCustomOrder(cards, savedOrder)}
+                snap={snap}
+                idlest={idlest}
+                refreshToken={refreshToken}
+                onOrderChange={(nextOrder) => {
+                  const pruned = pruneAccountOrder(nextOrder, cards)
+                  saveUsageAccountOrder(pruned)
+                  setSavedOrder(pruned)
+                }}
+              />
             ) : (
               <div className={`${CARD} px-4 py-5 text-[13px] text-ink-3`}>{t('usage.noReady')}</div>
             )}
