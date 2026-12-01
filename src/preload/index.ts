@@ -1,3 +1,4 @@
+import type { BaselineMode, ExitProfile, GuardSessionSnapshot, PreflightReport } from '@shared/claudeSecurity'
 import type { CheckpointChoice, CheckpointResult, RewindCheckResult, RewindExecuteResult, TurnCheckpoint } from '@shared/checkpoints'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { ChatChanges, OpenChats } from '@shared/chat'
@@ -105,6 +106,17 @@ const api = {
     onUpdated: (cb: (e: CliUpdatedEvent) => void) => subscribe(IPC.cliUpdated, cb),
     /** update=true runs the CLI's update command instead of the installer. */
     install: (kind: ProfileKind, update = false): Promise<SessionId> => ipcRenderer.invoke(IPC.cliInstall, kind, update)
+  },
+  claudeSecurity: {
+    list: (): Promise<GuardSessionSnapshot[]> => ipcRenderer.invoke(IPC.claudeSecurityList),
+    onChanged: (cb: (sessions: GuardSessionSnapshot[]) => void): (() => void) => subscribe(IPC.claudeSecurityChanged, cb),
+    runPreflight: (id: ProfileId, key?: string): Promise<PreflightReport> => ipcRenderer.invoke(IPC.claudeSecurityRunPreflight, id, key),
+    override: (key: string): Promise<GuardSessionSnapshot> => ipcRenderer.invoke(IPC.claudeSecurityOverride, key),
+    recover: (key: string): Promise<GuardSessionSnapshot> => ipcRenderer.invoke(IPC.claudeSecurityRecover, key),
+    lockBaseline: (id: ProfileId, exit: ExitProfile, mode?: BaselineMode): Promise<void> => ipcRenderer.invoke(IPC.claudeSecurityLockBaseline, id, exit, mode),
+    unlockBaseline: (id: ProfileId): Promise<void> => ipcRenderer.invoke(IPC.claudeSecurityUnlockBaseline, id, true),
+    cleanConflicts: (id: ProfileId): Promise<void> => ipcRenderer.invoke(IPC.claudeSecurityCleanConflicts, id),
+    stop: (key: string): Promise<void> => ipcRenderer.invoke(IPC.claudeSecurityStop, key)
   },
   pty: {
     start: (req: StartPtyRequest): Promise<SessionId> => ipcRenderer.invoke(IPC.ptyStart, req),

@@ -1,3 +1,4 @@
+import { withClaudeQuotaGuard } from './security/claudeQuotaGuard'
 import {
   activeQuotaLimitResetAt, DEFAULT_RATE_LIMIT_TTL_MS, isQuotaLimitedAt, isQuotaWindowCurrent, isQuotaWindowExhausted,
   parseRateLimitTimestamp, quotaWindowLimitResetAt, readRateLimitResetAt, resolveRateLimitUntil, shouldClearRateLimitFromQuota, type RateLimitState
@@ -1150,7 +1151,7 @@ export function refreshCodexLive(id: ProfileId): Promise<boolean> {
         if ('error' in res && res.error.kind === 'auth_expired') lastAuthError = res.error
         return res
       },
-      refresh: () => refreshOAuthCredentials('codex', store, oauthPost(id, signal, 'codex'), signal, rejectedToken)
+      refresh: () => refreshOAuthCredentials('codex', store, oauthPost(id, signal), signal, rejectedToken)
     })
   })
 }
@@ -1338,19 +1339,17 @@ function oauthHttp(
   })
 }
 
-function oauthPost(id: ProfileId, signal: AbortSignal, kind: 'claude' | 'codex') {
+function oauthPost(id: ProfileId, signal: AbortSignal) {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    Accept: 'application/json',
-    // Match Claude Code's axios client UA; platform.claude.com/v1/oauth/token WAF returns 429 for curl/* and claude-code/* UAs.
-    ...(kind === 'claude' ? { 'User-Agent': 'axios/1.8.4' } : {})
+    Accept: 'application/json'
   }
   return (url: string, body: Record<string, string>) =>
     oauthHttp(url, headers, buildSpawnSpec(id, 'run', undefined, false).env, signal, JSON.stringify(body))
 }
 
 export function refreshClaudeOauth(id: ProfileId): Promise<boolean> {
-  return refreshOAuthQuota(id, 'claude', (cfg, signal, updateMeta) => {
+  return refreshOAuthQuota(id, 'claude', (cfg, signal, updateMeta) => withClaudeQuotaGuard(id, signal, (request) => {
     const dir = resolveProfileDir(cfg)
     let store: OAuthCredentialStore | undefined
     let rejectedToken: string | undefined
@@ -1358,7 +1357,6 @@ export function refreshClaudeOauth(id: ProfileId): Promise<boolean> {
     return runWithOAuth401Recovery(id, {
       signal,
       request: async (reload) => {
-        const { env } = buildSpawnSpec(id, 'run', undefined, false)
         const credentials = await readClaudeCredentials(dir, signal)
         const meta = readClaudeAccountMeta(dir, credentials.data)
         if (meta.email || meta.planType) updateMeta(meta)
@@ -1369,12 +1367,12 @@ export function refreshClaudeOauth(id: ProfileId): Promise<boolean> {
         }
         if (reload && rejectedToken && token === rejectedToken && lastAuthError) return { error: lastAuthError }
         rejectedToken = token
-        const res = await oauthHttp('https://api.anthropic.com/api/oauth/usage', {
+        const res = await request('https://api.anthropic.com/api/oauth/usage', {
           Authorization: `Bearer ${token}`,
           'anthropic-beta': 'oauth-2025-04-20',
           'User-Agent': 'claude-code/2.1.0',
           Accept: 'application/json'
-        }, env, signal)
+        })
         if (res.status < 200 || res.status >= 300) {
           let body: any
           try { body = JSON.parse(res.text) } catch { /* Keep HTTP status. */ }
@@ -1395,9 +1393,14 @@ export function refreshClaudeOauth(id: ProfileId): Promise<boolean> {
         const limited = [fiveHour, sevenDay].some((w) => isQuotaWindowExhausted(w))
         return { value: { source: 'claude-oauth', report: { fiveHour, sevenDay, limited, plan: meta.planType } } }
       },
-      refresh: () => store ? refreshOAuthCredentials('claude', store, oauthPost(id, signal, 'claude'), signal, rejectedToken) : Promise.resolve(authExpired())
+      refresh: () => {
+        if (!store) return Promise.resolve(authExpired())
+        return refreshOAuthCredentials('claude', store, async (url, body) => request(url, {
+          'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'axios/1.8.4'
+        }, JSON.stringify(body)), signal, rejectedToken)
+      }
     })
-  })
+  }))
 }
 
 // ---- agy quota (`agy -p "/usage" --output-format json`: local command, no model call) -----------

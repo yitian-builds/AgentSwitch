@@ -1,3 +1,4 @@
+import { claudeSecurityManager } from './security/guardSessionManager'
 import './legacy' // first: migrates AgentMux userData before other modules read it
 import { flushTranslationCache } from './extensionTranslationCache'
 import { app, BrowserWindow, dialog, nativeImage, screen, shell } from 'electron'
@@ -256,6 +257,7 @@ app.whenReady().then(async () => {
   broadcastAll = ipc.broadcastAll
   // A window can veto quitting while it still has unsaved chats.
   app.on('will-quit', () => {
+    claudeSecurityManager.stopAll()
     try {
       flushTranslationCache()
     } catch {

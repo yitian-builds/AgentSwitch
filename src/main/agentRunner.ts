@@ -1,10 +1,14 @@
+import { guardProxySecret } from './security/localGuardProxy'
+import { randomUUID } from 'node:crypto'
+import type { LaunchSecurityPlan } from '@shared/claudeSecurity'
+import { claudeSecurityManager } from './security/guardSessionManager'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { AgentEvent, AutoApprove, ProfileConfig, QuotaWindow, ResolvedRunAttachment, StepRef, Usage } from '@shared/types'
 import { activeQuotaLimitResetAt, parseRateLimitTimestamp, readRateLimitResetAt } from '@shared/rateLimit'
 import { cleanModelName, joinSpec, splitSpec } from '@shared/modelSpec'
-import { buildSpawnSpec, cliVersion, expandHome, getConfig, kindBinaryPath, reasonixManagedProfilePath } from './profiles'
+import { buildSpawnSpec, claudeLaunchInput, cliVersion, expandHome, getConfig, kindBinaryPath, reasonixManagedProfilePath } from './profiles'
 import { agyHome, agyModelId, claudeConfigDir, codexDefaultModel, readCodexConfig, resolveEffectiveDefaultModel, resolveRunModel } from './models'
 import { t } from './i18n'
 import { isClaudeModelWarning, isInvalidKeyError } from './apiKey'
@@ -12,7 +16,7 @@ import { AgyAcpStartupError, runAgyAcp } from './acp/agySession'
 import { readAgyConversationTitle, readAgyConversationTotals, readAgyGenerationCheckpoint, readAgyLatestModel } from './acp/agyOutcome'
 import { agyAcpPool, kiroAcpPool } from './acp/pool'
 import { KiroAcpStartupError, kiroTurnEvents, runKiroAcp } from './acp/kiroSession'
-import { kiroRedactor } from './kiro'
+import { kiroRedactor, kiroSecretStream } from './kiro'
 import { reasonixRedactor } from './reasonix'
 import { threadHistoryArgs, type ThreadHistoryConfig } from './threadHistoryConfig'
 import { isThreadHistoryToolName } from './threadHistoryTools'
@@ -1395,6 +1399,7 @@ export function runAgent(spec: RunSpec, emit: Emit, onLog: (text: string) => voi
   const kiro = cfg.kind === 'kiro'
   const useAcp = kiro ? !spec.ephemeralProbe && !kiroAcpPool.disabled(cfg.id)
     : cfg.kind === 'gemini' && cfg.agyTransport === 'acp' && !agyAcpPool.disabled(cfg.id)
+  if (cfg.kind === 'claude') return runGuardedClaude(spec, cfg, wrapped, onLog)
   const print = () => kiro ? runKiroPrintAgent(spec, cfg, wrapped, onLog) : runPrintAgent(spec, cfg, wrapped, onLog)
   if (!useAcp) return print()
 
@@ -1426,14 +1431,50 @@ function runKiroPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog:
   return { done, kill(force) { stopped = true; active?.kill(force) } }
 }
 
-function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (text: string) => void, kiroV3 = false): RunHandle {
+function runGuardedClaude(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (text: string) => void): RunHandle {
+  const sessionKey = randomUUID()
+  const abort = new AbortController()
+  let active: RunHandle | undefined
+  const read = () => claudeLaunchInput(cfg.id, 'run', { cwd: spec.cwd, args: [spec.model, spec.resume, spec.ephemeralProbe] })
+  const done = (async (): Promise<RunResult> => {
+    try {
+      if (!kindBinaryPath('claude')) throw new Error(t('main.cliNotInstalled', { kind: 'claude' }))
+      const { plan } = await claudeSecurityManager.prepare(read, () => cliVersion('claude'), {
+        sessionKey, threadId: spec.ref?.threadId, signal: abort.signal,
+        interactive: !spec.ephemeralProbe, hidden: spec.ephemeralProbe
+      })
+      abort.signal.throwIfAborted()
+      if (!plan) throw new Error(t('guard.launchBlocked'))
+      active = runPrintAgent(spec, getConfig(cfg.id), emit, onLog, false, { plan, claim: () => claudeSecurityManager.claim(plan, read()) })
+      return await active.done
+    } catch (error) {
+      const stopped = abort.signal.aborted || (error instanceof Error && error.name === 'AbortError')
+      return {
+        ok: false, stopped, text: '', sessionId: spec.resume, model: spec.model,
+        error: stopped ? null : error instanceof Error ? error.message : String(error), rateLimited: false
+      }
+    } finally {
+      claudeSecurityManager.stop(sessionKey)
+    }
+  })()
+  return {
+    done,
+    kill(force) {
+      abort.abort()
+      active?.kill(force)
+    }
+  }
+}
+
+function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (text: string) => void, kiroV3 = false, security?: { plan: LaunchSecurityPlan; claim: () => void }): RunHandle {
   const bin = kindBinaryPath(cfg.kind)
   const reasonix = cfg.kind === 'reasonix'
   const kiro = cfg.kind === 'kiro'
   const managedHome = reasonix ? reasonixManagedProfilePath(cfg) : null
   let env: NodeJS.ProcessEnv
   try {
-    env = buildSpawnSpec(cfg.id, 'run', undefined, !reasonix && !spec.ephemeralProbe).env
+    const spawnSpec = buildSpawnSpec(cfg.id, 'run', undefined, !reasonix && !spec.ephemeralProbe)
+    env = security?.plan.sanitizedEnv ?? spawnSpec.env
   } catch (err) {
     return {
       done: Promise.resolve({
@@ -1444,7 +1485,11 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
     }
   }
   const startedAt = Date.now()
-  const redact = reasonix ? reasonixRedactor(managedHome) : kiro ? kiroRedactor(env.KIRO_API_KEY) : (text: string) => text
+  const guardSecret = security?.plan.guardPort ? guardProxySecret(env) : undefined
+  const redact = reasonix ? reasonixRedactor(managedHome) : kiro ? kiroRedactor(env.KIRO_API_KEY) :
+    (text: string) => guardSecret ? text.replaceAll(guardSecret, '[redacted]') : text
+  const guardStdout = guardSecret && kiroSecretStream(guardSecret, redact)
+  const guardStderr = guardSecret && kiroSecretStream(guardSecret, redact)
   const adapter =
     cfg.kind === 'claude' ? claudeAdapter(spec, startedAt) : cfg.kind === 'codex' ? codexAdapter(spec, env.CODEX_HOME ?? expandHome(cfg.configDir), startedAt)
       : reasonix ? reasonixAdapter({ ...spec, cfg }, startedAt) : kiro ? kiroAdapter({ ...spec, cfg }, startedAt, env.KIRO_API_KEY, kiroV3) : agyAdapter(spec, env.HOME ?? expandHome(cfg.configDir), startedAt)
@@ -1481,6 +1526,7 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
 
     onLog(redact(`\n── ${cfg.name} · ${spec.model ?? t('wb.defaultModel')} · cwd ${spec.cwd}\n$ ${bin} ${adapter.args.map((a) => (a.length > 80 ? JSON.stringify(a.slice(0, 80) + '…') : JSON.stringify(a))).join(' ')}\n`))
     try {
+      security?.claim()
       // detached: own process group, so stop() can take down the CLI's children too
       child = spawn(bin, adapter.args, { cwd: spec.cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
     } catch (e) {
@@ -1513,7 +1559,8 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
         wrapped({ t: 'other_event', kind: 'adapter-error', payload: capText(`${redact(String(e))}\n${redact(line)}`, 4096) })
       }
     }
-    child.stdout!.on('data', (chunk: string) => {
+    child.stdout!.on('data', (raw: string) => {
+      const chunk = guardStdout ? guardStdout.push(raw) : raw
       // Reasonix may include credentials in provider diagnostics.
       if (!reasonix && !kiro) onLog(chunk)
       out += chunk
@@ -1524,10 +1571,11 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
         handleLine(line)
       }
     })
-    child.stderr!.on('data', (chunk: string) => {
+    child.stderr!.on('data', (raw: string) => {
+      const chunk = guardStderr ? guardStderr.push(raw) : raw
       if (!reasonix && !kiro) onLog(chunk)
       // Claude Code warns on stderr about every third-party model id; that's not an error.
-      const kept = cfg.apiKey ? chunk.split('\n').filter((l) => !isClaudeModelWarning(l)).join('\n') : chunk
+      const kept = cfg.apiKey ? redact(chunk).split('\n').filter((l) => !isClaudeModelWarning(l)).join('\n') : redact(chunk)
       errTail = (errTail + kept).slice(kiro ? -65536 : -4000)
       if (!rateLimited || readRateLimitResetAt(null, kept)) {
         const line = errTail.split(/\r?\n/).at(-1) ?? ''
@@ -1536,7 +1584,11 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
     })
     child.on('error', (e) => finish(false, e.message))
     child.on('close', (code, signal) => {
-      if ((reasonix || kiro) && out.trim()) handleLine(out)
+      const stdoutTail = guardStdout && guardStdout.flush()
+      const stderrTail = guardStderr && guardStderr.flush()
+      if (stdoutTail) { onLog(stdoutTail); out += stdoutTail }
+      if (stderrTail) { onLog(stderrTail); errTail += stderrTail }
+      if ((reasonix || kiro || security) && out.trim()) handleLine(out)
       onLog(`── exited (code ${code}${signal ? `, ${signal}` : ''})\n`)
       const r = adapter.result()
       if (r && (!kiro || !r.ok || code === 0)) return finish(r.ok, r.error)

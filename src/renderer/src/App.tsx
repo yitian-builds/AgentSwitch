@@ -1,3 +1,4 @@
+import { ClaudeSecurityDecision, ClaudeSecurityGuardProvider } from './components/ClaudeSecurityGuard'
 import { AppProvider, useApp } from './state/AppContext'
 import { Modal } from './components/common'
 import { EDITOR_CHAT_MIN_H, EDITOR_PANEL_MIN_H, TRAFFIC_LIGHT_SAFE_LEFT_PX } from './lib/editorLayout'
@@ -247,7 +248,10 @@ export default function App() {
   const { locale } = useI18n()
   return (
     <AppProvider>
-      <ChatShell locale={locale} />
+      <ClaudeSecurityGuardProvider>
+        <ChatShell locale={locale} />
+        <ClaudeSecurityDecision />
+      </ClaudeSecurityGuardProvider>
     </AppProvider>
   )
 }

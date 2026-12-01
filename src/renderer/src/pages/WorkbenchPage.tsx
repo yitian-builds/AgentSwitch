@@ -1,3 +1,4 @@
+import { ClaudeGuardBanner, ClaudeGuardPill } from '../components/ClaudeSecurityGuard'
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import type { CheckpointStatus, RewindPlan } from '@shared/checkpoints'
 import type { OutputFileRef } from '@shared/chat'
@@ -722,6 +723,7 @@ export function WorkbenchPage() {
             {!changesOpen && conflictLabel && <button type="button" onClick={() => setChangesVisible(true)}
               className="flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium whitespace-nowrap text-danger hover:bg-danger-soft"
               title={conflictLabel}><IconAlert size={14} className="shrink-0" /><span className="hidden @min-[520px]:inline">{conflictLabel}</span></button>}
+            <ClaudeGuardPill threadId={threadId} profileIds={participants} />
             <ParticipantsButton participants={participants} driverId={driverP?.id ?? null} onChange={(ids) => update({ participants: ids })} />
             {showDebugTerminal && (
               <button
@@ -784,6 +786,7 @@ export function WorkbenchPage() {
           }}
         >
           <div className="mx-auto flex min-h-full max-w-[820px] flex-col px-8 pt-2" style={{ paddingBottom: composerH + 28 }}>
+            <ClaudeGuardBanner threadId={threadId} profileIds={participants} />
             {projectMissing && (
               <div className="project-missing-banner" role="status">
                 <IconFolder size={16} className="shrink-0" />

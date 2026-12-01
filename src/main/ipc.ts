@@ -1,3 +1,6 @@
+import { BASELINE_MODES, claudeSecurityPolicy, type BaselineMode, type ExitProfile, type LaunchSecurityPlan } from '@shared/claudeSecurity'
+import { claudeSecurityManager } from './security/guardSessionManager'
+import { baselineMatches, regionBlocked } from './security/preflight'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import {
   IPC,
@@ -25,6 +28,9 @@ import {
   addReasonixProfile,
   buildInstallSpec,
   buildSpawnSpec,
+  claudeLaunchInput,
+  cleanClaudeConflicts,
+  saveClaudeBaseline,
   claudeDirs,
   cliVersion,
   clearIsolatedCredentials,
@@ -234,9 +240,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     return hasProfile(id) ? getConfig(id).name : id
   }
 
+  const ptyGuards = new Map<SessionId, string>()
+  const pendingPtyGuards = new Map<SessionId, AbortController>()
   const ptys = new PtyManager({
     onData: (e) => send(IPC.ptyData, e),
     onExit: (e) => {
+      const guard = ptyGuards.get(e.sessionId)
+      if (guard) claudeSecurityManager.stop(guard)
+      ptyGuards.delete(e.sessionId)
       const installKind = kindOfInstallSession(e.sessionId)
       if (installKind) {
         const source = installSources.get(installKind) ?? 'install'
@@ -444,41 +455,122 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     return sid
   })
 
+  claudeSecurityManager.listen((sessions) => send(IPC.claudeSecurityChanged, sessions))
+  ipcMain.handle(IPC.claudeSecurityList, () => claudeSecurityManager.list())
+  ipcMain.handle(IPC.claudeSecurityRunPreflight, async (_e, id: unknown, key?: string) => {
+    const pid = assertId(id)
+    if (key) {
+      const launch = claudeSecurityManager.list().find((session) => session.sessionKey === key && session.profileId === pid)
+      if (!launch) throw new Error('Unknown Claude security session')
+      return claudeSecurityManager.retry(launch.sessionKey)
+    }
+    const result = await claudeSecurityManager.prepare(() => claudeLaunchInput(pid, 'run', {}),
+      () => cliVersion('claude'), { preview: true })
+    return result.report
+  })
+  ipcMain.handle(IPC.claudeSecurityOverride, (_e, key: string) => claudeSecurityManager.override(key))
+  ipcMain.handle(IPC.claudeSecurityRecover, (_e, key: string) => claudeSecurityManager.recover(key))
+  ipcMain.handle(IPC.claudeSecurityStop, (_e, key: string) => claudeSecurityManager.stop(key))
+  ipcMain.handle(IPC.claudeSecurityCleanConflicts, (_e, id: unknown) => {
+    cleanClaudeConflicts(assertId(id))
+    broadcast()
+  })
+  ipcMain.handle(IPC.claudeSecurityLockBaseline, (_e, id: unknown, observed: ExitProfile, mode?: BaselineMode) => {
+    const pid = assertId(id)
+    const cfg = getConfig(pid)
+    const exit = claudeSecurityManager.list().find((session) => session.profileId === pid &&
+      session.exitProfile?.ip === observed?.ip && session.exitProfile?.probedAt === observed?.probedAt)?.exitProfile
+    if (!exit || regionBlocked(exit)) throw new Error('No eligible Claude exit observation')
+    const current = claudeSecurityPolicy(cfg).baseline
+    const baseline = {
+      mode: mode && BASELINE_MODES.includes(mode) ? mode : current.mode,
+      locked: true,
+      ip: exit.ip, country: exit.country, city: exit.city, asn: exit.asn,
+      regionAllowlist: current.regionAllowlist, updatedAt: Date.now()
+    }
+    if (!baselineMatches(baseline, exit)) throw new Error('Exit observation cannot satisfy the selected baseline')
+    saveClaudeBaseline(pid, baseline)
+    broadcast()
+  })
+
+  ipcMain.handle(IPC.claudeSecurityUnlockBaseline, (_e, id: unknown, confirmed: unknown) => {
+    const pid = assertId(id)
+    if (confirmed !== true) throw new Error('Baseline unlock needs explicit confirmation')
+    const { baseline } = claudeSecurityPolicy(getConfig(pid))
+    saveClaudeBaseline(pid, { mode: baseline.mode, locked: false, regionAllowlist: baseline.regionAllowlist })
+    broadcast()
+  })
+
   // ---- pty --------------------------------------------------------------------------
-  ipcMain.handle(IPC.ptyStart, (_e, req: StartPtyRequest): SessionId => {
+  ipcMain.handle(IPC.ptyStart, async (_e, req: StartPtyRequest): Promise<SessionId> => {
     const id = assertId(req.profileId)
     if (!PROFILE_MODES.includes(req.mode)) throw new Error(`bad mode ${req.mode}`)
     if (req.mode === 'test' && !req.command?.trim()) throw new Error('test mode needs a command')
     const cfg = getConfig(id)
     if (!ptyModeAllowed(cfg, req.mode)) throw new Error(t('apikey.noLogin'))
-    if (req.mode === 'login') {
-      stopWatch(id)
-      orchestrator.abortProfile(id)
-      ptys.forget(id, 'SIGKILL')
-      ptys.forget(`run:${id}`)
-      agyAcpPool.retire(id, undefined, true)
-      if (cfg.kind === 'kiro') kiroAcpPool.retire(id, undefined, true)
-      forgetModels(id)
-      clearAccountUsageCache(id, { keepStats: true })
-      clearProfileKeychainCache(resolveProfileDir(cfg))
-      clearIsolatedCredentials(cfg)
-    }
-    const spec = buildSpawnSpec(id, req.mode, req.command, true)
-    // the chat's project folder, when it still exists
-    if (typeof req.cwd === 'string' && isAbsolute(req.cwd)) {
-      try {
-        if (statSync(req.cwd).isDirectory()) spec.cwd = req.cwd
-      } catch {
-        /* moved or deleted: keep the home folder */
+    const cwd = typeof req.cwd === 'string' && isAbsolute(req.cwd) ? req.cwd : undefined
+    const read = () => claudeLaunchInput(id, req.mode, { cwd }, req.command)
+    const guardKey = cfg.kind === 'claude' ? randomUUID() : undefined
+    const pending = new AbortController()
+    try {
+      let plan: LaunchSecurityPlan | undefined
+      if (guardKey) {
+        pendingPtyGuards.get(id)?.abort()
+        pendingPtyGuards.set(id, pending)
+        const prepared = await claudeSecurityManager.prepare(read, () => cliVersion('claude'), {
+          sessionKey: guardKey, signal: pending.signal, interactive: true
+        })
+        pending.signal.throwIfAborted()
+        if (!prepared.plan) throw new Error(t('guard.launchBlocked'))
+        plan = prepared.plan
       }
+      const spec = buildSpawnSpec(id, req.mode, req.command, true)
+      if (cwd) {
+        try {
+          if (statSync(cwd).isDirectory()) spec.cwd = cwd
+        } catch { /* moved or deleted: keep the home folder */ }
+      }
+      if (plan) {
+        spec.env = { ...plan.sanitizedEnv }
+        // Use the whitelist for diagnostics too, without showing session proxy credentials.
+        delete spec.injected.HTTP_PROXY
+        delete spec.injected.HTTPS_PROXY
+        delete spec.injected.http_proxy
+        delete spec.injected.https_proxy
+        delete spec.injected.ALL_PROXY
+        delete spec.injected.all_proxy
+        if (req.mode === 'shell') spec.args = ['-fi']
+        claudeSecurityManager.claim(plan, read())
+      }
+      if (req.mode === 'login') {
+        const latest = getConfig(id)
+        stopWatch(id)
+        orchestrator.abortProfile(id)
+        ptys.forget(id, 'SIGKILL')
+        ptys.forget(`run:${id}`)
+        agyAcpPool.retire(id, undefined, true)
+        if (latest.kind === 'kiro') kiroAcpPool.retire(id, undefined, true)
+        forgetModels(id)
+        clearAccountUsageCache(id, { keepStats: true })
+        clearProfileKeychainCache(resolveProfileDir(latest))
+        clearIsolatedCredentials(latest)
+        const before = loginSignature(id)
+        pauseAccountQuota(id, true)
+        watchLogin(id, before)
+      }
+      if (guardKey) {
+        ptys.kill(id)
+        ptyGuards.set(id, guardKey)
+      }
+      ptys.start(id, req.mode, spec, req.cols, req.rows)
+      return id
+    } catch (error) {
+      if (guardKey) claudeSecurityManager.stop(guardKey)
+      if (guardKey && ptyGuards.get(id) === guardKey) ptyGuards.delete(id)
+      throw error
+    } finally {
+      if (pendingPtyGuards.get(id) === pending) pendingPtyGuards.delete(id)
     }
-    if (req.mode === 'login') {
-      const before = loginSignature(id)
-      pauseAccountQuota(id, true)
-      watchLogin(id, before)
-    }
-    ptys.start(id, req.mode, spec, req.cols, req.rows)
-    return id
   })
   let termSeq = 0
   ipcMain.handle(IPC.ptyShell, (_e, cwd: unknown, cols: number, rows: number): SessionId => {
@@ -500,6 +592,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   ipcMain.on(IPC.ptyWrite, (_e, id: unknown, data: string) => isSessionId(id) && ptys.write(id, data))
   ipcMain.on(IPC.ptyResize, (_e, id: unknown, cols: number, rows: number) => isSessionId(id) && ptys.resize(id, cols, rows))
   ipcMain.handle(IPC.ptyKill, (_e, id: unknown) => {
+    if (typeof id === 'string') pendingPtyGuards.get(id)?.abort()
     if (isSessionId(id)) ptys.kill(id)
   })
   ipcMain.handle(IPC.ptyBuffer, (_e, id: unknown) => ptys.getBuffer(typeof id === 'string' ? id : ''))

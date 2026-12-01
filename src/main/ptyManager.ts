@@ -1,3 +1,4 @@
+import { guardProxySecret } from './security/localGuardProxy'
 import { kiroRedactor, kiroSecretStream } from './kiro'
 import { readRateLimitResetAt, resolveRateLimitUntil, type RateLimitState } from '@shared/rateLimit'
 import * as pty from 'node-pty'
@@ -146,8 +147,10 @@ export class PtyManager {
     b.urls.clear()
     b.answered.clear()
 
-    const redact = spec.env.KIRO_API_KEY ? kiroRedactor(spec.env.KIRO_API_KEY) : undefined
-    const kiroOutput = redact && kiroSecretStream(spec.env.KIRO_API_KEY, redact)
+    const guardSecret = guardProxySecret(spec.env)
+    const redact = spec.env.KIRO_API_KEY ? kiroRedactor(spec.env.KIRO_API_KEY) :
+      guardSecret ? (text: string) => text.replaceAll(guardSecret, '[redacted]') : undefined
+    const secretOutput = redact && kiroSecretStream(spec.env.KIRO_API_KEY ?? guardSecret, redact)
     if (!id.startsWith('term:')) {
       const banner =
         `\r\n\x1b[38;5;244m── [${id}] ${mode}: ${spec.shell} ${spec.args.map((a) => JSON.stringify(a)).join(' ')}\x1b[0m\r\n` +
@@ -182,13 +185,13 @@ export class PtyManager {
 
     proc.onData((data) => {
       if (this.sessions.get(id) !== session) return
-      const visible = kiroOutput ? kiroOutput.push(data) : data
+      const visible = secretOutput ? secretOutput.push(data) : data
       if (visible) this.emitData(id, visible)
     })
     proc.onExit(({ exitCode, signal }) => {
       session.alive = false
       if (this.sessions.get(id) !== session) return
-      const tail = kiroOutput?.flush()
+      const tail = secretOutput?.flush()
       if (tail) this.emitData(id, tail)
       this.emitData(
         id,
