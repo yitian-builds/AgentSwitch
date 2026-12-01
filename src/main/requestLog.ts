@@ -169,6 +169,7 @@ export function resolveProviderLabel(cfg: Pick<ProfileConfig, 'kind' | 'apiKey'>
       return 'OpenAI'
     case 'gemini':
       return 'Google'
+    case 'kiro': return 'Kiro'
     case 'reasonix':
       return 'DeepSeek'
   }

@@ -41,6 +41,7 @@ export const ENGINE_TONE = {
   claude: { text: 'text-engine-claude', soft: 'bg-engine-claude-soft', color: 'var(--engine-claude)' },
   codex: { text: 'text-engine-codex', soft: 'bg-engine-codex-soft', color: 'var(--engine-codex)' },
   gemini: { text: 'text-engine-gemini', soft: 'bg-engine-gemini-soft', color: 'var(--engine-gemini)' },
+  kiro: { text: 'text-engine-kiro', soft: 'bg-engine-kiro-soft', color: 'var(--engine-kiro)' },
   reasonix: { text: 'text-engine-reasonix', soft: 'bg-engine-reasonix-soft', color: 'var(--engine-reasonix)' }
 } as const satisfies Record<ProfileKind, { text: string; soft: string; color: string }>
 
@@ -76,6 +77,7 @@ export const KIND_META: Record<ProfileKind, { name: string; cli: string; vendor:
   claude: { name: 'Claude', cli: 'Claude Code', vendor: 'Anthropic', letter: 'C', color: '#d97757' },
   gemini: { name: 'Gemini', cli: 'Gemini (agy)', vendor: 'Google', letter: 'G', color: '#3186ff' },
   codex: { name: 'Codex', cli: 'Codex CLI', vendor: 'OpenAI', letter: 'X', color: '#10a37f' },
+  kiro: { name: 'Kiro', cli: 'Kiro CLI', vendor: 'Kiro', letter: 'K', color: '#9333ea' },
   reasonix: { name: 'Reasonix', cli: 'reasonix', vendor: 'DeepSeek', letter: 'R', color: '#4f46e5' }
 }
 

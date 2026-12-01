@@ -2,6 +2,7 @@ import { app } from 'electron'
 import { isDeepStrictEqual } from 'node:util'
 import type { ProfileId } from '@shared/types'
 import { t } from '../i18n'
+import { kiroRedactor, startKiroAcp } from '../kiro'
 import { buildSpawnSpec, kindBinaryPath } from '../profiles'
 import { realHome } from '../shellEnv'
 import { ACP_FORCE_TERMINATION, startAcpProcess, type AcpProcess } from './acpProcess'
@@ -38,7 +39,7 @@ export class AcpConnection {
   private readonly turns = new Map<string, Promise<void>>()
   private readonly commands = new Map<string, Map<string, boolean>>()
 
-  constructor(readonly process: AcpProcess, readonly home: string) {}
+  constructor(readonly process: AcpProcess, readonly home: string, readonly engine?: 'v3' | 'v2') {}
 
   session(id: string): SessionState {
     let session = this.sessions.get(id)
@@ -136,6 +137,8 @@ class AcpPool {
   private readonly failures = new Map<ProfileId, number>()
   private shuttingDown = false
 
+  constructor(private readonly kind: 'gemini' | 'kiro') {}
+
   disabled(id: ProfileId): boolean {
     return (this.failures.get(id) ?? 0) >= MAX_START_FAILURES
   }
@@ -173,6 +176,29 @@ class AcpPool {
         if (--acquired.active > 0) return
         if (acquired.retireAfterTurn) this.disposeEntry(acquired)
         else if (this.entries.get(id) === acquired) this.scheduleIdle(id, acquired, 0)
+      }
+    }
+  }
+
+  /** Borrows an already-running healthy connection without spawning a new process. */
+  borrowExisting(id: ProfileId, requireEngine?: 'v3' | 'v2'): AcpLease | null {
+    if (this.shuttingDown) return null
+    const entry = this.entries.get(id)
+    const connection = entry?.connection
+    if (!entry || entry.retireAfterTurn || entry.disposed || !connection || !connection.process.alive) return null
+    if (requireEngine && connection.engine !== requireEngine) return null
+    clearTimeout(entry.timer)
+    entry.timer = undefined
+    entry.active++
+    let released = false
+    return {
+      connection,
+      release: () => {
+        if (released) return
+        released = true
+        if (--entry.active > 0) return
+        if (entry.retireAfterTurn) this.disposeEntry(entry)
+        else if (this.entries.get(id) === entry) this.scheduleIdle(id, entry, 0)
       }
     }
   }
@@ -225,6 +251,10 @@ class AcpPool {
     return summary
   }
 
+  owns(id: ProfileId, connection: AcpConnection): boolean {
+    return this.entries.get(id)?.connection === connection
+  }
+
   hasActive(id?: ProfileId): boolean {
     return [...this.entries.values(), ...this.retiring].some((entry) => entry.active > 0 && (id === undefined || entry.id === id))
   }
@@ -239,11 +269,12 @@ class AcpPool {
     // Defer startup until the entry is installed, including synchronous spawn-spec failures.
     const starting = Promise.resolve().then(async () => {
       abort.signal.throwIfAborted()
-      const bin = kindBinaryPath('gemini')
-      if (!bin) throw new Error(t('main.cliNotInstalled', { kind: 'gemini' }))
+      const bin = kindBinaryPath(this.kind)
+      if (!bin) throw new Error(t('main.cliNotInstalled', { kind: this.kind }))
       const { env } = buildSpawnSpec(id, 'run')
-      const process = await startAcpProcess({
-        bin, args: ['acp'], env, cwd: realHome, version: app.getVersion(), signal: abort.signal,
+      const start = (args: string[]) => startAcpProcess({
+        bin, args, env, cwd: realHome, version: app.getVersion(), signal: abort.signal,
+        ...(this.kind === 'kiro' && { redact: kiroRedactor(env.KIRO_API_KEY) }),
         onLog: (text) => entry.log(text),
         onNotification: (method, params) => {
           const p = params as AcpFields | null
@@ -258,8 +289,16 @@ class AcpPool {
           return entry.connection?.permission(p) ?? cancelledPermission()
         }
       })
+      let kiroEngine: 'v3' | 'v2' | undefined
+      const process = this.kind === 'kiro'
+        ? await startKiroAcp(async (args) => {
+            const started = await start(args)
+            kiroEngine = args.includes('--agent-engine=v3') ? 'v3' : 'v2'
+            return started
+          }, abort.signal)
+        : await start(['acp'])
       abort.signal.throwIfAborted()
-      const connection = new AcpConnection(process, env.HOME ?? realHome)
+      const connection = new AcpConnection(process, env.HOME ?? realHome, kiroEngine)
       entry.connection = connection
       if (this.entries.get(id) === entry) this.failures.delete(id)
       void process.exited.then(() => this.disposeEntry(entry))
@@ -290,4 +329,5 @@ class AcpPool {
   }
 }
 
-export const agyAcpPool = new AcpPool()
+export const agyAcpPool = new AcpPool('gemini')
+export const kiroAcpPool = new AcpPool('kiro')

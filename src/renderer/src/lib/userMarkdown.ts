@@ -1,6 +1,6 @@
 import type { AgentRef, UserMessage } from '@shared/chat'
 import { scanFileReferences, type FileReferenceSpan } from '@shared/fileReferences'
-import { maskCode } from '@shared/mentions'
+import { kiroMentions, maskCode } from '@shared/mentions'
 
 type UserMarkdownToken =
   | ({ kind: 'file' } & FileReferenceSpan)
@@ -22,6 +22,16 @@ export function prepareUserMarkdown({ text, mentions, attachments }: Pick<UserMe
         if (files.some((file) => file.start < end && file.end > start)) continue
         const agent = mentions.find((a) => a.name === match[1])!
         tokens.push({ kind: 'mention', start, end, raw: text.slice(start, end), agent: { ...agent, model: match[2] ?? agent.model } })
+      }
+    }
+  }
+  const kiro = mentions.find((agent) => agent.kind === 'kiro')
+  if (kiro) {
+    for (const match of kiroMentions(maskCode(text))) {
+      const start = match.index!
+      const end = start + match[0].length
+      if (!tokens.some((token) => token.start < end && token.end > start)) {
+        tokens.push({ kind: 'mention', start, end, raw: match[0], agent: { ...kiro, model: match[1] ?? kiro.model } })
       }
     }
   }

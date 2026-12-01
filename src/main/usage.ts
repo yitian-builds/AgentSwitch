@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import type { AccountBalance, AccountQuota, AccountUsage, BalanceErrorKind, DailyUsage, GeminiKeyCheck, ModelPrice, OnlinePriceSource, PriceRate, ProfileConfig, ProfileId, ProfileKind, QuotaErrorKind, QuotaGroup, QuotaReport, QuotaWindow, Usage, UsageSnapshot, UsageTotals } from '@shared/types'
+import type { AccountBalance, AccountQuota, AccountUsage, BalanceErrorKind, DailyUsage, GeminiKeyCheck, KiroUsageErrorKind, KiroUsageSnapshot, ModelPrice, OnlinePriceSource, PriceRate, ProfileConfig, ProfileId, ProfileKind, QuotaErrorKind, QuotaGroup, QuotaReport, QuotaWindow, Usage, UsageSnapshot, UsageTotals } from '@shared/types'
 import { codexRolloutEventModel, runAgent } from './agentRunner'
 import { codexConfigDir, codexDefaultModel, readCodexConfig, resolveRunModel } from './models'
 import { cleanModelName } from '@shared/modelSpec'
@@ -20,12 +20,14 @@ import { buildSpawnSpec, claudeCredentialService, clearProfileKeychainCache, get
 import { DEEPSEEK, hasSubscriptionQuota } from './apiKey'
 import { fetchDeepSeekBalance, type DeepSeekBalanceFetch } from './deepseekBalance'
 import { checkGeminiApiKey, type GeminiKeyCheckFetch } from './geminiKeyCheck'
+import { fetchKiroUsage, isKiroUsageCacheFresh } from './kiroUsage'
+import { kiroAcpPool } from './acp/pool'
 import { readReasonixApiKey, readReasonixBalanceConfig, REASONIX_KEY_ENV } from './reasonix'
 import { secrets } from './secrets'
-import { getBaseEnv } from './shellEnv'
+import { getBaseEnv, realHome } from './shellEnv'
 import { authExpired, clearOAuthRefreshCooldown, oauthCredentialFile, OAUTH_AUTH_ERROR_RE, quotaFailure, refreshOAuthCredentials, runWithOAuth401Recovery, type OAuthCredentialStore, type QuotaAttempt, type RefreshResult } from './oauthQuotaAuth'
 import { nativeSessionEntries, type NativeSessions } from './historyResume'
-import { normalizePlanType, parseAgyPlanType, parseCodexBankedResets, readAsyncAgyAccountMeta, readClaudeAccountMeta, readSyncAccountMeta, type AccountMeta } from './accountMeta'
+import { normalizePlanType, parseAgyPlanType, parseCodexBankedResets, readAsyncAgyAccountMeta, readAsyncKiroAccountMeta, readClaudeAccountMeta, readSyncAccountMeta, type AccountMeta } from './accountMeta'
 
 /**
  * Per-account token / cost statistics and quota windows.
@@ -77,6 +79,7 @@ const statsFile = (): string => join(app.getPath('userData'), 'usage-stats.json'
 const quotaFile = (): string => join(app.getPath('userData'), 'quota-cache.json')
 const balanceFile = (): string => join(app.getPath('userData'), 'balance-cache.json')
 const keyCheckFile = (): string => join(app.getPath('userData'), 'key-check-cache.json')
+const kiroUsageFile = (): string => join(app.getPath('userData'), 'kiro-usage-cache.json')
 const accountMetaFile = (): string => join(app.getPath('userData'), 'account-meta-cache.json')
 const pricesFile = (): string => join(app.getPath('userData'), 'prices-cache.v2.json')
 const legacyPricesFile = (): string => join(app.getPath('userData'), 'prices-litellm.json')
@@ -305,6 +308,9 @@ const balanceErrors: Record<ProfileId, { kind: BalanceErrorKind; message: string
 const balancePending = new Map<ProfileId, { controller: AbortController; request: Promise<boolean> }>()
 let keyChecks: Record<ProfileId, GeminiKeyCheck> = loadKeyChecks()
 const keyCheckPending = new Map<ProfileId, { controller: AbortController; request: Promise<boolean> }>()
+let kiroUsages: Record<ProfileId, KiroUsageSnapshot> = loadKiroUsages()
+const kiroUsageErrors: Record<ProfileId, { kind: KiroUsageErrorKind; message: string }> = {}
+const kiroUsagePending = new Map<ProfileId, { controller: AbortController; request: Promise<boolean>; force: boolean }>()
 const accountMeta = loadAccountMeta()
 let backfill: UsageSnapshot['backfill'] = 'idle'
 let listener: ((s: UsageSnapshot) => void) | null = null
@@ -339,7 +345,7 @@ function migrate(): void {
   const kinds = new Map(listConfigs().map((c) => [c.id, c.kind as string]))
   // v1 costs summed cumulative session totals
   const v1 = old.version === 1
-  const kindOf = (id: ProfileId): string | undefined => kinds.get(id) ?? /^(claude|codex|gemini|reasonix)-/.exec(id)?.[1]
+  const kindOf = (id: ProfileId): string | undefined => kinds.get(id) ?? /^(claude|codex|gemini|reasonix|kiro)-/.exec(id)?.[1]
   const convert = (id: ProfileId, days: Record<string, any>): Days => {
     const out: Days = {}
     for (const [k, v] of Object.entries(days ?? {})) out[k] = { [unrecorded(kindOf(id))]: add(zero(), { ...v, costUsd: v1 ? 0 : v?.costUsd }) }
@@ -370,6 +376,14 @@ function loadBalances(): Record<ProfileId, AccountBalance> {
 function loadKeyChecks(): Record<ProfileId, GeminiKeyCheck> {
   try {
     const data = JSON.parse(readFileSync(keyCheckFile(), 'utf8'))
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : {}
+  } catch {
+    return {}
+  }
+}
+function loadKiroUsages(): Record<ProfileId, KiroUsageSnapshot> {
+  try {
+    const data = JSON.parse(readFileSync(kiroUsageFile(), 'utf8'))
     return data && typeof data === 'object' && !Array.isArray(data) ? data : {}
   } catch {
     return {}
@@ -422,6 +436,7 @@ function persist(): void {
       writeFileSync(quotaFile(), JSON.stringify(quotas, null, 2))
       writeFileSync(balanceFile(), JSON.stringify(balances, null, 2), { mode: 0o600 })
       writeFileSync(keyCheckFile(), JSON.stringify(keyChecks, null, 2), { mode: 0o600 })
+      writeFileSync(kiroUsageFile(), JSON.stringify(kiroUsages, null, 2), { mode: 0o600 })
     } catch {
       /* best effort */
     }
@@ -775,6 +790,8 @@ export function snapshot(): UsageSnapshot {
     const balance = dirMatches && identityMatches ? balances[c.id] ?? null : null
     const balErr = balanceErrors[c.id]
     const keyCheck = isGeminiApiKeyAccount(c) && dirMatches ? keyChecks[c.id] ?? null : null
+    const kiroUsage = c.kind === 'kiro' && dirMatches && identityMatches ? kiroUsages[c.id] ?? null : null
+    const kiroErr = c.kind === 'kiro' ? kiroUsageErrors[c.id] : undefined
     const a: AccountUsage = {
       today: zero(),
       week: zero(),
@@ -784,6 +801,9 @@ export function snapshot(): UsageSnapshot {
       balanceError: balErr?.message ?? null,
       balanceErrorKind: balErr?.kind ?? null,
       keyCheck,
+      kiroUsage,
+      kiroUsageError: kiroErr?.message ?? null,
+      kiroUsageErrorKind: kiroErr?.kind ?? null,
       email: c.apiKey ? null : local.email ?? cached?.email ?? null,
       planType: c.apiKey ? null : local.planType ?? cached?.planType ?? normalizePlanType(quota?.plan),
       quotaError: err?.message ?? null,
@@ -1014,6 +1034,8 @@ export function clearAccountUsageCache(id: ProfileId, opts?: { keepStats?: boole
   balancePending.delete(id)
   keyCheckPending.get(id)?.controller.abort()
   keyCheckPending.delete(id)
+  kiroUsagePending.get(id)?.controller.abort()
+  kiroUsagePending.delete(id)
   claudeProbes.get(id)?.kill(true)
   claudeProbes.delete(id)
   delete quotas[id]
@@ -1021,6 +1043,8 @@ export function clearAccountUsageCache(id: ProfileId, opts?: { keepStats?: boole
   delete balances[id]
   delete balanceErrors[id]
   delete keyChecks[id]
+  delete kiroUsages[id]
+  delete kiroUsageErrors[id]
   delete stats.limitedAt[id]
   if (opts?.keepStats) {
     if (hasProfile(id) && getConfig(id).kind === 'codex') codexRolloutCutoff.set(id, Date.now())
@@ -1903,10 +1927,81 @@ export function refreshDeepSeekBalance(id: ProfileId): Promise<boolean> {
   return request
 }
 
+export function refreshKiroUsage(id: ProfileId, opts?: { force?: boolean }): Promise<boolean> {
+  const force = opts?.force === true
+  if (!hasProfile(id) || quotaPaused.has(id)) return Promise.resolve(false)
+  const cfg = getConfig(id)
+  if (cfg.kind !== 'kiro') return Promise.resolve(false)
+  const existing = kiroUsagePending.get(id)
+  if (existing) {
+    if (!force || existing.force) return existing.request
+    return existing.request.then(() => refreshKiroUsage(id, { force: true }))
+  }
+  if (!force && isKiroUsageCacheFresh(kiroUsages[id]) && !kiroUsageErrors[id]) {
+    return Promise.resolve(true)
+  }
+  const bin = kindBinaryPath('kiro')
+  if (!bin) return Promise.resolve(false)
+  const controller = new AbortController()
+  const dir = safeRealpath(resolveProfileDir(cfg))
+  const request = Promise.resolve().then(async () => {
+    const isCurrent = () => {
+      if (controller.signal.aborted || !hasProfile(id)) return false
+      const current = getConfig(id)
+      return current.kind === 'kiro' && safeRealpath(resolveProfileDir(current)) === dir
+    }
+    if (!isCurrent()) return false
+    let env: NodeJS.ProcessEnv
+    try {
+      env = buildSpawnSpec(id, 'run', undefined, false).env
+    } catch {
+      return false
+    }
+    const metaTask = cfg.apiKey
+      ? Promise.resolve(null)
+      : readAsyncKiroAccountMeta(cfg).catch(() => null)
+    const usageTask = fetchKiroUsage({
+      bin,
+      env,
+      cwd: realHome,
+      version: app.getVersion(),
+      signal: controller.signal,
+      borrowConnection: () => {
+        const lease = kiroAcpPool.borrowExisting(id, 'v3')
+        return lease ? { rpc: lease.connection.process.rpc, release: lease.release } : null
+      }
+    })
+    const [meta, res] = await Promise.all([metaTask, usageTask])
+    if (!isCurrent()) return false
+    if (meta && (meta.email || meta.planType)) updateAccountMeta(id, dir, meta)
+    if (res.status === 'ok') {
+      kiroUsages[id] = res.snapshot
+      delete kiroUsageErrors[id]
+      changed()
+      return true
+    }
+    if (res.status === 'auth_expired') {
+      delete kiroUsages[id]
+      kiroUsageErrors[id] = { kind: 'auth_expired', message: res.message }
+      changed()
+      return false
+    }
+    // Preserve last successful cached snapshot on transient error/timeout.
+    kiroUsageErrors[id] = { kind: 'error', message: res.message }
+    changed()
+    return false
+  }).finally(() => {
+    if (kiroUsagePending.get(id)?.controller === controller) kiroUsagePending.delete(id)
+  })
+  kiroUsagePending.set(id, { controller, request, force })
+  return request
+}
+
 /** Trigger provider-specific post-run quota refresh (kept inside the usage/quota adapter layer). */
 export function refreshPostRunQuota(cfg: { id: ProfileId; kind: ProfileKind }, ok: boolean): void {
   if (cfg.kind === 'codex') refreshCodexQuota(cfg.id)
   else if (cfg.kind === 'gemini' && ok) void refreshAgyQuota(cfg.id)
+  else if (cfg.kind === 'kiro' && ok) void refreshKiroUsage(cfg.id, { force: false })
   else if (hasProfile(cfg.id) && isDeepSeekBalanceAccount(getConfig(cfg.id))) void refreshDeepSeekBalance(cfg.id)
 }
 
@@ -1919,6 +2014,7 @@ export function refreshAccountQuota(id: ProfileId): Promise<boolean> {
     case 'claude': return refreshClaudeOauth(id)
     case 'codex': return refreshCodexLive(id)
     case 'gemini': return refreshAgyQuota(id)
+    case 'kiro': return refreshKiroUsage(id, { force: false })
     default: return Promise.resolve(false)
   }
 }
@@ -1971,8 +2067,9 @@ export async function refreshUsage(probe: boolean): Promise<UsageSnapshot> {
   )
   const deepseekTask = Promise.all(allConfigs.filter(isDeepSeekBalanceAccount).map((c) => refreshDeepSeekBalance(c.id)))
   const geminiKeyTask = Promise.all(allConfigs.filter(isGeminiApiKeyAccount).map((c) => refreshGeminiKeyCheck(c.id)))
+  const kiroTask = Promise.all(allConfigs.filter((cfg) => cfg.kind === 'kiro').map((cfg) => refreshKiroUsage(cfg.id, { force: true })))
   void syncPrices()
-  await Promise.all([codexTask, agyTask, claudeTask, deepseekTask, geminiKeyTask])
+  await Promise.all([codexTask, agyTask, claudeTask, deepseekTask, geminiKeyTask, kiroTask])
   void runBackfill()
   changed()
   return snapshot()
@@ -1989,6 +2086,10 @@ export function startUsage(): void {
       }
       if (isGeminiApiKeyAccount(c)) {
         void refreshGeminiKeyCheck(c.id)
+        continue
+      }
+      if (c.kind === 'kiro') {
+        void refreshKiroUsage(c.id, { force: false })
         continue
       }
       if (!hasSubscriptionQuota(c)) continue

@@ -28,12 +28,22 @@ describe('providerCapabilities single source of truth', () => {
       expect(caps.permissionModes).toContain(caps.defaultPermissionMode)
       expect(['/', '$', null]).toContain(caps.skillTriggerPrefix)
       expect(caps.supportsExtensions).toBe(caps.skillTriggerPrefix !== null)
-      expect(caps.supportsPassiveModelList).toBe(caps.modelListMode !== 'explicit-refresh')
+      expect(caps.supportsPassiveModelList).toBe(kind !== 'kiro' && caps.modelListMode !== 'explicit-refresh')
       // Reserved for P2-1 persistent steering; must remain false until genuinely supported.
       expect(caps.supportsSteer).toBe(false)
       expect(caps.supportsNativeRewind).toBe(false)
       expect(caps.supportsFork).toBe(false)
     }
+  })
+
+  it('uses Kiro ACP capabilities without agy-specific controls or passive CLI probes', () => {
+    expect(getProviderCapabilities('kiro')).toMatchObject({
+      supportsResume: true, supportsImageInput: true, supportsExtensions: true,
+      supportsInteractiveTransport: false, supportsPassiveModelList: false, modelListMode: 'cached-ttl',
+      defaultContextWindow: 200_000, skillTriggerPrefix: '/', authMode: 'oauth-or-apikey'
+    })
+    expect(canUseOAuthLogin('kiro')).toBe(true)
+    expect(canUseSubscriptionQuota('kiro', false)).toBe(false)
   })
 
   it('computes fallback context window and 1M variants from capability table', () => {

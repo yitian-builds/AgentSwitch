@@ -28,7 +28,7 @@ import type {
   SkillList
 } from '@shared/types'
 import { getProviderCapabilities } from '@shared/providerCapabilities'
-import { expandHome, getConfig } from './profiles'
+import { expandHome, getConfig, resolveProfileDir } from './profiles'
 import { realHome } from './shellEnv'
 
 /**
@@ -531,17 +531,19 @@ export function readExtDetail(path: string): ExtDetail {
 export function prepareRuleTarget(id: ProfileId, cwd: string | null, scope: 'global' | 'project'): RuleTarget {
   const cfg = getConfig(id)
   if (!getProviderCapabilities(cfg.kind).supportsExtensions) throw new Error(t('reasonix.extensionsUnavailable'))
-  const dir = expandHome(cfg.configDir)
+  const dir = cfg.kind === 'kiro' ? resolveProfileDir(cfg) : expandHome(cfg.configDir)
   let target: string
   if (scope === 'project') {
     if (!cwd || !isDir(cwd)) throw new Error('no project directory')
     const root = resolve(cwd)
     if (cfg.kind === 'claude') target = join(root, 'CLAUDE.md')
     else if (cfg.kind === 'codex') target = isFile(join(root, 'AGENTS.override.md')) ? join(root, 'AGENTS.override.md') : join(root, 'AGENTS.md')
+    else if (cfg.kind === 'kiro') target = join(root, '.kiro', 'steering', 'rules.md')
     else target = join(root, 'GEMINI.md')
   } else {
     if (cfg.kind === 'claude') target = join(dir, 'CLAUDE.md')
     else if (cfg.kind === 'codex') target = isFile(join(dir, 'AGENTS.override.md')) ? join(dir, 'AGENTS.override.md') : join(dir, 'AGENTS.md')
+    else if (cfg.kind === 'kiro') target = join(dir, 'steering', 'rules.md')
     else target = join(dir, '.gemini', 'GEMINI.md')
   }
   const p = resolve(target)
@@ -1157,6 +1159,75 @@ function scanAgy(home: string, cwd: string | null, ctx: Ctx): Scan {
   return { skills, mcp, agents: [], plugins, rules, hooks, configDir: g, remoteNote: false, agentsDynamic: true }
 }
 
+export function scanKiro(kiroHome: string, cwd: string | null, ctx: Ctx = { errors: 0 }): Scan {
+  const result = emptyScan(kiroHome)
+  const { rules, add: addRule } = ruleList()
+  const { skills, push } = collector((name) => name, (name) => `/${name}`)
+  const roots = [...projectChain(cwd).map((root) => ({ dir: join(root, '.kiro'), source: 'project' as const })),
+    { dir: kiroHome, source: 'global' as const }]
+  const seen = new Set<string>()
+  for (const { dir, source } of roots) {
+    const key = realKey(dir)
+    if (seen.has(key)) continue
+    seen.add(key)
+    scanSkillDir(join(dir, 'skills'), push, source)
+    for (const file of mdFiles(join(dir, 'steering'))) addRule(file, source)
+
+    const mcp = join(dir, 'settings', 'mcp.json')
+    const servers = readJson(mcp, ctx)?.mcpServers
+    for (const [name, server] of Object.entries(serverMap(servers))) {
+      result.mcp.push({
+        name, source, transport: transportOf(server),
+        state: server.disabled === true || server.enabled === false ? 'off' : 'on',
+        ...mcpDetails(server, mcp)
+      })
+    }
+
+    const agentsDir = join(dir, 'agents')
+    for (const name of list(agentsDir)) {
+      const path = join(agentsDir, name)
+      if (!isFile(path)) continue
+      if (name.endsWith('.md')) result.agents.push(agentFromMd(path, source, undefined, agentsDir))
+      if (name.endsWith('.json')) {
+        const agent = readJson(path, ctx)
+        if (!agent || typeof agent !== 'object' || Array.isArray(agent)) continue
+        allow(path, true)
+        result.agents.push({
+          name: readDescription(agent.name) || basename(path, '.json'),
+          ...extractDescriptions(agent),
+          ...directoryLabels(agentsDir, path, source),
+          model: readDescription(agent.model) || null,
+          tools: Array.isArray(agent.tools) ? agent.tools.filter((item: unknown) => typeof item === 'string').join(', ').slice(0, 200) : null,
+          source, path
+        })
+      }
+    }
+
+    const hooksDir = join(dir, 'hooks')
+    for (const name of list(hooksDir)) {
+      const path = join(hooksDir, name)
+      if (!/\.(?:kiro\.hook|json)$/i.test(name) || !isFile(path)) continue
+      const value = readJson(path, ctx)
+      if (!value || typeof value !== 'object') continue
+      const definitions = Array.isArray(value) ? value : Array.isArray(value.hooks) ? value.hooks : [value]
+      for (const hook of definitions) {
+        const event = hook?.trigger ?? hook?.when?.type ?? hook?.event
+        if (typeof event !== 'string' || !event) continue
+        const action = hook.action ?? hook.then ?? hook
+        const normalized = action.shellCommand && !action.command ? { ...action, command: action.shellCommand } : action
+        const summary = handlerSummary(normalized)
+        result.hooks.push({
+          event, source, name: readDescription(hook.name) || name.replace(/\.(kiro\.hook|json)$/i, ''),
+          file: tilde(path), ...summary,
+          ...(typeof hook.matcher === 'string' && { matcher: hook.matcher }),
+          ...(hook.enabled === false && { off: true })
+        })
+      }
+    }
+  }
+  return { ...result, skills, rules }
+}
+
 // ---- public -------------------------------------------------------------------------------
 
 const cache = new Map<string, { at: number; scan: Scan; errors: number }>()
@@ -1164,14 +1235,14 @@ const TTL = 15_000
 
 function scan(id: ProfileId, cwd: string | null, refresh: boolean): { scan: Scan; errors: number } {
   const cfg = getConfig(id)
-  const dir = expandHome(cfg.configDir)
+  const dir = cfg.kind === 'kiro' ? resolveProfileDir(cfg) : expandHome(cfg.configDir)
   const key = `${id}|${dir}|${cwd ?? ''}`
   const hit = cache.get(key)
   if (hit && !refresh && Date.now() - hit.at < TTL) return hit
   const ctx: Ctx = { errors: 0 }
   let result: Scan
   try {
-    result = cfg.kind === 'claude' ? scanClaude(dir, cwd, ctx) : cfg.kind === 'codex' ? scanCodex(dir, cwd, ctx) : cfg.kind === 'gemini' ? scanAgy(dir, cwd, ctx) : emptyScan(dir)
+    result = cfg.kind === 'claude' ? scanClaude(dir, cwd, ctx) : cfg.kind === 'codex' ? scanCodex(dir, cwd, ctx) : cfg.kind === 'gemini' ? scanAgy(dir, cwd, ctx) : cfg.kind === 'kiro' ? scanKiro(dir, cwd, ctx) : emptyScan(dir)
   } catch (e) {
     console.warn('[extensions] scan failed', e)
     result = emptyScan(cfg.kind === 'gemini' ? join(dir, '.gemini') : dir)

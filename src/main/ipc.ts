@@ -42,6 +42,8 @@ import {
   isApiKeyAccount,
   missingInstallTool,
   isLoggedIn,
+  cachedKiroIdentity,
+  refreshKiroIdentity,
   kindBinaryPath,
   listConfigs,
   loginSignature,
@@ -61,7 +63,7 @@ import { LOCALES, type Locale } from '@shared/i18n'
 import { cancelExtensionTranslation, startExtensionTranslation } from './extensionTranslator'
 import { secrets } from './secrets'
 import { permissions } from './acp/permissions'
-import { agyAcpPool } from './acp/pool'
+import { agyAcpPool, kiroAcpPool } from './acp/pool'
 import { ptyModeAllowed } from './apiKey'
 import { ChatStore } from './chatStore'
 import { createCliUpdateHandler } from './cliUpdate'
@@ -101,7 +103,7 @@ import { cwdExists, historyStat, listHistory, openHistory, writeHandoff } from '
 import { deleteThreadData, trashHistorySession } from './threadDelete'
 import { clearAccountRateLimitState, clearAccountUsageCache, getAccountQuotaRateLimit, nextQuotaRateLimitExpiry, onQuotaReconcile, onUsageChange, pruneExpiredQuotaErrors, pauseAccountQuota, refreshAccountQuota, refreshUsage, setCustomPrice, syncPrices, snapshot as usageSnapshot, startUsage } from './usage'
 import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from './requestLog'
-import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind } from './models'
+import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind, setKiroModelsListener } from './models'
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
 import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags } from './gitOps'
 import { invalidateFileIndex, searchProjectFiles } from './fileSearch'
@@ -151,6 +153,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     if (w && !w.isDestroyed()) w.webContents.send(channel, payload)
   }
 
+  setKiroModelsListener((profileId) => send(IPC.modelsChanged, { profileId }))
+
   ipcMain.on(IPC.windowFullScreenGetSync, (e) => {
     e.returnValue = getWindow()?.isFullScreen() ?? false
   })
@@ -166,6 +170,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     const profiles = listConfigs().map((cfg) => {
       const k = byKind.get(cfg.kind)!
       const mode = ptys.sessionMode(cfg.id) ?? (orchestrator.isRunning(cfg.id) ? 'run' : null)
+      if (cfg.kind === 'kiro' && k.binaryPath && !cfg.apiKey && mode !== 'login') {
+        const before = JSON.stringify(cachedKiroIdentity(cfg.id))
+        void refreshKiroIdentity(cfg).then((identity) => {
+          if (JSON.stringify(identity) !== before && hasProfile(cfg.id)) {
+            broadcast()
+            send(IPC.usageChanged, usageSnapshot())
+          }
+        })
+      }
       const now = Date.now()
       const rateLimit = [orchestrator.getRateLimit(cfg.id, now), ptys.getRateLimit(cfg.id, now), getAccountQuotaRateLimit(cfg, now)]
         .reduce((latest, entry) => entry && (!latest || entry.until > latest.until) ? entry : latest, null)
@@ -257,10 +270,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     kindBinaryPath,
     probeCliVersion: (kind) => cliVersion(kind, true),
     retireAgyAcpOnCliUpdate: () => agyAcpPool.retireOnCliUpdate(),
+    retireKiroAcpOnCliUpdate: () => kiroAcpPool.retireOnCliUpdate(),
     listProfiles: listConfigs,
     isProfileRunning: (id) => {
       const mode = ptys.sessionMode(id)
-      return orchestrator.isRunning(id) || mode === 'run' || mode === 'test' || agyAcpPool.hasActive(id)
+      return orchestrator.isRunning(id) || mode === 'run' || mode === 'test' || agyAcpPool.hasActive(id) || kiroAcpPool.hasActive(id)
     },
     forgetModelsByKind,
     refreshModelsByKind,
@@ -269,7 +283,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   })
 
   // ---- login success watcher ----------------------------------------------------
-  const loginWatchers = new Map<ProfileId, { before: string; timer: NodeJS.Timeout; verified: boolean }>()
+  const loginWatchers = new Map<ProfileId, { before: string; timer?: NodeJS.Timeout; verified: boolean }>()
   const stopWatch = (id: ProfileId): void => {
     const watch = loginWatchers.get(id)
     if (watch) clearTimeout(watch.timer)
@@ -283,19 +297,38 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     const watch = loginWatchers.get(id)
     if (!watch) return
     stopWatch(id)
+    if (!hasProfile(id)) return
+    const cfg = getConfig(id)
+    const complete = () => {
+      orchestrator.clearRateLimit(id)
+      ptys.clearRateLimit(id)
+      clearAccountRateLimitState(id)
+      forgetModels(id)
+      send(IPC.loginSuccess, { profileId: id })
+      broadcast()
+    }
+    if (cfg.kind === 'kiro') {
+      if (!exitedSuccessfully) return
+      void refreshKiroIdentity(cfg, true).then((identity) => {
+        if (!identity?.loggedIn || !hasProfile(id) || loginWatchers.has(id)) return
+        kiroAcpPool.retire(id)
+        complete()
+        send(IPC.usageChanged, usageSnapshot())
+      })
+      return
+    }
     if ((!watch.verified && !exitedSuccessfully) || !loginChanged(id, watch.before)) return
-    clearProfileKeychainCache(resolveProfileDir(getConfig(id)))
+    clearProfileKeychainCache(resolveProfileDir(cfg))
     agyAcpPool.retire(id)
-    orchestrator.clearRateLimit(id)
-    ptys.clearRateLimit(id)
-    clearAccountRateLimitState(id)
-    forgetModels(id)
+    complete()
     void refreshAccountQuota(id).catch((err) => console.warn('[usage] refreshing account quota failed', err))
-    send(IPC.loginSuccess, { profileId: id })
-    broadcast()
   }
 
   const watchLogin = (id: ProfileId, before: string): void => {
+    if (getConfig(id).kind === 'kiro') {
+      loginWatchers.set(id, { before, verified: false })
+      return
+    }
     const timer = setInterval(() => {
       const watch = loginWatchers.get(id)
       if (!watch || !loginChanged(id, before)) return
@@ -345,6 +378,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
       }
     }
     forgetModels(pid)
+    if (cfg.kind === 'kiro') kiroAcpPool.retireWhenIdle(pid)
     if (cfg.kind === 'gemini' && cfg.apiKey) void refreshAccountQuota(pid)
     broadcast()
   })
@@ -372,6 +406,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     ptys.forget(pid, reasonix ? undefined : 'SIGKILL')
     ptys.forget(`run:${pid}`)
     if (!reasonix) agyAcpPool.retire(pid, undefined, true)
+    if (getConfig(pid).kind === 'kiro') kiroAcpPool.retire(pid, undefined, true)
     forgetModels(pid)
     if (!reasonix) clearAccountUsageCache(pid)
     removeProfile(pid)
@@ -422,6 +457,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
       ptys.forget(id, 'SIGKILL')
       ptys.forget(`run:${id}`)
       agyAcpPool.retire(id, undefined, true)
+      if (cfg.kind === 'kiro') kiroAcpPool.retire(id, undefined, true)
       forgetModels(id)
       clearAccountUsageCache(id, { keepStats: true })
       clearProfileKeychainCache(resolveProfileDir(cfg))
@@ -896,7 +932,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   })
   // pinned skills per CLI kind (names), shared by the panel and the / menu
   const pinKind = (k: unknown): ProfileKind => {
-    if (k === 'claude' || k === 'codex' || k === 'gemini') return k
+    if (k === 'claude' || k === 'codex' || k === 'gemini' || k === 'kiro') return k
     throw new Error('bad kind')
   }
   ipcMain.handle(IPC.extPinsGet, (): Record<string, string[]> => {

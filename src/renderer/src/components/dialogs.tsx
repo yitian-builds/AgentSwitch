@@ -156,7 +156,7 @@ function StandardAccountModal({ kind }: { kind: StandardKind }) {
                 autoComplete="off"
                 spellCheck={false}
               />
-              <div className="mt-1.5 text-[12px] text-ink-3">{t('apikey.keyHint')}</div>
+              <div className="mt-1.5 text-[12px] text-ink-3">{t(kind === 'kiro' ? 'apikey.kiroKeyHint' : 'apikey.keyHint')}</div>
             </div>
           </div>
         )}

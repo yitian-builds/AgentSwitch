@@ -14,7 +14,7 @@ import { handleFileProtocol, registerFileScheme } from './fileProtocol'
 import { initTheme, themeState, windowBackgroundColor } from './theme'
 import { initI18n, t } from './i18n'
 import { buildMenu } from './menu'
-import { agyAcpPool } from './acp/pool'
+import { agyAcpPool, kiroAcpPool } from './acp/pool'
 import { permissions } from './acp/permissions'
 import { cleanupAllPersistentThreadHistory } from './threadHistoryConfig'
 import { getActiveTransferType } from './threadTransfer'
@@ -267,6 +267,7 @@ app.whenReady().then(async () => {
     ptys.killAll()
     queueMicrotask(() => {
       agyAcpPool.shutdownAll()
+      kiroAcpPool.shutdownAll()
       try {
         cleanupAllPersistentThreadHistory()
       } catch (error) {

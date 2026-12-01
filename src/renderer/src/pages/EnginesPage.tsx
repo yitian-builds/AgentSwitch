@@ -11,6 +11,7 @@ import { ChangeKeyModal } from '../components/dialogs'
 import { IconDownload, IconGear, IconSliders, Spinner } from '../components/icons'
 import { tildePath } from '../components/ProjectBar'
 import { modelLabel } from '../lib/models'
+import { useUsage } from '../state/usage'
 import { useModelsVersion } from '../state/models'
 import { dims, terminals } from '../lib/terminals'
 import { t } from '../state/i18n'
@@ -242,6 +243,8 @@ function AccountRow({ account: a, cliReady }: { account: ProfileState; cliReady:
   const [name, setName] = useState(a.name)
   useEffect(() => setName(a.name), [a.name])
   const loggingIn = a.sessionMode === 'login'
+  const usage = useUsage()?.accounts[a.id]
+  const kiroIdentity = a.kind === 'kiro' && a.loggedIn && !a.apiKey ? [usage?.email, usage?.planType].filter(Boolean).join(' · ') : ''
   const alert = alertOf(loggingIn ? 'login' : a.status)
   const [changingKey, setChangingKey] = useState(false)
   const keyAcct = !!a.apiKey
@@ -311,8 +314,8 @@ function AccountRow({ account: a, cliReady }: { account: ProfileState; cliReady:
           )}
           {alert && <span className={`shrink-0 rounded-md px-1.5 py-px text-[11px] font-medium ${alert.cls}`}>{alert.label}</span>}
         </div>
-        <div className="mt-0.5 truncate pl-3.5 text-[12px] text-ink-3" title={a.resolvedConfigDir}>
-          {where}
+        <div className="mt-0.5 truncate pl-3.5 text-[12px] text-ink-3" title={[kiroIdentity, a.resolvedConfigDir].filter(Boolean).join(' · ')}>
+          {kiroIdentity || where}
         </div>
       </div>
 
@@ -340,7 +343,7 @@ function AccountRow({ account: a, cliReady }: { account: ProfileState; cliReady:
           </button>
         ) : (
           <button className={btnSolid} disabled={!cliReady || loggingIn} onClick={() => openLogin(a.id)} title={cliReady ? undefined : t('eng.installFirst')}>
-            {loggingIn ? t('eng.loggingIn') : t('eng.login')}
+            {loggingIn ? t('eng.loggingIn') : t(a.kind === 'kiro' ? 'eng.kiroLogin' : 'eng.login')}
           </button>
         )}
         <RowMenu

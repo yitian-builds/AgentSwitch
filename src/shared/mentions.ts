@@ -60,3 +60,7 @@ export function maskCode(text: string): string {
   }
   return masked + text.slice(after)
 }
+
+/** Match the engine alias outside ASCII words and email addresses. */
+export const kiroMentions = (plain: string): IterableIterator<RegExpMatchArray> =>
+  plain.matchAll(/(?<![a-z\d_.+\-@])@kiro\b(?![a-z\d_.\-])(?:\(([^)\s]+)\))?/gi)

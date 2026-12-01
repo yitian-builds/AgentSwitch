@@ -15,7 +15,7 @@ import { allowRoot } from './fileProtocol'
 import { KIND_LABEL, getConfig, hasProfile } from './profiles'
 import { t } from './i18n'
 import { readMarks, splitReplyText, stripMarks } from '@shared/markers'
-import { maskCode } from '@shared/mentions'
+import { kiroMentions, maskCode } from '@shared/mentions'
 import { attachmentRefLabel, serializePromptWithAttachments } from '@shared/fileReferences'
 import { historyModel, numberTranscript, reportedContextWindow, unseenTranscript } from '@shared/transcript'
 import { budgetedHandoff, contextBudgetFor } from '@shared/contextBudget'
@@ -277,9 +277,11 @@ function mentionMarks(req: RunRequest): { ref: RunAgentRef; i: number; end: numb
   return req.mentions
     .filter((r) => hasProfile(r.profileId))
     .map((ref) => {
-      const name = getConfig(ref.profileId).name
-      const i = plain.indexOf('@' + name)
-      return { ref, i, end: i < 0 ? -1 : i + name.length + 1 }
+      const cfg = getConfig(ref.profileId)
+      const i = plain.indexOf('@' + cfg.name)
+      if (i >= 0) return { ref, i, end: i + cfg.name.length + 1 }
+      const alias = cfg.kind === 'kiro' ? kiroMentions(plain).next().value : undefined
+      return { ref, i: alias?.index ?? -1, end: alias ? alias.index! + alias[0].length : -1 }
     })
     .filter((m) => m.i >= 0)
     .sort((a, b) => a.i - b.i)
@@ -954,12 +956,13 @@ export class Orchestrator {
           const fallback = budgetedHandoff(entries, budget, !resume, false)
           return this.prompt(turn, step, fallback.text, !!resume).prompt
         } : undefined,
-        freshPrompt: resume && acp ? (hasHistory = !!threadHistory) => {
+        freshPrompt: resume && (acp || cfg.kind === 'kiro') ? (hasHistory = !!threadHistory) => {
           const freshEntries = unseenTranscript(numberedTranscript, cfg.id, false)
           const freshRecap = budgetedHandoff(freshEntries, budget, true, hasHistory && !!threadHistory)
           return this.prompt(turn, step, freshRecap.text, false).prompt
         } : undefined,
         system,
+        freshSystem: cfg.kind === 'kiro' ? fixed ?? undefined : undefined,
         cwd: turn.cwd,
         attachments: turn.attachments,
         images: caps.supportsImageInput ? turn.attachments.filter((a) => a.isImage && /\.(png|jpe?g|gif|webp)$/i.test(a.absPath)).map((a) => a.absPath) : [],

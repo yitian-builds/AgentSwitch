@@ -40,12 +40,16 @@ vi.hoisted(() => {
 })
 
 import {
+  KiroUsageCard,
   QuotaCard,
   formatBankedResetCountdown,
   formatBankedResetDate,
+  formatKiroCredits,
   formatQuotaGroupLabel,
   formatQuotaGroupTooltip,
   getLiveBankedResets,
+  kiroCreditBarColor,
+  kiroCreditBarLevel,
   quotaGroupAlertLevel,
   resolveActiveQuotaGroup
 } from './Usage'
@@ -462,5 +466,211 @@ describe('Gemini API key card display', () => {
     })
     expect(html).toContain('$0.00')
     expect(html).not.toContain('NaN')
+  })
+})
+
+describe('KiroUsageCard', () => {
+  const now = new Date(2026, 11, 1, 14, 0, 0).getTime()
+  const baseProfile: ProfileState = {
+    id: 'kiro-1',
+    name: 'Kiro Pro',
+    kind: 'kiro',
+    configDir: '/tmp/kiro',
+    resolvedConfigDir: '/tmp/kiro',
+    isManagedDir: true,
+    isGlobalDir: false,
+    sessionStoreKey: 'kiro:/tmp/kiro',
+    imported: false,
+    loginCommand: 'kiro-cli login',
+    runCommand: 'kiro-cli',
+    extraEnv: {},
+    defaultModel: '',
+    autoApprove: 'cli',
+    createdAt: 0,
+    binaryPath: '/Users/oneday/.local/bin/kiro-cli',
+    loggedIn: true,
+    installing: false,
+    status: 'idle',
+    sessionMode: null,
+    rateLimitedUntil: null
+  }
+  const baseUsage: AccountUsage = {
+    email: 'dev@example.com',
+    planType: 'Google',
+    today: { input: 1200, output: 300, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0, runs: 2 },
+    week: { input: 8000, output: 2000, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0, runs: 10 },
+    total: { input: 8000, output: 2000, cacheRead: 0, cacheWrite: 0, reasoning: 0, costUsd: 0, runs: 10 },
+    quota: null,
+    limitedAt: null
+  }
+
+  it('formats credits with up to 2 decimals and drops trailing zeros', () => {
+    expect(formatKiroCredits(12.45, 'en')).toBe('12.45')
+    expect(formatKiroCredits(12.4, 'en')).toBe('12.4')
+    expect(formatKiroCredits(1000, 'en')).toBe('1,000')
+    expect(formatKiroCredits(0, 'en')).toBe('0')
+    expect(formatKiroCredits(Number.NaN, 'en')).toBe('0')
+  })
+
+  it('switches progress bar color at 80% warn and 95% danger thresholds', () => {
+    expect(kiroCreditBarLevel(0)).toBe('normal')
+    expect(kiroCreditBarLevel(79.9)).toBe('normal')
+    expect(kiroCreditBarLevel(80)).toBe('warn')
+    expect(kiroCreditBarLevel(94.9)).toBe('warn')
+    expect(kiroCreditBarLevel(95)).toBe('danger')
+    expect(kiroCreditBarColor(40)).toBe('var(--engine-kiro)')
+    expect(kiroCreditBarColor(85)).toBe('var(--orange)')
+    expect(kiroCreditBarColor(96)).toBe('var(--red)')
+  })
+
+  it('renders real plan, credits progress bar, reset date, compact local usage, and console link', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const html = renderToStaticMarkup(createElement(KiroUsageCard, {
+        p: baseProfile,
+        u: {
+          ...baseUsage,
+          kiroUsage: {
+            planName: 'Pro',
+            usedCredits: 12.45,
+            limitCredits: 1000,
+            remainingCredits: 987.55,
+            usedPercent: 1.25,
+            bonusUsed: null,
+            bonusLimit: null,
+            resetAt: new Date(2027, 0, 1).getTime(),
+            fetchedAt: now,
+            source: 'acp_v3'
+          }
+        }
+      }))
+      expect(html).toContain('>Pro<')
+      expect(html).toContain('12.45 / 1,000 credits')
+      expect(html).toContain('987.55 left')
+      expect(html).toContain('Resets on Jan 1')
+      expect(html).toContain('var(--engine-kiro)')
+      expect(html).toContain('Kiro console')
+      expect(html).toContain('tabular-nums')
+      expect(html).not.toContain('backdrop-blur')
+      expect(html).not.toContain('Bonus credits')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('renders amber warning at >=80% and rose danger at >=95%', () => {
+    const warnHtml = renderToStaticMarkup(createElement(KiroUsageCard, {
+      p: baseProfile,
+      u: {
+        ...baseUsage,
+        kiroUsage: {
+          planName: 'Pro',
+          usedCredits: 820,
+          limitCredits: 1000,
+          remainingCredits: 180,
+          usedPercent: 82,
+          bonusUsed: null,
+          bonusLimit: null,
+          resetAt: null,
+          fetchedAt: now,
+          source: 'acp_v3'
+        }
+      }
+    }))
+    expect(warnHtml).toContain('var(--orange)')
+    expect(warnHtml).toContain('text-warn')
+
+    const dangerHtml = renderToStaticMarkup(createElement(KiroUsageCard, {
+      p: baseProfile,
+      u: {
+        ...baseUsage,
+        kiroUsage: {
+          planName: 'Pro',
+          usedCredits: 960,
+          limitCredits: 1000,
+          remainingCredits: 40,
+          usedPercent: 96,
+          bonusUsed: null,
+          bonusLimit: null,
+          resetAt: null,
+          fetchedAt: now,
+          source: 'acp_v3'
+        }
+      }
+    }))
+    expect(dangerHtml).toContain('var(--red)')
+    expect(dangerHtml).toContain('text-danger')
+  })
+
+  it('renders bonus credits row when bonusLimit > 0', () => {
+    const html = renderToStaticMarkup(createElement(KiroUsageCard, {
+      p: baseProfile,
+      u: {
+        ...baseUsage,
+        kiroUsage: {
+          planName: 'Pro',
+          usedCredits: 0,
+          limitCredits: 1000,
+          remainingCredits: 1000,
+          usedPercent: 0,
+          bonusUsed: 12.5,
+          bonusLimit: 500,
+          bonusLabel: 'Trial credits',
+          resetAt: new Date(2027, 0, 1).getTime(),
+          fetchedAt: now,
+          source: 'acp_v3'
+        }
+      }
+    }))
+    expect(html).toContain('Bonus credits 12.5 / 500')
+    expect(html).toContain('Trial credits')
+  })
+
+  it('falls back cleanly to local usage view when no real credits snapshot is available', () => {
+    const html = renderToStaticMarkup(createElement(KiroUsageCard, {
+      p: baseProfile,
+      u: baseUsage
+    }))
+    expect(html).toContain('>Signed in<')
+    expect(html).toContain('Local usage')
+    expect(html).toContain('Kiro console')
+    expect(html).not.toContain('role="progressbar"')
+  })
+
+  it('shows gentle reauth prompt on auth_expired and keeps cached credits on transient fetch error', () => {
+    const authHtml = renderToStaticMarkup(createElement(KiroUsageCard, {
+      p: baseProfile,
+      u: {
+        ...baseUsage,
+        kiroUsage: null,
+        kiroUsageError: 'Authentication required',
+        kiroUsageErrorKind: 'auth_expired'
+      }
+    }))
+    expect(authHtml).toContain('Kiro is signed out or session expired')
+    expect(authHtml).toContain('Sign in again')
+
+    const errWithCacheHtml = renderToStaticMarkup(createElement(KiroUsageCard, {
+      p: baseProfile,
+      u: {
+        ...baseUsage,
+        kiroUsage: {
+          planName: 'Pro',
+          usedCredits: 50,
+          limitCredits: 1000,
+          remainingCredits: 950,
+          usedPercent: 5,
+          bonusUsed: null,
+          bonusLimit: null,
+          resetAt: null,
+          fetchedAt: now - 60_000,
+          source: 'acp_v3'
+        },
+        kiroUsageError: 'Kiro usage request timed out',
+        kiroUsageErrorKind: 'error'
+      }
+    }))
+    expect(errWithCacheHtml).toContain('50 / 1,000 credits')
+    expect(errWithCacheHtml).toContain('Unable to fetch credits')
   })
 })

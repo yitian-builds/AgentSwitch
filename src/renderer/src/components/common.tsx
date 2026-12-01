@@ -23,13 +23,16 @@ export function StatusBadge({ profile }: { profile: ProfileState }) {
 
 /** Official mark on a softly tinted engine tile. */
 export function KindAvatar({ kind, size = 32 }: { kind: ProfileKind; size?: number }) {
+  const iconSize = kind === 'kiro' && size <= 28
+    ? (size <= 22 ? 14 : size <= 25 ? 16 : 18)
+    : Math.round(size * (kind === 'codex' ? 0.78 : 0.66))
   return (
     <div
       className={`flex shrink-0 items-center justify-center ${ENGINE_TONE[kind].soft}`}
       style={{ width: size, height: size, borderRadius: size * 0.28 }}
       aria-label={KIND_META[kind].name}
     >
-      <BrandIcon kind={kind} size={Math.round(size * (kind === 'codex' ? 0.78 : 0.66))} />
+      <BrandIcon kind={kind} size={iconSize} />
     </div>
   )
 }

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import type { BankedResetItem, BankedResets, ProfileConfig } from '@shared/types'
-import { agyTokenFiles, isolatedKeychainFiles, isSystemClaudeDir, resolveProfileDir, safeRealpath } from './profiles'
+import { cachedKiroIdentity, refreshKiroIdentity, agyTokenFiles, isolatedKeychainFiles, isSystemClaudeDir, resolveProfileDir, safeRealpath } from './profiles'
 import { realHome } from './shellEnv'
 
 export interface AccountMeta {
@@ -132,6 +132,10 @@ function mergeAgyFileMeta(meta: AccountMeta, raw: string | null): AccountMeta {
 
 export function readSyncAccountMeta(cfg: ProfileConfig): AccountMeta {
   if (cfg.apiKey || cfg.kind === 'reasonix') return emptyMeta()
+  if (cfg.kind === 'kiro') {
+    const identity = cachedKiroIdentity(cfg.id)
+    return { email: identity?.email ?? null, planType: identity?.authType ?? null }
+  }
   const dir = resolveProfileDir(cfg)
   if (cfg.kind === 'claude') return readClaudeAccountMeta(dir)
   if (cfg.kind === 'codex') return parseCodexAuthMeta(readProfileJson(dir, 'auth.json'))
@@ -169,4 +173,9 @@ export async function readAsyncAgyAccountMeta(cfg: ProfileConfig, signal?: Abort
     if (meta.email && meta.planType) break
   }
   return meta
+}
+
+export async function readAsyncKiroAccountMeta(cfg: ProfileConfig): Promise<AccountMeta> {
+  const identity = await refreshKiroIdentity(cfg, true)
+  return { email: identity?.email ?? null, planType: identity?.authType ?? null }
 }

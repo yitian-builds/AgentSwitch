@@ -11,6 +11,7 @@ export interface CliUpdateDeps {
   kindBinaryPath: (kind: ProfileKind) => string | null
   probeCliVersion: (kind: ProfileKind) => Promise<string | null>
   retireAgyAcpOnCliUpdate: () => AcpRetireSummary
+  retireKiroAcpOnCliUpdate?: () => AcpRetireSummary
   listProfiles: () => readonly { kind: ProfileKind; id: ProfileId }[]
   isProfileRunning: (id: ProfileId) => boolean
   forgetModelsByKind: (kind: ProfileKind) => ProfileId[]
@@ -47,7 +48,8 @@ export function createCliUpdateHandler(deps: CliUpdateDeps): (engineKind: Profil
     }))
 
     // Fence off old connections and caches while the version probe is still running.
-    const retirement = kind === 'gemini' ? attempt('retire ACP pool', deps.retireAgyAcpOnCliUpdate) : undefined
+    const retire = kind === 'gemini' ? deps.retireAgyAcpOnCliUpdate : kind === 'kiro' ? deps.retireKiroAcpOnCliUpdate : undefined
+    const retirement = retire && attempt('retire ACP pool', retire)
     const hasRunningTasks = (retirement?.deferred ?? 0) > 0 || (attempt('check running tasks', () =>
       deps.listProfiles().some((p) => p.kind === kind &&
         attempt('check account activity', () => deps.isProfileRunning(p.id))

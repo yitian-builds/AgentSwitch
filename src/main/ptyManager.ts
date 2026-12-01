@@ -1,3 +1,4 @@
+import { kiroRedactor, kiroSecretStream } from './kiro'
 import { readRateLimitResetAt, resolveRateLimitUntil, type RateLimitState } from '@shared/rateLimit'
 import * as pty from 'node-pty'
 import type { IPty } from 'node-pty'
@@ -145,6 +146,8 @@ export class PtyManager {
     b.urls.clear()
     b.answered.clear()
 
+    const redact = spec.env.KIRO_API_KEY ? kiroRedactor(spec.env.KIRO_API_KEY) : undefined
+    const kiroOutput = redact && kiroSecretStream(spec.env.KIRO_API_KEY, redact)
     if (!id.startsWith('term:')) {
       const banner =
         `\r\n\x1b[38;5;244m── [${id}] ${mode}: ${spec.shell} ${spec.args.map((a) => JSON.stringify(a)).join(' ')}\x1b[0m\r\n` +
@@ -154,7 +157,7 @@ export class PtyManager {
               .join('  ')}\x1b[0m\r\n`
           : `\x1b[38;5;244m   env: (real HOME, no isolation)\x1b[0m\r\n`) +
         `\x1b[38;5;244m   cwd: ${spec.cwd}\x1b[0m\r\n`
-      this.emitData(id, banner, false)
+      this.emitData(id, redact?.(banner) ?? banner, false)
     }
 
     let proc: IPty
@@ -167,7 +170,8 @@ export class PtyManager {
         env: spec.env
       })
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
+      const message = e instanceof Error ? e.message : String(e)
+      const msg = redact?.(message) ?? message
       this.emitData(id, `\r\n\x1b[31m[spawn failed] ${msg}\x1b[0m\r\n`, false)
       this.events.onExit({ sessionId: id, mode, exitCode: -1 })
       return
@@ -178,11 +182,14 @@ export class PtyManager {
 
     proc.onData((data) => {
       if (this.sessions.get(id) !== session) return
-      this.emitData(id, data)
+      const visible = kiroOutput ? kiroOutput.push(data) : data
+      if (visible) this.emitData(id, visible)
     })
     proc.onExit(({ exitCode, signal }) => {
       session.alive = false
       if (this.sessions.get(id) !== session) return
+      const tail = kiroOutput?.flush()
+      if (tail) this.emitData(id, tail)
       this.emitData(
         id,
         `\r\n\x1b[38;5;244m── [${id}] process exited (code ${exitCode}${signal ? `, signal ${signal}` : ''})\x1b[0m\r\n`,

@@ -23,7 +23,7 @@ import { AttachmentViewer } from '../components/AttachmentViewer'
 import { attachmentPaths, MissingFile, usePathsExist, type PathExistence } from '../components/FilePreview'
 import { AttachmentBar, attachmentTitle } from '../components/AttachmentBar'
 import { stripMarks } from '@shared/markers'
-import { maskCode } from '@shared/mentions'
+import { kiroMentions, maskCode } from '@shared/mentions'
 import { prepareUserMarkdown } from '../lib/userMarkdown'
 import { EffortBar } from '../components/EffortBar'
 import { QuotaDot } from '../components/Usage'
@@ -163,6 +163,14 @@ function parseMentions(text: string, accounts: ProfileState[], files: FileRefere
       if (taken.some(([a, b]) => s < b && s + m[0].length > a)) continue
       taken.push([s, s + m[0].length])
       out.push({ p, model: m[1] ?? null, index: s, length: m[0].length })
+    }
+  }
+  const kiro = accounts.find((account) => account.kind === 'kiro' && isSignedIn(account))
+  if (kiro) {
+    for (const match of kiroMentions(plain)) {
+      const index = match.index!
+      const length = match[0].length
+      if (!taken.some(([a, b]) => index < b && index + length > a)) out.push({ p: kiro, model: match[1] ?? null, index, length })
     }
   }
   return out.sort((a, b) => a.index - b.index)

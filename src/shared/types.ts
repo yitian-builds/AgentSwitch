@@ -4,7 +4,7 @@ import type { ReplyMarks } from './markers'
 
 /** Dynamic account id, e.g. `claude-a1b2c3`. */
 export type ProfileId = string
-export type ProfileKind = 'claude' | 'gemini' | 'codex' | 'reasonix'
+export type ProfileKind = 'claude' | 'gemini' | 'codex' | 'reasonix' | 'kiro'
 
 export type CliUpdateSource = 'update' | 'install' | 'config'
 
@@ -36,16 +36,19 @@ export type ProfileConnect = { apiKey: ApiKeyConfig; key: string } | ReasonixCon
 /** Where users create keys (opened from the add-account dialog). */
 const DEEPSEEK_KEY_PAGE = 'https://platform.deepseek.com/api_keys'
 export const GEMINI_AI_STUDIO_USAGE_URL = 'https://aistudio.google.com/usage'
+export const KIRO_CONSOLE_URL = 'https://app.kiro.dev'
+
 export const API_KEY_PAGES: Record<ProfileKind | 'deepseek', string> = {
   claude: 'https://platform.claude.com/settings/keys',
   codex: 'https://platform.openai.com/api-keys',
   gemini: 'https://aistudio.google.com/apikey',
   deepseek: DEEPSEEK_KEY_PAGE,
-  reasonix: DEEPSEEK_KEY_PAGE
+  reasonix: DEEPSEEK_KEY_PAGE,
+  kiro: KIRO_CONSOLE_URL
 }
 export type ProfileStatus = 'uninstalled' | 'not_logged_in' | 'idle' | 'running' | 'rate_limited'
 
-export const KINDS: ProfileKind[] = ['claude', 'gemini', 'codex', 'reasonix']
+export const KINDS: ProfileKind[] = ['claude', 'gemini', 'codex', 'reasonix', 'kiro']
 
 /**
  * install: real HOME, login shell (`zsh -ilc`), so CLIs land in the global PATH.
@@ -371,6 +374,27 @@ export interface GeminiKeyCheck {
   error?: string | null
 }
 
+export type KiroUsageErrorKind = 'auth_expired' | 'error'
+
+export interface KiroUsageSnapshot {
+  planName: string | null
+  usedCredits: number
+  limitCredits: number
+  remainingCredits: number
+  /** Percentage used (0–100), clamped and finite. */
+  usedPercent: number
+  bonusUsed: number | null
+  bonusLimit: number | null
+  /** Optional label for bonus credits (e.g. "Trial credits"). */
+  bonusLabel?: string | null
+  /** Optional overage credits incurred beyond the plan limit. */
+  overageCredits?: number | null
+  /** Next billing cycle reset timestamp (ms epoch), or null if unknown. */
+  resetAt: number | null
+  fetchedAt: number
+  source: 'acp_v3' | 'cli_v2'
+}
+
 export interface AccountUsage {
   email?: string | null
   planType?: string | null
@@ -386,6 +410,12 @@ export interface AccountUsage {
   balanceErrorKind?: BalanceErrorKind | null
   /** Zero-token API key connectivity check (Gemini API-key accounts). */
   keyCheck?: GeminiKeyCheck | null
+  /** Real-time Kiro credits & plan snapshot (ACP V3 _kiro/account/getUsage or V2 CLI fallback). */
+  kiroUsage?: KiroUsageSnapshot | null
+  /** Last Kiro credits fetch error message, if any (cleared on next successful fetch). */
+  kiroUsageError?: string | null
+  /** Classification of the last Kiro credits fetch error. */
+  kiroUsageErrorKind?: KiroUsageErrorKind | null
   /** Last quota probe error message, if any (cleared on next successful fetch). */
   quotaError?: string | null
   /** Classification of the last quota probe error ('rate_limited' on 429 / quota-exhausted). */
@@ -804,6 +834,7 @@ export const IPC = {
   onboardingGet: 'onboarding:get',
   onboardingSet: 'onboarding:set',
   modelsList: 'models:list',
+  modelsChanged: 'models:changed',
   attachStage: 'attach:stage',
   attachRegister: 'attach:register',
   attachRead: 'attach:read',

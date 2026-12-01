@@ -122,7 +122,7 @@ export function autoDecision(request: AcpFields, level: AutoApprove, cwd: string
 const APPROVAL_ROLES = ['allow_once', 'allow_always', 'reject_once', 'reject_always'] as const
 const nonblank = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
 
-function permissionOptions(request: AcpFields, question: boolean): PermissionOption[] {
+export function permissionOptions(request: AcpFields, question: boolean): PermissionOption[] {
   const options = new Map<string, PermissionOption>()
   for (const option of Array.isArray(request.options) ? request.options : []) {
     const id = option?.optionId
@@ -136,7 +136,7 @@ function permissionOptions(request: AcpFields, question: boolean): PermissionOpt
   return [...options.values()]
 }
 
-function permissionDetail(tool: AcpFields): string | undefined {
+export function permissionDetail(tool: AcpFields): string | undefined {
   const input = tool.rawInput ?? tool.args
   const command = typeof input === 'string' ? input : Object.entries(input ?? {}).find(([key, value]) =>
     /command|^cmd$/i.test(key) && typeof value === 'string')?.[1]
@@ -153,7 +153,7 @@ function toolOutput(call: AcpFields): unknown {
   return content || raw?.output || raw?.stdout || raw
 }
 
-function turnEvents(emit: Emit) {
+export function turnEvents(emit: Emit, provider: 'agy' | 'kiro' = 'agy') {
   const tools = new Map<string, { call: AcpFields; activity: Activity }>()
   let used = 0
   let size = 0
@@ -194,7 +194,7 @@ function turnEvents(emit: Emit) {
           if (typeof id !== 'string') return
           const previous = tools.get(id)?.call
           const call = { ...previous, ...Object.fromEntries(Object.entries(update).filter(([, value]) => value != null)) }
-          const name = historyToolName(call) ?? call.name ?? call.title
+          const name = (provider === 'agy' ? historyToolName(call) : undefined) ?? call.name ?? call.title
           const params = call.rawInput ?? call.args
           const activity = agyTool({
             step_index: id,
@@ -205,6 +205,7 @@ function turnEvents(emit: Emit) {
             tool_info: { name, parameters: typeof params === 'string' && call.kind === 'execute' ? { command: params } : params, output: toolOutput(call) }
           })
           if (!activity) return
+          if (provider === 'kiro') activity.id = `kiro:${id}`
           tools.set(id, { call, activity })
           emit(activity)
           nextSegment = true
@@ -226,7 +227,7 @@ function turnEvents(emit: Emit) {
         case 'config_option_update':
           break
         default:
-          emit(other(String(kind ?? 'unknown'), update))
+          if (provider === 'agy') emit(other(String(kind ?? 'unknown'), update))
       }
     },
     usage(result: AcpFields): void {
@@ -270,7 +271,7 @@ async function imageBlock(path: string, enabled: boolean): Promise<PromptBlock |
   }
 }
 
-async function promptBlocks(spec: RunSpec, appendSystem: boolean, imagesEnabled: boolean, stopped: () => boolean): Promise<PromptBlock[]> {
+export async function promptBlocks(spec: RunSpec, appendSystem: boolean, imagesEnabled: boolean, stopped: () => boolean): Promise<PromptBlock[]> {
   const blocks: PromptBlock[] = []
   const paths: string[] = []
   const prompt = prepareAdapterPrompt(spec)
@@ -286,7 +287,7 @@ async function promptBlocks(spec: RunSpec, appendSystem: boolean, imagesEnabled:
   return [{ type: 'text', text }, ...blocks]
 }
 
-function optionValues(option: AcpFields | undefined): string[] {
+export function optionValues(option: AcpFields | undefined): string[] {
   if (!Array.isArray(option?.options)) return []
   return option.options.flatMap((entry) => Array.isArray(entry?.options) ? entry.options : [entry])
     .flatMap((entry) => typeof entry?.value === 'string' ? [entry.value] : [])

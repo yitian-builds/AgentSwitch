@@ -120,7 +120,8 @@ const api = {
     onUrl: (cb: (e: PtyUrlEvent) => void) => subscribe(IPC.ptyUrl, cb)
   },
   models: {
-    list: (id: ProfileId, refresh = false): Promise<ModelList> => ipcRenderer.invoke(IPC.modelsList, id, refresh)
+    list: (id: ProfileId, refresh = false): Promise<ModelList> => ipcRenderer.invoke(IPC.modelsList, id, refresh),
+    onChanged: (cb: (e: { profileId: ProfileId }) => void) => subscribe(IPC.modelsChanged, cb)
   },
   chat: {
     open: (legacy: string | null, aliasOnly = false): Promise<OpenChats> => ipcRenderer.invoke(IPC.chatStoreOpen, legacy, aliasOnly),

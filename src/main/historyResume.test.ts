@@ -20,6 +20,11 @@ describe('history resume', () => {
     expect(canResume(state, 'unseen', 'codex', 'small', [], false)).toBeNull()
   })
 
+  it('keeps a Kiro session when its advertised model changes', () => {
+    expect(canResume(state, 'a', 'kiro', 'large:high', [], false)).toBe('session-a')
+    expect(canResume(state, 'a', 'kiro', 'large:high', [], true)).toBeNull()
+  })
+
   it('checks historical replies for legacy sessions and keeps intentionally imported CLI sessions', () => {
     expect(canResume(state, 'b', 'codex', 'large', [reply], false)).toBe('session-b')
     expect(canResume(state, 'b', 'codex', 'small', [reply], false)).toBeNull()

@@ -41,11 +41,12 @@ export const withEffort = (opt: ModelOption | null, model: string, effort: strin
 export const effectiveModel = (explicit: string | null | undefined, p: ProfileState | undefined): string | null =>
   explicit?.trim() || p?.defaultModel?.trim() || null
 
-const DEFAULT_HINT_KEY: Record<ProfileKind, 'model.followClaude' | 'model.followCodex' | 'model.followReasonix' | 'model.followAgy'> = {
+const DEFAULT_HINT_KEY: Record<ProfileKind, 'model.followClaude' | 'model.followCodex' | 'model.followReasonix' | 'model.followAgy' | 'model.followKiro'> = {
   claude: 'model.followClaude',
   codex: 'model.followCodex',
   gemini: 'model.followAgy',
-  reasonix: 'model.followReasonix'
+  reasonix: 'model.followReasonix',
+  kiro: 'model.followKiro'
 }
 
 export const defaultHint = (kind: ProfileKind, model?: string): string =>

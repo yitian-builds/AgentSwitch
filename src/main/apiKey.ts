@@ -43,11 +43,12 @@ export const CREDENTIAL_VARS: Record<ProfileKind, string[]> = {
   ],
   codex: ['CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL'],
   gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_APPLICATION_CREDENTIALS'],
-  reasonix: ['DEEPSEEK_API_KEY']
+  reasonix: ['DEEPSEEK_API_KEY'],
+  kiro: ['KIRO_API_KEY']
 }
 
 /** Env vars whose values are secrets and must be masked wherever env is displayed. */
-export const SECRET_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'GOOGLE_API_KEY']
+export const SECRET_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CODEX_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'GOOGLE_API_KEY', 'KIRO_API_KEY']
 
 /** API-key accounts connect via env only; the CLI's OAuth login would write a second credential. */
 export const ptyModeAllowed = (cfg: { kind?: ProfileKind; apiKey?: ApiKeyConfig }, mode: string): boolean =>
@@ -86,6 +87,7 @@ export function validateApiKeyConfig(kind: ProfileKind, cfg: ApiKeyConfig): stri
 export function apiKeyEnv(kind: ProfileKind, cfg: ApiKeyConfig, key: string, defaultModel: string): Record<string, string> {
   if (kind === 'reasonix') return {}
   if (kind === 'codex') return { CODEX_API_KEY: key }
+  if (kind === 'kiro') return { KIRO_API_KEY: key }
   if (kind === 'gemini') return { GEMINI_API_KEY: key }
   if (!isThirdParty(cfg)) return { ANTHROPIC_API_KEY: key }
   const models = cfg.models ?? []

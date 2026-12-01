@@ -39,6 +39,8 @@
   --engine-codex-soft: rgb(16 163 127 / 0.12);
   --engine-gemini: #2358ce;
   --engine-gemini-soft: rgb(49 134 255 / 0.12);
+  --engine-kiro: #7e22ce;
+  --engine-kiro-soft: rgb(147 51 234 / 0.12);
   --engine-reasonix: #4338ca;
   --engine-reasonix-soft: rgb(79 70 229 / 0.12);
   --cap-skills: #6d28d9;
@@ -106,6 +108,8 @@
   --engine-codex-soft: rgb(16 163 127 / 0.16);
   --engine-gemini: #60a5fa;
   --engine-gemini-soft: rgb(49 134 255 / 0.16);
+  --engine-kiro: #c084fc;
+  --engine-kiro-soft: rgb(168 85 247 / 0.14);
   --engine-reasonix: #959eff;
   --engine-reasonix-soft: rgb(79 70 229 / 0.16);
   --cap-skills: #b49afa;
@@ -204,6 +208,8 @@
   --color-engine-codex-soft: var(--engine-codex-soft);
   --color-engine-gemini: var(--engine-gemini);
   --color-engine-gemini-soft: var(--engine-gemini-soft);
+  --color-engine-kiro: var(--engine-kiro);
+  --color-engine-kiro-soft: var(--engine-kiro-soft);
   --color-engine-reasonix: var(--engine-reasonix);
   --color-engine-reasonix-soft: var(--engine-reasonix-soft);
   --color-cap-skills: var(--cap-skills);

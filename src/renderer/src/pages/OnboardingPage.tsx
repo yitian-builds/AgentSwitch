@@ -21,7 +21,7 @@ const btnQuiet = 'inline-flex h-9 items-center rounded-[10px] px-3 text-[13px] f
 const btnSmall = 'inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 text-[12.5px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-50'
 
 /** Folder each CLI uses by default: the first account created here shares it with the terminal. */
-const DEFAULT_DIR: Record<Exclude<ProfileKind, 'reasonix'>, string> = { claude: '~/.claude', codex: '~/.codex', gemini: '~' }
+const DEFAULT_DIR: Record<Exclude<ProfileKind, 'reasonix'>, string> = { claude: '~/.claude', codex: '~/.codex', gemini: '~', kiro: '~/.kiro' }
 
 type Stage = 'uninstalled' | 'installed' | 'ready'
 
@@ -240,7 +240,7 @@ function EngineCard({ kind }: { kind: ProfileKind }) {
           ))}
         {stage === 'installed' && (
           <button className={btnSmall + ' bg-accent text-white hover:bg-accent-hover'} disabled={busy || loggingIn} onClick={() => void doLogin()}>
-            {busy || loggingIn ? <Spinner size={12} /> : null} {t(oauth ? 'eng.login' : 'add.add')}
+            {busy || loggingIn ? <Spinner size={12} /> : null} {t(kind === 'kiro' ? 'eng.kiroLogin' : oauth ? 'eng.login' : 'add.add')}
           </button>
         )}
         {stage === 'ready' && <IconCheck size={18} className="shrink-0 text-ok" />}

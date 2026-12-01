@@ -14,9 +14,11 @@ vi.mock('electron', () => ({ app: { getPath: () => userData } }))
 vi.mock('./shellEnv', async (original) => ({
   ...await original<typeof import('./shellEnv')>(),
   realHome: home,
-  getBaseEnv: () => ({ HOME: home, PATH: `${join(root, 'bin')}:/usr/bin` })
+  getBaseEnv: () => ({ HOME: home, PATH: `${join(root, 'bin')}:/usr/bin`, KIRO_HOME: join(home, '.kiro'),
+    XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.data'),
+    XDG_STATE_HOME: join(home, '.state'), KIRO_API_KEY: 'inherit-me' })
 }))
-vi.mock('./secrets', () => ({ secrets: () => ({ remove: vi.fn() }) }))
+vi.mock('./secrets', () => ({ secrets: () => ({ remove: vi.fn(), get: () => 'ksk_key_from_store' }) }))
 vi.mock('./acp/pool', () => ({ agyAcpPool: { retire: (...args: unknown[]) => retire(...args) } }))
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(),
@@ -228,5 +230,22 @@ describe('OAuth profile directory boundaries', () => {
     expect(profiles.loginSignature(cfg.id)).toBe(before)
     put(join(cfg.configDir, '.gemini', 'oauth_tokens.json'))
     expect(profiles.loginSignature(cfg.id)).not.toBe(before)
+  })
+})
+
+describe('Kiro API key isolation', () => {
+  it('uses the account secret and pins every credential directory to managed storage', () => {
+    const dir = join(userData, 'profiles', 'kiro-test')
+    init(fixture('kiro', join(home, '.kiro'), {
+      apiKey: { provider: 'official' },
+      extraEnv: { KIRO_HOME: home, KIRO_API_KEY: 'ksk_key_from_settings', XDG_STATE_HOME: home }
+    }))
+    const spec = profiles.buildSpawnSpec('kiro-test', 'run', undefined, false)
+    expect(spec.env).toMatchObject({
+      HOME: dir, KIRO_HOME: dir, XDG_CONFIG_HOME: join(dir, 'config'), XDG_DATA_HOME: join(dir, 'data'),
+      XDG_STATE_HOME: join(dir, 'state'), KIRO_API_KEY: 'ksk_key_from_store', KIRO_DISABLE_TELEMETRY: '1'
+    })
+    expect(JSON.stringify(profiles.envPreview('kiro-test', 'run'))).not.toContain('ksk_key_from_store')
+    expect(profiles.getConfig('kiro-test').extraEnv).not.toHaveProperty('KIRO_API_KEY')
   })
 })

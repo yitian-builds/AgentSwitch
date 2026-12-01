@@ -2,7 +2,10 @@ import type { AgentEvent, PendingPermissionEntry, PermissionEvent, PermissionOpt
 
 export const PERMISSION_TIMEOUT = 5 * 60_000
 
-export type PermissionReply = { outcome: { outcome: 'cancelled' } | { outcome: 'selected'; optionId: string } }
+export type PermissionReply = {
+  outcome: { outcome: 'cancelled' } | { outcome: 'selected'; optionId: string }
+  _meta?: Record<string, unknown>
+}
 export const cancelledPermission = (): PermissionReply => ({ outcome: { outcome: 'cancelled' } })
 
 interface Registration {

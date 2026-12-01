@@ -25,6 +25,7 @@ const STRIP_EXACT = [
   'CLAUDE_CODE_ENTRYPOINT',
   'CLAUDE_CONFIG_DIR',
   'CODEX_HOME',
+  'KIRO_API_KEY',
   'XDG_CONFIG_HOME',
   'AGENTSWITCH_HOME',
   'AGENTSWITCH_USER_DATA',
@@ -143,6 +144,7 @@ function extraPaths(): string[] {
   const h = (...p: string[]) => join(realHome, ...p)
   const list = [
     h('.local', 'bin'),
+    h('.kiro', 'bin'),
     '/opt/homebrew/bin',
     '/opt/homebrew/sbin',
     '/usr/local/bin',

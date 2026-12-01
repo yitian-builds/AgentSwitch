@@ -9,6 +9,8 @@ interface InitializeResult {
   protocolVersion?: number
   agentInfo?: { version?: string }
   agentCapabilities?: {
+    loadSession?: boolean
+    sessionCapabilities?: { list?: object | boolean }
     promptCapabilities?: { image?: boolean }
     mcpCapabilities?: { stdio?: boolean }
     _meta?: Record<string, unknown>
@@ -23,6 +25,7 @@ interface StartOptions {
   version: string
   signal?: AbortSignal
   onLog: (text: string) => void
+  redact?: (text: string) => string
   onRequest?: RpcRequestHandler
   onNotification?: RpcNotificationHandler
 }
@@ -38,8 +41,9 @@ export interface AcpProcess {
 export async function startAcpProcess(opts: StartOptions): Promise<AcpProcess> {
   opts.signal?.throwIfAborted()
   const child = spawn(opts.bin, opts.args, { env: opts.env, cwd: opts.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
-  const log = (text: string) => opts.onLog(sanitize(text, opts.env.HOME))
-  const stderr = new StderrTail(opts.env.HOME, opts.onLog)
+  const redact = opts.redact ?? ((text: string) => text)
+  const log = (text: string) => opts.onLog(redact(sanitize(text, opts.env.HOME)))
+  const stderr = new StderrTail(opts.env.HOME, (text) => opts.onLog(redact(text)))
   const rpc = new JsonRpc(child.stdin, child.stdout, log, opts.onRequest, opts.onNotification)
 
   let alive = true
@@ -81,7 +85,7 @@ export async function startAcpProcess(opts: StartOptions): Promise<AcpProcess> {
     clearTimeout(drainTimer)
     stderr.end()
     const tail = stderr.tail.trim()
-    const reason = sanitize(exitReason, opts.env.HOME) + (tail ? `\n${tail}` : '')
+    const reason = redact(sanitize(exitReason, opts.env.HOME) + (tail ? `\n${tail}` : ''))
     log(`── ${exitReason}\n`)
     rpc.close(new Error(reason))
     resolveExit(reason)

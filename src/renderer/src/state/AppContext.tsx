@@ -204,6 +204,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [dismissToast]
   )
 
+  useEffect(() => window.agentswitch.models.onChanged(({ profileId }) => { void reloadAccountModels(profileId) }), [])
+
   useEffect(() => window.agentswitch.cli.onUpdated((event) => {
     const { kind, binaryPath, version, source, affectedProfileIds, hasRunningTasks } = event
     versionProbes.current.set(kind, { binaryPath })
@@ -414,7 +416,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 export function useSortedAccounts(): ProfileState[] {
   const { profiles } = useApp()
   return useMemo(() => {
-    const order = { claude: 0, codex: 1, gemini: 2, reasonix: 3 } as const
+    const order = { claude: 0, codex: 1, gemini: 2, reasonix: 3, kiro: 4 } as const
     return [...profiles].sort(
       (a, b) => Number(isReady(b)) - Number(isReady(a)) || Number(isSignedIn(b)) - Number(isSignedIn(a)) || order[a.kind] - order[b.kind] || a.createdAt - b.createdAt
     )

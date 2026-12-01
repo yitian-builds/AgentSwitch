@@ -1,3 +1,4 @@
+import { BrandIcon } from './brandIcons'
 import { useEffect, useRef, useState } from 'react'
 import { useEscape } from '../lib/escStack'
 import { EXT_CAPABILITY_TONE, isSignedIn } from '../lib/ui'
@@ -750,6 +751,7 @@ export function QuickSkillsPopover({
         </div>
       )}
       <div ref={tabs} role="group" aria-label={t('set.extensions')} className="flex h-[34px] shrink-0 items-stretch gap-1 overflow-x-auto border-b border-hairline px-2">
+        {kind === 'kiro' && <span className="mr-1 flex shrink-0 items-center gap-1 text-[11px] font-medium text-engine-kiro"><BrandIcon kind="kiro" size={14} />Kiro</span>}
         {QUICK_CAPABILITY_TABS.map((id) => {
           const count = id === 'all' ? allCount : tabCounts[id]
           return (
@@ -886,6 +888,7 @@ export function ExtensionsSettingsView() {
     <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-editor-canvas">
       <div className="flex h-[39px] shrink-0 items-center gap-2 overflow-x-auto border-b border-hairline bg-elevated px-3 whitespace-nowrap">
         <label className="flex shrink-0 items-center gap-1.5 text-[12px] text-ink-2">
+          {account?.kind === 'kiro' && <BrandIcon kind="kiro" size={14} />}
           {t('ext.accountSelect')}
           <select
             value={account?.id ?? ''}
@@ -894,7 +897,7 @@ export function ExtensionsSettingsView() {
             className="max-w-[132px] rounded-md bg-fill px-2 py-1 text-[12px] text-ink"
           >
             {!accounts.length && <option value="">{t('ext.noAccount')}</option>}
-            {accounts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {accounts.map((item) => <option key={item.id} value={item.id}>{item.kind === 'kiro' && !/kiro/i.test(item.name) ? `Kiro · ${item.name}` : item.name}</option>)}
           </select>
         </label>
         <div role="group" aria-label={t('set.extensions')} className="flex h-full shrink-0 items-stretch gap-1">

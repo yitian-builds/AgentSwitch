@@ -34,11 +34,12 @@ function textToEnv(text: string): Record<string, string> {
   return env
 }
 
-const DIR_HINT_KEY: Record<ProfileKind, 'cfg.dirHintClaude' | 'cfg.dirHintGemini' | 'cfg.dirHintCodex'> = {
+const DIR_HINT_KEY: Record<ProfileKind, 'cfg.dirHintClaude' | 'cfg.dirHintGemini' | 'cfg.dirHintCodex' | 'cfg.dirHintKiro'> = {
   claude: 'cfg.dirHintClaude',
   gemini: 'cfg.dirHintGemini',
   codex: 'cfg.dirHintCodex',
-  reasonix: 'cfg.dirHintCodex'
+  reasonix: 'cfg.dirHintCodex',
+  kiro: 'cfg.dirHintKiro'
 }
 const dirHint = (kind: ProfileKind): string => t(DIR_HINT_KEY[kind])
 const PERM_OPT_LABEL: Record<AutoApprove, 'cfg.optCli' | 'cfg.optEdits' | 'cfg.optFull'> = {
@@ -46,11 +47,12 @@ const PERM_OPT_LABEL: Record<AutoApprove, 'cfg.optCli' | 'cfg.optEdits' | 'cfg.o
   edits: 'cfg.optEdits',
   full: 'cfg.optFull'
 }
-const OFFICIAL_CONN_LABEL: Record<ProfileKind, 'add.conn.official.claude' | 'add.conn.official.codex' | 'add.conn.official.gemini' | 'apikey.section'> = {
+const OFFICIAL_CONN_LABEL: Record<ProfileKind, 'add.conn.official.claude' | 'add.conn.official.codex' | 'add.conn.official.gemini' | 'add.conn.official.kiro' | 'apikey.section'> = {
   claude: 'add.conn.official.claude',
   codex: 'add.conn.official.codex',
   gemini: 'add.conn.official.gemini',
-  reasonix: 'apikey.section'
+  reasonix: 'apikey.section',
+  kiro: 'add.conn.official.kiro'
 }
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
@@ -89,7 +91,9 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
       ? [...new Set(['~/.claude', ...(info?.claudeDirs ?? [])])].map((d) => ({ label: d, value: d }))
       : profile.kind === 'codex'
         ? [{ label: '~/.codex', value: '~/.codex' }]
-        : [{ label: t('cfg.realHome'), value: '~' }])
+        : profile.kind === 'kiro'
+          ? [{ label: '~/.kiro', value: '~/.kiro' }]
+          : [{ label: t('cfg.realHome'), value: '~' }])
   ]
 
   const defSpec = resolveSpec(form.defaultModel, profile.id)

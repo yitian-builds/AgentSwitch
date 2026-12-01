@@ -4,13 +4,15 @@ import { basename, join } from 'node:path'
 import type { AgentEvent, AutoApprove, ProfileConfig, QuotaWindow, ResolvedRunAttachment, StepRef, Usage } from '@shared/types'
 import { activeQuotaLimitResetAt, parseRateLimitTimestamp, readRateLimitResetAt } from '@shared/rateLimit'
 import { cleanModelName, joinSpec, splitSpec } from '@shared/modelSpec'
-import { buildSpawnSpec, expandHome, getConfig, kindBinaryPath, reasonixManagedProfilePath } from './profiles'
+import { buildSpawnSpec, cliVersion, expandHome, getConfig, kindBinaryPath, reasonixManagedProfilePath } from './profiles'
 import { agyHome, agyModelId, claudeConfigDir, codexDefaultModel, readCodexConfig, resolveEffectiveDefaultModel, resolveRunModel } from './models'
 import { t } from './i18n'
 import { isClaudeModelWarning, isInvalidKeyError } from './apiKey'
 import { AgyAcpStartupError, runAgyAcp } from './acp/agySession'
 import { readAgyConversationTitle, readAgyConversationTotals, readAgyGenerationCheckpoint, readAgyLatestModel } from './acp/agyOutcome'
-import { agyAcpPool } from './acp/pool'
+import { agyAcpPool, kiroAcpPool } from './acp/pool'
+import { KiroAcpStartupError, kiroTurnEvents, runKiroAcp } from './acp/kiroSession'
+import { kiroRedactor } from './kiro'
 import { reasonixRedactor } from './reasonix'
 import { threadHistoryArgs, type ThreadHistoryConfig } from './threadHistoryConfig'
 import { isThreadHistoryToolName } from './threadHistoryTools'
@@ -37,6 +39,7 @@ export interface RunSpec {
   prompt: string
   /** Rebuild the handoff only if ACP resume falls back to a new session. */
   freshPrompt?: (hasThreadHistory?: boolean) => string
+  freshSystem?: string
   /** Rebuild the current handoff when the runtime cannot use the history tools. */
   promptWithoutThreadHistory?: () => string
   /** Extra instructions (claude: --append-system-prompt; others: prefixed to the prompt). */
@@ -1319,6 +1322,57 @@ export function reasonixAdapter(s: RunSpec, runStartedAt = Date.now()): Adapter 
   }
 }
 
+export function kiroAdapter(spec: RunSpec, startedAt = Date.now(), key?: string, v3 = false): Adapter {
+  const redact = kiroRedactor(key)
+  const { model, effort } = splitSpec(spec.model || spec.cfg.defaultModel, 'kiro')
+  const args = ['chat', '--no-interactive', '--output-format', 'stream-json']
+  if (v3) args.push('--v3')
+  if (spec.resume) args.push('--resume-id', spec.resume)
+  if (model) args.push('--model', model)
+  if (effort) args.push('--effort', effort)
+  if (spec.cfg.autoApprove === 'full' && !spec.ephemeralProbe) args.push('--trust-all-tools')
+  else args.push('--trust-tools=')
+  const prompt = full(spec)
+  let id = spec.resume
+  let selectedModel = model
+  let emitEvent: Emit = () => {}
+  let textSeen = false
+  let result: ReturnType<Adapter['result']> = null
+  const events = kiroTurnEvents((event) => {
+    if (event.t === 'text') textSeen = true
+    emitEvent(event)
+  }, key)
+  return {
+    args, stdin: prompt, sessionId: () => id, model: () => selectedModel, result: () => result,
+    onLine(record, emit) {
+      emitEvent = emit
+      const data = record?.data ?? record?.params ?? record
+      if (!data || typeof data !== 'object') return
+      if (typeof data.sessionId === 'string' && data.sessionId && (id !== data.sessionId || record.type === 'runStarted')) {
+        id = redact(data.sessionId)
+        emit({ t: 'session', id, model: selectedModel })
+      }
+      selectedModel = cleanModelName(typeof (data.modelId ?? data.model) === 'string' ? redact(data.modelId ?? data.model) : null) ?? selectedModel
+      const update = data.update ?? (data.sessionUpdate ? data : null)
+      if (update && typeof update === 'object') events.update(update)
+      if (record.type === 'runError') {
+        result = { ok: false, error: typeof data.message === 'string' ? redact(data.message) : t('main.kiroRunFailed') }
+      }
+      if (record.type === 'runInterrupted') result = { ok: false, error: t('main.acpStopReason', { reason: 'cancelled' }) }
+      if (record.type !== 'runFinished') return
+      if (!textSeen && typeof data.finalText === 'string' && data.finalText) {
+        events.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: data.finalText } })
+      }
+      selectedModel = events.model() ?? selectedModel
+      const usage = events.finish(data, prompt)
+      emit({ t: 'usage', usage })
+      const ok = !data.stopReason || data.stopReason === 'end_turn'
+      if (ok) emit({ t: 'request_usage', model: selectedModel, usage, startedAt, firstTokenAt: events.firstTokenAt(), endedAt: Date.now(), streaming: true, rawUsage: usage })
+      result = { ok, error: ok ? null : t('main.acpStopReason', { reason: redact(String(data.stopReason)) }) }
+    }
+  }
+}
+
 function redactReasonixPayload(value: unknown, redact: (text: string) => string): unknown {
   if (typeof value === 'string') return redact(value)
   if (Array.isArray(value)) return value.map((entry) => redactReasonixPayload(entry, redact))
@@ -1338,30 +1392,44 @@ export function runAgent(spec: RunSpec, emit: Emit, onLog: (text: string) => voi
     }
     emit(e)
   }
-  if (cfg.kind !== 'gemini' || cfg.agyTransport !== 'acp' || agyAcpPool.disabled(cfg.id)) {
-    return runPrintAgent(spec, cfg, wrapped, onLog)
-  }
+  const kiro = cfg.kind === 'kiro'
+  const useAcp = kiro ? !spec.ephemeralProbe && !kiroAcpPool.disabled(cfg.id)
+    : cfg.kind === 'gemini' && cfg.agyTransport === 'acp' && !agyAcpPool.disabled(cfg.id)
+  const print = () => kiro ? runKiroPrintAgent(spec, cfg, wrapped, onLog) : runPrintAgent(spec, cfg, wrapped, onLog)
+  if (!useAcp) return print()
 
-  const acp = runAgyAcp({ ...spec, cfg }, wrapped, onLog)
+  const acp = kiro ? runKiroAcp({ ...spec, cfg }, wrapped, onLog) : runAgyAcp({ ...spec, cfg }, wrapped, onLog)
   let active = acp
   let stopped = false
   const done = acp.done.catch((error: unknown) => {
-    if (!(error instanceof AgyAcpStartupError)) throw error
+    if (!(error instanceof AgyAcpStartupError || error instanceof KiroAcpStartupError)) throw error
     const stoppedResult: RunResult = { ok: false, stopped: true, text: '', sessionId: spec.resume, model: spec.model, error: null, rateLimited: false }
     if (stopped) return stoppedResult
     onLog(`[ACP startup] ${error.message}\n`)
     wrapped({ t: 'notice', message: t('main.acpFallback') })
     if (stopped) return stoppedResult
-    active = runPrintAgent(spec, cfg, wrapped, onLog)
+    active = print()
     if (stopped) active.kill()
     return active.done
   })
   return { done, kill: (force) => { stopped = true; active.kill(force) } }
 }
 
-function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (text: string) => void): RunHandle {
+function runKiroPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (text: string) => void): RunHandle {
+  let stopped = false
+  let active: RunHandle | undefined
+  const done = Promise.resolve().then(() => cliVersion('kiro')).catch(() => null).then((version): Promise<RunResult> | RunResult => {
+    if (stopped) return { ok: false, stopped, text: '', sessionId: spec.resume, model: spec.model, error: null, rateLimited: false }
+    active = runPrintAgent(spec, cfg, emit, onLog, Number(version?.split('.')[0]) >= 3)
+    return active.done
+  })
+  return { done, kill(force) { stopped = true; active?.kill(force) } }
+}
+
+function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (text: string) => void, kiroV3 = false): RunHandle {
   const bin = kindBinaryPath(cfg.kind)
   const reasonix = cfg.kind === 'reasonix'
+  const kiro = cfg.kind === 'kiro'
   const managedHome = reasonix ? reasonixManagedProfilePath(cfg) : null
   let env: NodeJS.ProcessEnv
   try {
@@ -1376,10 +1444,10 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
     }
   }
   const startedAt = Date.now()
-  const redact = reasonix ? reasonixRedactor(managedHome) : (text: string) => text
+  const redact = reasonix ? reasonixRedactor(managedHome) : kiro ? kiroRedactor(env.KIRO_API_KEY) : (text: string) => text
   const adapter =
     cfg.kind === 'claude' ? claudeAdapter(spec, startedAt) : cfg.kind === 'codex' ? codexAdapter(spec, env.CODEX_HOME ?? expandHome(cfg.configDir), startedAt)
-      : reasonix ? reasonixAdapter({ ...spec, cfg }, startedAt) : agyAdapter(spec, env.HOME ?? expandHome(cfg.configDir), startedAt)
+      : reasonix ? reasonixAdapter({ ...spec, cfg }, startedAt) : kiro ? kiroAdapter({ ...spec, cfg }, startedAt, env.KIRO_API_KEY, kiroV3) : agyAdapter(spec, env.HOME ?? expandHome(cfg.configDir), startedAt)
 
   let child: ChildProcess | null = null
   let stopped = false
@@ -1398,6 +1466,7 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
       } catch (e) {
         onLog(redact(`[finish] ${String(e)}\n`))
       }
+      if (error && kiro) error = redact(error)
       if (error && reasonix) {
         error = redact(error)
         if (/no stored key for/i.test(error)) error = t('reasonix.noKey')
@@ -1407,6 +1476,7 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
       resolve({ ok: ok && !stopped, stopped, text: '', sessionId: adapter.sessionId(), model: resolveRunModel(cfg, adapter.model(), spec.model), error: stopped ? null : error, rateLimited })
     }
     if (!bin) return finish(false, t('main.cliNotInstalled', { kind: cfg.kind }))
+    if (kiro && cfg.apiKey && !env.KIRO_API_KEY) return finish(false, t('main.kiroNoKey'))
     if (reasonix && !cfg.imported && !managedHome) return finish(false, t('reasonix.noKey'))
 
     onLog(redact(`\n── ${cfg.name} · ${spec.model ?? t('wb.defaultModel')} · cwd ${spec.cwd}\n$ ${bin} ${adapter.args.map((a) => (a.length > 80 ? JSON.stringify(a.slice(0, 80) + '…') : JSON.stringify(a))).join(' ')}\n`))
@@ -1445,7 +1515,7 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
     }
     child.stdout!.on('data', (chunk: string) => {
       // Reasonix may include credentials in provider diagnostics.
-      if (!reasonix) onLog(chunk)
+      if (!reasonix && !kiro) onLog(chunk)
       out += chunk
       let nl: number
       while ((nl = out.indexOf('\n')) >= 0) {
@@ -1455,21 +1525,21 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
       }
     })
     child.stderr!.on('data', (chunk: string) => {
-      if (!reasonix) onLog(chunk)
+      if (!reasonix && !kiro) onLog(chunk)
       // Claude Code warns on stderr about every third-party model id; that's not an error.
       const kept = cfg.apiKey ? chunk.split('\n').filter((l) => !isClaudeModelWarning(l)).join('\n') : chunk
-      errTail = (errTail + kept).slice(-4000)
+      errTail = (errTail + kept).slice(kiro ? -65536 : -4000)
       if (!rateLimited || readRateLimitResetAt(null, kept)) {
         const line = errTail.split(/\r?\n/).at(-1) ?? ''
-        if (RATE_LIMIT_RE.test(kept) || RATE_LIMIT_RE.test(line)) emitLimitError(wrapped, RATE_LIMIT_RE.test(kept) ? kept : line)
+        if (RATE_LIMIT_RE.test(kept) || RATE_LIMIT_RE.test(line)) emitLimitError(wrapped, redact(RATE_LIMIT_RE.test(kept) ? kept : line))
       }
     })
     child.on('error', (e) => finish(false, e.message))
     child.on('close', (code, signal) => {
-      if (reasonix && out.trim()) handleLine(out)
+      if ((reasonix || kiro) && out.trim()) handleLine(out)
       onLog(`── exited (code ${code}${signal ? `, ${signal}` : ''})\n`)
       const r = adapter.result()
-      if (r) return finish(r.ok, r.error)
+      if (r && (!kiro || !r.ok || code === 0)) return finish(r.ok, r.error)
       const lastErr = errTail.trim().split('\n').filter(Boolean).pop() ?? null
       finish(code === 0, code === 0 ? null : lastErr ?? t('main.exitCode', { code: String(code) }))
     })

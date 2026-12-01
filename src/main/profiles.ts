@@ -26,7 +26,8 @@ import { i18nState, t } from './i18n'
 import { keyEnvName, readReasonixConfig, reasonixHasKey, managedReasonixPath, removeReasonixKey, renderConfigToml, REASONIX_KEY_ENV, writeEnvFile } from './reasonix'
 import { apiKeyEnv, maskEnv, resolveApiKeyConfig, stripCredentials, validateApiKeyConfig } from './apiKey'
 import { secrets } from './secrets'
-import { agyAcpPool } from './acp/pool'
+import { detectKiroBinary, KIRO_PRIVACY_ENV, parseKiroVersion, probeKiroWhoami, type KiroIdentity } from './kiro'
+import { agyAcpPool, kiroAcpPool } from './acp/pool'
 
 const SHELL = '/bin/zsh'
 
@@ -87,7 +88,7 @@ function linkFromRealHome(dir: string, rel: string): void {
   }
 }
 
-export const KIND_LABEL: Record<ProfileKind, string> = { claude: 'Claude', gemini: 'Gemini', codex: 'Codex', reasonix: 'Reasonix' }
+export const KIND_LABEL: Record<ProfileKind, string> = { claude: 'Claude', gemini: 'Gemini', codex: 'Codex', reasonix: 'Reasonix', kiro: 'Kiro' }
 
 export const KIND_DEFAULTS: Record<ProfileKind, Omit<KindConfig, 'kind'>> = {
   // claude --model accepts aliases for the latest model of a family (verified via `claude --help`)
@@ -113,6 +114,12 @@ export const KIND_DEFAULTS: Record<ProfileKind, Omit<KindConfig, 'kind'>> = {
     updateCommand: 'npm install -g @openai/codex@latest',
     models: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-6-luna']
   },
+  kiro: {
+    binary: 'kiro-cli',
+    installCommand: 'curl -fsSL https://cli.kiro.dev/install | bash',
+    updateCommand: 'kiro-cli update',
+    models: ['auto', 'claude-sonnet-4', 'claude-opus-4', 'claude-haiku-4.5']
+  },
   reasonix: {
     binary: 'reasonix',
     installCommand: 'npm i -g reasonix',
@@ -128,6 +135,7 @@ const COMMAND_DEFAULTS: Record<ProfileKind, Pick<ProfileConfig, 'loginCommand' |
   // agy has no login subcommand: the interactive TUI prompts for sign-in (or `/login`).
   gemini: { loginCommand: 'agy', runCommand: 'agy' },
   codex: { loginCommand: 'codex login', runCommand: 'codex' },
+  kiro: { loginCommand: 'kiro-cli login', runCommand: 'kiro-cli' },
   reasonix: { loginCommand: '', runCommand: 'reasonix' }
 }
 
@@ -141,9 +149,10 @@ export const managedProfileRoot = (id: ProfileId): string => join(app.getPath('u
 const managedDir = (id: ProfileId, kind: ProfileKind): string =>
   join(managedProfileRoot(id), ...(kind === 'gemini' ? ['home'] : []))
 
-const profileDirEnv = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', gemini: 'HOME', reasonix: 'REASONIX_HOME' } as const
+const profileDirEnv = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', gemini: 'HOME', reasonix: 'REASONIX_HOME', kiro: 'KIRO_HOME' } as const
 
 export function resolveProfileDir(cfg: ProfileConfig): string {
+  if (cfg.kind === 'kiro' && cfg.apiKey) return managedDir(cfg.id, 'kiro')
   const dir = expandHome(cfg.extraEnv?.[profileDirEnv[cfg.kind]] || cfg.configDir)
   return cfg.kind === 'claude' && safeRealpath(dir) === safeRealpath(realHome) ? join(realHome, '.claude') : dir
 }
@@ -170,7 +179,8 @@ export function safeRealpath(path: string): string {
   return canonical(path)
 }
 
-const globalDirs = () => ['', '.claude', '.codex', '.gemini', '.reasonix'].map((name) => join(realHome, name))
+const systemKiroDir = () => expandHome(getBaseEnv().KIRO_HOME || '~/.kiro')
+const globalDirs = () => ['', '.claude', '.codex', '.gemini', '.reasonix', '.kiro'].map((name) => join(realHome, name)).concat(systemKiroDir())
 const within = (path: string, root: string) => path === root || path.startsWith(root + sep)
 
 export function isGlobalDefaultDir(cfg: ProfileConfig, dir = resolveProfileDir(cfg)): boolean {
@@ -235,6 +245,7 @@ function detectExisting(): ProfileConfig[] {
   claudeDirs().forEach((name, i) => add('claude', `~/${name}`, defaultName('claude', i + 1)))
   if (hasAgySetup(realHome)) add('gemini', '~', defaultName('gemini', 1))
   if (existsSync(h('.codex/auth.json')) || existsSync(h('.codex/config.toml'))) add('codex', '~/.codex', defaultName('codex', 1))
+  if (existsSync(systemKiroDir())) add('kiro', systemKiroDir(), defaultName('kiro', 1))
   return out
 }
 
@@ -269,7 +280,7 @@ export function claudeDirs(): string[] {
 const hasAgySetup = (home: string): boolean =>
   agyKeychainItem(home) !== null || existsSync(join(home, '.gemini', 'antigravity-cli'))
 
-const MIGRATIONS = ['agy-import', 'claude-auth-login']
+const MIGRATIONS = ['agy-import', 'claude-auth-login', 'kiro-import']
 
 /** true when this run created the account store (a brand-new install). */
 export let firstRun = false
@@ -315,6 +326,16 @@ export function initProfiles(): void {
     for (const p of store.profiles) if (p.kind === 'claude' && p.loginCommand === 'claude /login') p.loginCommand = COMMAND_DEFAULTS.claude.loginCommand
     done.add('claude-auth-login')
   }
+  if (!done.has('kiro-import')) {
+    const dir = systemKiroDir()
+    if (!store.profiles.some((profile) => profile.kind === 'kiro') && existsSync(dir)) {
+      store.profiles.push({
+        id: newId('kiro'), name: suggestName('kiro'), kind: 'kiro', configDir: dir, imported: true,
+        ...COMMAND_DEFAULTS.kiro, extraEnv: {}, defaultModel: '', autoApprove: 'cli', createdAt: Date.now()
+      })
+    }
+    done.add('kiro-import')
+  }
   store.migrations = [...done]
   persist()
 }
@@ -323,6 +344,7 @@ const withDefaults = (p: ProfileConfig): ProfileConfig => {
   const extraEnv = { ...p.extraEnv }
   // Apply the same pinned-directory constraint to older Reasonix records as to settings edits.
   if (p.kind === 'reasonix') delete extraEnv.REASONIX_HOME
+  if (p.kind === 'kiro') delete extraEnv.KIRO_API_KEY
   return {
     ...p,
     defaultModel: p.defaultModel ?? '',
@@ -559,6 +581,7 @@ export function updateProfile(id: ProfileId, patch: Partial<ProfileConfig>): Pro
       delete rest.extraEnv.REASONIX_HOME
     }
   }
+  if (cur.kind === 'kiro' && rest.extraEnv) rest.extraEnv = stripCredentials('kiro', rest.extraEnv)
   if (cur.apiKey || !canUseOAuthLogin(cur.kind)) delete rest.configDir // API-key accounts always live in their managed dir
   if (patch.apiKey?.models && cur.apiKey?.provider === 'custom') {
     const next: ApiKeyConfig = { ...cur.apiKey, models: [...patch.apiKey.models] }
@@ -570,6 +593,10 @@ export function updateProfile(id: ProfileId, patch: Partial<ProfileConfig>): Pro
   persist()
   // New settings (env, HOME, transport) need a fresh agy process, but never cut off a running turn.
   if (cur.kind === 'gemini') agyAcpPool.retireWhenIdle(id)
+  if (cur.kind === 'kiro') {
+    kiroIdentities.delete(id)
+    kiroAcpPool.retireWhenIdle(id)
+  }
   return getConfig(id)
 }
 
@@ -593,6 +620,10 @@ export function removeProfile(id: ProfileId): void {
   }
   if (cfg && cfg.kind !== 'reasonix') {
     agyAcpPool.retire(id)
+    if (cfg.kind === 'kiro') {
+      kiroAcpPool.retire(id)
+      kiroIdentities.delete(id)
+    }
     deleteManagedProfileDir(withDefaults(cfg))
     clearProfileKeychainCache(resolveProfileDir(withDefaults(cfg)))
   }
@@ -631,8 +662,11 @@ export function which(bin: string, pathVar: string): string | null {
   return null
 }
 
-export const kindBinaryPath = (kind: ProfileKind): string | null =>
-  which(getKindConfig(kind).binary, getBaseEnv().PATH ?? '')
+export function kindBinaryPath(kind: ProfileKind): string | null {
+  const binary = getKindConfig(kind).binary
+  const path = getBaseEnv().PATH ?? ''
+  return kind === 'kiro' && binary === 'kiro-cli' ? detectKiroBinary(path, realHome) : which(binary, path)
+}
 
 export const isSystemClaudeDir = (dir: string): boolean => safeRealpath(dir) === safeRealpath(join(realHome, '.claude'))
 
@@ -772,6 +806,35 @@ export function agyTokenFiles(home: string, forCleanup = false): string[] {
   return out.sort()
 }
 
+const kiroIdentities = new Map<ProfileId, { bin: string; at: number; identity: KiroIdentity | null; pending?: Promise<KiroIdentity | null> }>()
+
+export function refreshKiroIdentity(cfg: ProfileConfig, force = false): Promise<KiroIdentity | null> {
+  if (cfg.kind !== 'kiro' || cfg.apiKey) return Promise.resolve(null)
+  const bin = kindBinaryPath('kiro')
+  if (!bin) return Promise.resolve(null)
+  const cached = kiroIdentities.get(cfg.id)
+  if (!force && cached?.bin === bin) {
+    if (cached.pending) return cached.pending
+    if (Date.now() - cached.at < 15_000) return Promise.resolve(cached.identity)
+  }
+  const entry: NonNullable<ReturnType<typeof kiroIdentities.get>> = { bin, at: 0, identity: cached?.identity ?? null }
+  const pending = Promise.resolve().then(() => probeKiroWhoami(bin, buildSpawnSpec(cfg.id, 'run', undefined, false).env))
+    .catch(() => null).then((identity) => {
+      if (kiroIdentities.get(cfg.id) !== entry) return null
+      entry.at = Date.now()
+      entry.identity = identity
+      delete entry.pending
+      return identity
+    })
+  entry.pending = pending
+  kiroIdentities.set(cfg.id, entry)
+  return pending
+}
+
+export function cachedKiroIdentity(id: ProfileId): KiroIdentity | null {
+  return kiroIdentities.get(id)?.identity ?? null
+}
+
 /** Best-effort "has this account completed OAuth" check, by kind. */
 function detectLoggedIn(cfg: ProfileConfig, dir = resolveProfileDir(cfg)): boolean {
   if (cfg.apiKey && canUseOAuthLogin(cfg.kind)) return secrets().has(cfg.id)
@@ -788,6 +851,7 @@ function detectLoggedIn(cfg: ProfileConfig, dir = resolveProfileDir(cfg)): boole
       return agyKeychainItem(dir) !== null || agyTokenFiles(dir).length > 0
     case 'codex':
       return existsSync(join(dir, 'auth.json'))
+    case 'kiro': return cachedKiroIdentity(cfg.id)?.loggedIn === true
     case 'reasonix': {
       if (!cfg.imported && !reasonixManagedProfilePath(cfg)) return false
       const name = keyEnvName(readReasonixConfig(dir))
@@ -832,6 +896,8 @@ export function loginSignature(id: ProfileId): string {
       ].join('|')
     case 'codex':
       return stamp(join(dir, 'auth.json'))
+    case 'kiro':
+      return JSON.stringify(cachedKiroIdentity(id))
     case 'reasonix':
       return [stamp(join(dir, 'config.toml')), stamp(join(dir, '.env'))].join('|')
   }
@@ -868,10 +934,12 @@ export function cliVersion(kind: ProfileKind, force = false): Promise<string | n
   if (!force && cached?.binaryPath === bin && Date.now() - cached.at < VERSION_TTL) return Promise.resolve(cached.version)
   versionCache.delete(kind)
   const base = getBaseEnv()
-  const env = kind === 'gemini' ? { ...base, AGY_CLI_DISABLE_AUTO_UPDATE: '1' } : base
+  delete base.KIRO_API_KEY
+  const env = kind === 'gemini' ? { ...base, AGY_CLI_DISABLE_AUTO_UPDATE: '1' } : kind === 'kiro' ? { ...base, ...KIRO_PRIVACY_ENV } : base
   const request = new Promise<string | null>((res) => {
     const child = execFile(bin, ['--version'], { env, timeout: 8000 }, (err, stdout) => {
       if (err) return res(null)
+      if (kind === 'kiro') return res(parseKiroVersion(stdout))
       const line = stdout.trim().split('\n')[0] ?? ''
       res(line.match(/\d+\.\d+\.\d+[\w.-]*/)?.[0] ?? (line.slice(0, 40) || null))
     })
@@ -887,6 +955,8 @@ export function cliVersion(kind: ProfileKind, force = false): Promise<string | n
 }
 
 // ---- spawning ------------------------------------------------------------------
+
+const quoteShell = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
 
 const ISOLATED_KEYCHAIN = 'agentswitch.keychain-db'
 const ISOLATED_KEYCHAIN_LINK = 'login.keychain-db'
@@ -1007,6 +1077,17 @@ function isolationEnv(cfg: ProfileConfig, dir: string): Record<string, string> {
     case 'codex':
       env.CODEX_HOME = dir
       break
+    case 'kiro':
+      env.KIRO_HOME = dir
+      Object.assign(env, KIRO_PRIVACY_ENV)
+      env.KIRO_NO_AUTO_UPDATE = '1'
+      if (cfg.apiKey || (!cfg.imported && isManagedProfileDir(cfg))) {
+        env.HOME = dir
+        env.XDG_CONFIG_HOME = join(dir, 'config')
+        env.XDG_DATA_HOME = join(dir, 'data')
+        env.XDG_STATE_HOME = join(dir, 'state')
+      }
+      break
     case 'reasonix':
       env.REASONIX_HOME = dir
       break
@@ -1053,8 +1134,14 @@ export function missingInstallTool(kind: ProfileKind, update = false): string | 
  * write into `<userData>/runtime/npm-global` instead of the read-only `.app` bundle.
  */
 export function buildInstallSpec(kind: ProfileKind, update = false, prepare = true): SpawnSpec {
-  const cmd = installCommand(kind, update)
+  let cmd = installCommand(kind, update)
   const base = getBaseEnv()
+  delete base.KIRO_API_KEY
+  if (kind === 'kiro') {
+    Object.assign(base, KIRO_PRIVACY_ENV)
+    const bin = update && cmd === KIND_DEFAULTS.kiro.updateCommand ? kindBinaryPath('kiro') : null
+    if (bin) cmd = quoteShell(bin) + ' update'
+  }
   const first = cmd.trim().split(/\s+/)[0] ?? ''
   const bundled = resolveBundledRuntime()
   if (bundled && (first === 'npm' || first === 'npx') && isBundledTool(findOnPath(first), bundled)) {
@@ -1063,12 +1150,13 @@ export function buildInstallSpec(kind: ProfileKind, update = false, prepare = tr
     // `-fc`: skip login rc / macOS path_helper so the bundled runtime stays on PATH.
     return { shell: SHELL, args: ['-fc', cmd], env, cwd: realHome, injected }
   }
-  return { shell: SHELL, args: ['-ilc', cmd], env: base, cwd: realHome, injected: {} }
+  return { shell: SHELL, args: [kind === 'kiro' ? '-fc' : '-ilc', cmd], env: base, cwd: realHome, injected: {} }
 }
 
 export function buildSpawnSpec(id: ProfileId, mode: Exclude<PtyMode, 'install'>, command?: string, prepare = true): SpawnSpec {
   const cfg = getConfig(id)
   const base = getBaseEnv()
+  delete base.KIRO_API_KEY
   const dir = resolveProfileDir(cfg)
   if (cfg.kind !== 'reasonix' && !cfg.imported && within(dir, managedProfileRoot(cfg.id)) && !isManagedProfileDir(cfg)) {
     throw new Error('Managed account directory escapes its profile')
@@ -1080,6 +1168,12 @@ export function buildSpawnSpec(id: ProfileId, mode: Exclude<PtyMode, 'install'>,
       throw new Error('OAuth credential path escapes the account directory')
     }
   }
+  if (cfg.kind === 'kiro' && cfg.apiKey) {
+    const actual = safeRealpath(dir)
+    if (!isManagedProfileDir(cfg) || ['config', 'data', 'state'].some((name) => !within(safeRealpath(join(dir, name)), actual))) {
+      throw new Error(t('main.kiroIsolationFailed'))
+    }
+  }
   if (prepare) prepareProfileDir(cfg)
   if (isIsolatedGemini(cfg, dir)) for (const k of AGY_AUTH_LEAK_VARS) delete base[k]
   // Inherited credential vars are always dropped, so a global `export ANTHROPIC_BASE_URL=…`
@@ -1088,6 +1182,7 @@ export function buildSpawnSpec(id: ProfileId, mode: Exclude<PtyMode, 'install'>,
   const extra = { ...cfg.extraEnv }
   delete extra[profileDirEnv[cfg.kind]]
   if (cfg.kind === 'claude') delete base.CLAUDE_CONFIG_DIR
+  delete extra.KIRO_API_KEY
   const added = cfg.kind === 'reasonix'
     ? { ...stripCredentials('reasonix', cfg.extraEnv), ...isolation }
     : { ...accountKeyEnv(cfg), ...extra, ...isolation }
@@ -1095,7 +1190,12 @@ export function buildSpawnSpec(id: ProfileId, mode: Exclude<PtyMode, 'install'>,
   const injected = maskEnv(added)
   const cwd = realHome
   if (mode === 'shell') return { shell: SHELL, args: ['-i'], env, cwd, injected }
-  const cmd = command ?? (mode === 'login' ? cfg.loginCommand : mode === 'run' ? cfg.runCommand : 'echo "no command"')
+  let cmd = command ?? (mode === 'login' ? cfg.loginCommand : mode === 'run' ? cfg.runCommand : 'echo "no command"')
+  if (cfg.kind === 'kiro' && command === undefined &&
+    ((mode === 'login' && cmd === COMMAND_DEFAULTS.kiro.loginCommand) || (mode === 'run' && cmd === COMMAND_DEFAULTS.kiro.runCommand))) {
+    const binary = kindBinaryPath('kiro')
+    if (binary) cmd = quoteShell(binary) + (mode === 'login' ? ' login' : '')
+  }
   // Non-login, no rc files: PATH already resolved from the real login shell,
   // and an isolated HOME must not pick up a half-working ~/.zshrc.
   return { shell: SHELL, args: ['-fc', cmd], env, cwd, injected }
@@ -1123,7 +1223,7 @@ export function sessionStoreKeyOf(cfg: ProfileConfig): string {
         ? join(dir, 'sessions')
         : cfg.kind === 'reasonix'
           ? join(dir, 'projects')
-          : join(dir, '.gemini', 'antigravity-cli', 'conversations')
+          : cfg.kind === 'kiro' ? dir : join(dir, '.gemini', 'antigravity-cli', 'conversations')
   let real: string
   try {
     real = realpathSync(sub)

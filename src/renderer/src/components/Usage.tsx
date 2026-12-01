@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import { GEMINI_AI_STUDIO_USAGE_URL, type AccountBalance, type AccountUsage, type AccountWindowLogRequest, type AccountWindowLogSummary, type BalanceInfo, type BankedResets, type GeminiKeyCheck, type ModelPrice, type PriceRate, type ProfileId, type ProfileKind, type ProfileState, type QuotaGroup, type QuotaWindow, type RequestLogPage, type UsageTotals } from '@shared/types'
+import { GEMINI_AI_STUDIO_USAGE_URL, KIRO_CONSOLE_URL, type AccountBalance, type AccountUsage, type AccountWindowLogRequest, type AccountWindowLogSummary, type BalanceInfo, type BankedResets, type GeminiKeyCheck, type ModelPrice, type PriceRate, type ProfileId, type ProfileKind, type ProfileState, type QuotaGroup, type QuotaWindow, type RequestLogPage, type UsageTotals } from '@shared/types'
 import { canUseSubscriptionQuota } from '@shared/providerCapabilities'
 import { activeQuotaLimitResetAt, isProfileRateLimited, isQuotaErrorRateLimitedActive, quotaWindowLimitResetAt } from '@shared/rateLimit'
 import { estimateSevenDayUsage, formatSevenDayEstimateTime, type SevenDayEstimate } from '../lib/sevenDayEstimate'
@@ -486,7 +486,178 @@ export function isGeminiOfficialApi(
   }
 }
 
-/** One account in the quota grid: 5h / 7d bars, API balance, or local stats when no quota is reported. */
+export function formatKiroCredits(value: number, locale = currentLocale()): string {
+  const safe = Number.isFinite(value) && value > 0 ? Math.round(value * 100) / 100 : 0
+  return new Intl.NumberFormat(locale, { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(safe)
+}
+
+export function formatKiroResetDate(ts: number, locale = currentLocale()): string {
+  return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(ts)
+}
+
+export type KiroCreditLevel = 'normal' | 'warn' | 'danger'
+
+export function kiroCreditBarLevel(usedPercent: number): KiroCreditLevel {
+  if (!Number.isFinite(usedPercent) || usedPercent < 80) return 'normal'
+  return usedPercent >= 95 ? 'danger' : 'warn'
+}
+
+export function kiroCreditBarColor(usedPercent: number): string {
+  const level = kiroCreditBarLevel(usedPercent)
+  if (level === 'danger') return 'var(--red)'
+  if (level === 'warn') return 'var(--orange)'
+  return ENGINE_TONE.kiro.color
+}
+
+/** Kiro account card: real-time plan & credits bar when available, plus compact local usage and console link. */
+export function KiroUsageCard({ p, u }: { p: ProfileState; u: AccountUsage | undefined }) {
+  const { openLogin } = useApp()
+  const locale = currentLocale()
+  const badge = accountBadge(p)
+  const kiroUsage = u?.kiroUsage ?? null
+  const authExpired = u?.kiroUsageErrorKind === 'auth_expired'
+  const fetchError = u?.kiroUsageErrorKind === 'error' ? u.kiroUsageError : null
+  const ready = !authExpired && p.loggedIn && !!p.binaryPath && p.status !== 'rate_limited'
+  const fallbackStatus = ready ? t(p.apiKey ? 'usage.kiroKeyStored' : 'usage.kiroSignedIn') : badge.label
+  const planBadge = !authExpired && kiroUsage?.planName ? kiroUsage.planName : null
+  const badgeCls = authExpired
+    ? 'bg-warn-soft text-warn'
+    : planBadge || ready
+      ? 'bg-engine-kiro-soft text-engine-kiro'
+      : badge.cls
+  const badgeLabel = authExpired ? t('usage.authExpiredBadge') : (planBadge ?? fallbackStatus)
+  const identity = [u?.email, u?.planType].filter(Boolean).join(' · ')
+  const pct = kiroUsage ? Math.min(100, Math.max(0, Number.isFinite(kiroUsage.usedPercent) ? kiroUsage.usedPercent : 0)) : 0
+  const level = kiroCreditBarLevel(pct)
+  const hasBonus = kiroUsage !== null && kiroUsage.bonusLimit !== null && kiroUsage.bonusLimit > 0
+  const remainingCls = level === 'danger' ? 'text-danger' : level === 'warn' ? 'text-warn' : 'text-ink-2'
+  return (
+    <article className={`${CARD} px-4 py-3.5`}>
+      <div className="flex min-w-0 items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-start gap-2">
+          <div className="mt-0.5 shrink-0"><ProfileAvatar profile={p} size={22} /></div>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="min-w-0 truncate text-[13.5px] font-semibold text-ink">{p.name}</span>
+              <span className={`shrink-0 rounded-md px-1.5 py-px text-[11px] font-medium ${badgeCls}`}>{badgeLabel}</span>
+            </div>
+            {identity && <div className="mt-0.5 truncate text-[11px] leading-4 text-ink-3" title={identity}>{identity}</div>}
+          </div>
+        </div>
+      </div>
+
+      {kiroUsage ? (
+        <>
+          <div className="mt-3">
+            <div className="flex items-baseline justify-between gap-2 tabular-nums">
+              <span className="text-[12.5px] font-semibold text-ink">
+                {t('usage.kiroCredits', {
+                  used: formatKiroCredits(kiroUsage.usedCredits, locale),
+                  limit: formatKiroCredits(kiroUsage.limitCredits, locale)
+                })}
+              </span>
+              <span className={`shrink-0 text-[11.5px] font-medium ${remainingCls}`}>
+                {t('usage.kiroCreditsRemaining', { n: formatKiroCredits(kiroUsage.remainingCredits, locale) })}
+              </span>
+            </div>
+            <span
+              className="relative mt-1.5 block h-1.5 overflow-hidden rounded-full bg-black/[0.06] dark:bg-white/[0.08]"
+              role="progressbar"
+              aria-valuenow={Math.round(pct)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              {pct > 0 && (
+                <span
+                  className="block h-full rounded-full transition-[width] duration-500"
+                  style={{ width: `${Math.max(pct, 3)}%`, backgroundColor: kiroCreditBarColor(pct) }}
+                />
+              )}
+            </span>
+            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] leading-4 text-ink-3 tabular-nums">
+              <span className="min-w-0 truncate">
+                {kiroUsage.resetAt ? t('usage.kiroResetsOn', { date: formatKiroResetDate(kiroUsage.resetAt, locale) }) : ''}
+              </span>
+              <span className="shrink-0">{Math.round(pct)}%</span>
+            </div>
+            {hasBonus && (
+              <div
+                className="mt-1.5 inline-flex max-w-full items-center rounded bg-fill px-1.5 py-0.5 text-[11px] leading-4 text-ink-2 tabular-nums"
+                title={kiroUsage.bonusLabel ?? undefined}
+              >
+                <span className="truncate">
+                  {t('usage.kiroBonusCredits', {
+                    used: formatKiroCredits(kiroUsage.bonusUsed ?? 0, locale),
+                    limit: formatKiroCredits(kiroUsage.bonusLimit!, locale)
+                  })}
+                </span>
+              </div>
+            )}
+          </div>
+          <div className="mt-2.5 grid grid-cols-2 gap-3 text-[11.5px] tabular-nums">
+            {(['today', 'week'] as const).map((period) => {
+              const totals = u?.[period]
+              const runs = totals?.runs ?? 0
+              return (
+                <div key={period} className="min-w-0 truncate">
+                  <span className="text-ink-3">{t(period === 'today' ? 'usage.localToday' : 'usage.localWeek')}</span>
+                  <span className="ml-1.5 font-medium text-ink">{fmtTokens(totals ? tokenSum(totals) : 0)}</span>
+                  <span className="ml-1 text-ink-3">
+                    · {t(runs === 1 ? 'usage.kiroRequest' : 'usage.kiroRequests', { n: runs.toLocaleString(locale) })}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        </>
+      ) : (
+        <div className="mt-3 grid grid-cols-2 gap-4 tabular-nums">
+          {(['today', 'week'] as const).map((period) => {
+            const totals = u?.[period]
+            return (
+              <div key={period} className="min-w-0">
+                <div className="text-[11px] text-ink-3">{t(period === 'today' ? 'usage.localToday' : 'usage.localWeek')}</div>
+                <div className="mt-0.5 text-[15px] font-semibold text-ink">{t('usage.kiroTokens', { n: fmtTokens(totals ? tokenSum(totals) : 0) })}</div>
+                <div className="mt-0.5 text-[11px] text-ink-3">
+                  {t(totals?.runs === 1 ? 'usage.kiroRequest' : 'usage.kiroRequests', { n: (totals?.runs ?? 0).toLocaleString(locale) })}
+                  {!!totals?.costUsd && <span title={t('usage.estimatedCost')}> · {fmtEstimatedCost(totals.costUsd)}</span>}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {authExpired && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md bg-warn-soft px-2 py-1 text-[11px] text-warn" title={u?.kiroUsageError ?? undefined}>
+          <span>{t('usage.kiroAuthRequired')}</span>
+          {!p.apiKey && (
+            <button type="button" className="font-semibold underline underline-offset-2" onClick={() => openLogin(p.id)}>
+              {t('usage.reauth')}
+            </button>
+          )}
+        </div>
+      )}
+      {!authExpired && fetchError && (
+        <div className="mt-2 truncate rounded-md bg-warn-soft px-2 py-1 text-[11px] text-warn tabular-nums select-text" title={fetchError}>
+          {t('usage.kiroFetchFailed')}
+        </div>
+      )}
+
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2 text-[11px]">
+        <span className="min-w-0 truncate text-ink-3 tabular-nums" title={kiroUsage ? new Date(kiroUsage.fetchedAt).toLocaleString() : undefined}>
+          {kiroUsage ? t('usage.kiroSyncedAgo', { ago: fmtAgo(kiroUsage.fetchedAt) }) : t('usage.kiroLocal')}
+        </span>
+        <button type="button" onClick={() => void window.agentswitch.sys.openExternal(KIRO_CONSOLE_URL)}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-engine-kiro hover:bg-fill focus-visible:outline-2 focus-visible:outline-offset-1"
+          title={KIRO_CONSOLE_URL}>
+          {t('usage.kiroConsole')} <IconExternal size={12} />
+        </button>
+      </div>
+    </article>
+  )
+}
+
 export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, forecastAt }: {
   p: ProfileState
   idlest: boolean
@@ -1251,6 +1422,7 @@ function AccountQuotaGrid({ profiles, snap, idlest, refreshToken }: {
         const row = batch?.summaries.get(p.id)
         const summary = row && row.resetAt === resetAt && row.resetAt > now ? row : undefined
         return (
+          p.kind === 'kiro' ? <KiroUsageCard key={p.id} p={p} u={u} /> :
           <QuotaCard key={p.id} p={p} u={u} activeGroup={group} idlest={idlest.has(p.id)} summary={summary}
             forecastAt={summary && batch ? batch.now : now}
             onSelectGroup={(key) => setSelectedGroups((previous) => new Map(previous).set(p.id, { model: p.defaultModel, key }))} />

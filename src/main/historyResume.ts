@@ -19,7 +19,7 @@ export function canResume(
   const session = state.sessions?.[profileId]
   if (!session || takingOver) return null
   const target = historyModel(model, kind)
-  if (state.models && Object.hasOwn(state.models, profileId)) return state.models[profileId] === target ? session : null
+  if (state.models && Object.hasOwn(state.models, profileId)) return kind === 'kiro' || state.models[profileId] === target ? session : null
 
   // Older versions could bind two accounts that use the same local store to a single session.
   let owner: TranscriptEntry | undefined
@@ -31,7 +31,7 @@ export function canResume(
     }
   }
   if (owner && owner.profileId !== profileId) return null
-  if (owner && !state.imported?.includes(session) && historyModel(owner.model, kind) !== target) return null
+  if (kind !== 'kiro' && owner && !state.imported?.includes(session) && historyModel(owner.model, kind) !== target) return null
   return session
 }
 

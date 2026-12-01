@@ -4,12 +4,16 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 
 import { parse as parseToml } from 'smol-toml'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { ModelList, ModelOption, ProfileConfig, ProfileId, ProfileKind } from '@shared/types'
 import { cleanModelName, EFFORT_SUFFIX_RE, effortRank, joinSpec, splitSpec } from '@shared/modelSpec'
-import { buildSpawnSpec, expandHome, getConfig, getKindConfig, hasProfile, isLoggedIn, KIND_DEFAULTS, kindBinaryPath, listConfigs, resolveProfileDir } from './profiles'
+import { buildSpawnSpec, expandHome, getConfig, getKindConfig, hasProfile, isLoggedIn, KIND_DEFAULTS, kindBinaryPath, listConfigs, refreshKiroIdentity, resolveProfileDir } from './profiles'
 import { getProviderCapabilities } from '@shared/providerCapabilities'
 import { t } from './i18n'
 import { displayModel } from './apiKey'
+import { kiroModelCatalog, probeKiroAcpOptions } from './acp/kiroSession'
+import type { AcpFields } from './acp/pool'
+import { kiroRedactor } from './kiro'
 import { readReasonixConfig, reasonixDefaultModel } from './reasonix'
 
 /**
@@ -96,7 +100,7 @@ const modelCommands = new Map<ProfileId, Set<AbortController>>()
 function run(cfg: ProfileConfig, args: string[], extraEnv?: Record<string, string>): Promise<string> {
   const bin = kindBinaryPath(cfg.kind)
   if (!bin) return Promise.reject(new Error(t('main.cliMissing')))
-  const { env } = buildSpawnSpec(cfg.id, 'run', undefined, cfg.kind === 'gemini')
+  const { env } = buildSpawnSpec(cfg.id, 'run', undefined, cfg.kind === 'gemini' || cfg.kind === 'kiro')
   const spawnEnv = extraEnv ? { ...env, ...extraEnv } : env
   const controller = new AbortController()
   const running = modelCommands.get(cfg.id) ?? new Set<AbortController>()
@@ -331,6 +335,10 @@ export function resolveEffectiveDefaultModel(cfg: ProfileConfig, catalogModels?:
       if (!first) return null
       return first.defaultEffort ? `${first.id}-${first.defaultEffort}` : first.id
     }
+    case 'kiro': {
+      const settings = readSettings(join(resolveProfileDir(cfg), 'settings', 'cli.json'))
+      return cleanModelName(settings?.['chat.defaultModel']) ?? loadCache()[cfg.id]?.defaultModel ?? KIND_DEFAULTS.kiro.models[0]
+    }
     case 'reasonix': {
       const config = readReasonixConfig(expandHome(cfg.configDir))
       return (config ? cleanModelName(reasonixDefaultModel(config)) : null) ?? KIND_DEFAULTS.reasonix.models[0] ?? null
@@ -376,6 +384,27 @@ async function fetchLive(cfg: ProfileConfig, refresh: boolean): Promise<Omit<Mod
       if (!models.length) throw new Error(t('main.codexNoModels'))
       return { models, source: 'command', fetchedAt: Date.now() }
     }
+    case 'kiro': {
+      if (cfg.apiKey ? !isLoggedIn(cfg.id) : !(await refreshKiroIdentity(cfg))?.loggedIn) throw new Error(t('main.kiroNoModels'))
+      try {
+        const key = buildSpawnSpec(cfg.id, 'run', undefined, false).env.KIRO_API_KEY
+        const catalog = kiroModelCatalog(await probeKiroAcpOptions(cfg.id, tmpdir()), kiroRedactor(key))
+        if (catalog.models.length) return { ...catalog, source: 'command', fetchedAt: Date.now() }
+      } catch {
+        // Older headless builds may expose only the CLI model listing.
+      }
+      const key = buildSpawnSpec(cfg.id, 'run', undefined, false).env.KIRO_API_KEY
+      const redact = kiroRedactor(key)
+      const reported = JSON.parse(await run(cfg, ['chat', '--list-models', '--format', 'json']))
+      const rows = Array.isArray(reported) ? reported : reported?.models
+      const models: ModelOption[] = Array.isArray(rows) ? rows.flatMap((row) => {
+        const id = cleanModelName(row?.id ?? row?.modelId ?? row?.name ?? row)
+        const name = cleanModelName(row?.displayName ?? row?.name)
+        return id && redact(id) === id ? [{ id, label: name ? redact(name) : id, group: 'main' as const }] : []
+      }) : []
+      if (models.length) return { models, source: 'command', fetchedAt: Date.now() }
+      throw new Error(t('main.kiroNoModels'))
+    }
     case 'reasonix':
       return reasonixCatalog(cfg)
     case 'gemini': {
@@ -397,7 +426,7 @@ export function listModels(id: ProfileId, refresh = false): Promise<ModelList> {
   const c = loadCache()
   const cached = c[id]
   const complete = (list: Omit<ModelList, 'profileId'>): ModelList => {
-    const model = resolveEffectiveDefaultModel(cfg, list.source === 'static' ? undefined : list.models)
+    const model = (cfg.kind === 'kiro' && list.defaultModel) || resolveEffectiveDefaultModel(cfg, list.source === 'static' ? undefined : list.models)
     effectiveDefaults.set(id, { model, at: Date.now() })
     return { ...list, profileId: id, defaultModel: model ?? undefined }
   }
@@ -423,7 +452,7 @@ export function listModels(id: ProfileId, refresh = false): Promise<ModelList> {
     try {
       live = await fetchLive(cfg, refresh)
     } catch (e) {
-      live = fallback(e instanceof Error ? e.message : String(e))
+      live = fallback(cfg.kind === 'kiro' ? t('main.kiroNoModels') : e instanceof Error ? e.message : String(e))
     }
     const latest = inflight.get(id)?.request
     if (latest !== p) return latest ?? invalidated()
@@ -438,6 +467,26 @@ export function listModels(id: ProfileId, refresh = false): Promise<ModelList> {
   })
   inflight.set(id, { request: p, refresh })
   return p
+}
+
+let onKiroModelsChanged: (id: ProfileId) => void = () => {}
+
+export function setKiroModelsListener(listener: (id: ProfileId) => void): void {
+  onKiroModelsChanged = listener
+}
+
+export function updateKiroCachedModels(id: ProfileId, options: AcpFields[]): void {
+  if (!hasProfile(id)) return
+  const catalog = kiroModelCatalog(options)
+  if (!catalog.models.length) return
+  const cache = loadCache()
+  const previous = cache[id]
+  const defaultModel = previous?.defaultModel ?? catalog.defaultModel
+  if (isDeepStrictEqual(previous?.models, catalog.models) && previous?.defaultModel === defaultModel) return
+  cache[id] = { ...catalog, defaultModel, profileId: id, fetchedAt: Date.now(), source: 'command' }
+  effectiveDefaults.delete(id)
+  saveCache()
+  onKiroModelsChanged(id)
 }
 
 export function forgetModels(id: ProfileId): void {
@@ -460,7 +509,7 @@ export function forgetModelsByKind(kind: ProfileKind): ProfileId[] {
 
 export async function refreshModelsByKind(kind: ProfileKind): Promise<ModelList[]> {
   const results = await Promise.allSettled(listConfigs().filter((cfg) => cfg.kind === kind).map(async ({ id }) =>
-    listModels(id, kind !== 'gemini' || isLoggedIn(id))
+    listModels(id, kind !== 'kiro' && (kind !== 'gemini' || isLoggedIn(id)))
   ))
   return results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
 }
