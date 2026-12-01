@@ -223,14 +223,16 @@ export function ChangesPanel({
           </div>
         )}
         <button
+          type="button"
           className={`${desktopToolbarButton} w-7 justify-center`}
           onClick={onRefresh}
           disabled={!dir}
           title={t('common.refresh')}
+          aria-label={t('common.refresh')}
         >
           {loading ? <Spinner size={13} /> : <IconRefresh size={14} />}
         </button>
-        <button className={`${desktopToolbarButton} w-7 justify-center`} onClick={onClose} title={t('common.close')}>
+        <button type="button" className={`${desktopToolbarButton} w-7 justify-center`} onClick={onClose} title={t('common.close')} aria-label={t('common.close')}>
           <IconX size={14} />
         </button>
       </div>

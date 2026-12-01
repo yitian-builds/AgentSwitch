@@ -84,7 +84,7 @@ export function Segmented<T extends string>({
           title={o.title}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => onChange(o.value)}
-          className={`${sm ? 'h-6 flex-auto px-1.5 text-[12px]' : 'h-7 px-3.5 text-[13px]'} rounded-[7px] font-medium whitespace-nowrap transition-all duration-150 ${
+          className={`${sm ? 'h-6 flex-auto px-1.5 text-[12px]' : 'h-7 px-3.5 text-[13px]'} rounded-[7px] font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent ${
             value === o.value ? 'bg-surface text-ink shadow-[0_1px_3px_rgba(0,0,0,0.12),0_0_0_0.5px_var(--ring)]' : 'text-ink-2 hover:text-ink'
           }`}
         >
@@ -130,7 +130,7 @@ export function Modal({
     ? 'w-fit min-w-[min(400px,calc(100vw-48px))] max-w-[min(640px,calc(100vw-48px))]'
     : 'max-w-[calc(100vw-48px)]'
   const widthStyle = typeof width === 'number' ? { width } : undefined
-  const surface = 'min-w-0 max-h-[88vh] overflow-y-auto ' + (surfaceClassName ?? 'rounded-xl border border-editor-hairline bg-elevated shadow-[0_24px_64px_rgba(0,0,0,0.18)]')
+  const surface = 'min-w-0 max-h-[88vh] overflow-y-auto overscroll-contain ' + (surfaceClassName ?? 'rounded-xl border border-editor-hairline bg-elevated shadow-[0_24px_64px_rgba(0,0,0,0.18)]')
   if (native) {
     return (
       <dialog ref={dialog} aria-label={label} className={`no-drag fixed inset-0 m-auto ${widthClass} overflow-visible rounded-2xl bg-transparent text-ink backdrop:bg-(--scrim)`}

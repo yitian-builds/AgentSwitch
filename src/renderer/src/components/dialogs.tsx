@@ -106,7 +106,7 @@ function StandardAccountModal({ kind }: { kind: StandardKind }) {
             <div className="min-w-0 text-[20px] leading-snug font-semibold tracking-tight break-words [overflow-wrap:anywhere] text-ink">{t('add.title', { name: meta.name })}</div>
             <div className="mt-1 min-w-0 text-[14px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">{t('add.desc')}</div>
           </div>
-          <button type="button" className="rounded-full p-1.5 text-ink-3 hover:bg-fill hover:text-ink" onClick={closeAddAccount}>
+          <button type="button" className="rounded-full p-1.5 text-ink-3 hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" onClick={closeAddAccount} title={t('common.close')} aria-label={t('common.close')}>
             <IconX size={16} />
           </button>
         </div>
@@ -487,7 +487,7 @@ export function CliConfigModal({ kind }: { kind: ProfileKind }) {
           <div className="text-[17px] font-semibold text-ink">{meta.cli}</div>
           <div className="text-[13px] text-ink-2">{t('cli.subtitle', { name: meta.name })}</div>
         </div>
-        <button className="rounded-full p-1.5 text-ink-3 hover:bg-fill hover:text-ink" onClick={close}>
+        <button type="button" className="rounded-full p-1.5 text-ink-3 hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" onClick={close} title={t('common.close')} aria-label={t('common.close')}>
           <IconX size={16} />
         </button>
       </div>

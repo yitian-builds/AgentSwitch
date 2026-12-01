@@ -58,7 +58,7 @@ function AttachmentPreviewCard({
   return (
     <div
       title={tooltip}
-      className="group relative flex h-[90px] w-[118px] shrink-0 flex-col overflow-hidden rounded-xl border border-black/[0.08] bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:border-black/[0.16] dark:border-white/[0.1] dark:bg-surface-2 dark:shadow-[0_1px_2px_rgba(0,0,0,0.22)] dark:hover:border-white/[0.2]"
+      className="group relative flex h-[90px] w-[118px] shrink-0 flex-col overflow-hidden rounded-xl border border-editor-hairline bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:border-black/[0.16] dark:bg-surface-2 dark:shadow-[0_1px_2px_rgba(0,0,0,0.22)] dark:hover:border-white/[0.2]"
     >
       <button type="button" onClick={() => onOpen(a)} className="flex h-full w-full flex-col text-left">
         <div
@@ -75,7 +75,7 @@ function AttachmentPreviewCard({
             </div>
           )}
         </div>
-        <div className="flex h-[26px] w-full shrink-0 items-center gap-1.5 border-t border-black/[0.06] bg-surface px-2 dark:border-white/[0.08] dark:bg-surface">
+        <div className="flex h-[26px] w-full shrink-0 items-center gap-1.5 border-t border-hairline bg-surface px-2">
           <FileTypeIcon meta={meta} size={13} />
           <span className="min-w-0 flex-1 truncate text-[11.5px] leading-none font-medium text-ink">{a.name}</span>
         </div>
@@ -90,7 +90,7 @@ function AttachmentPreviewCard({
             e.stopPropagation()
             onRemove(a)
           }}
-          className="absolute top-1.5 right-1.5 z-10 grid size-[18px] place-items-center rounded-full bg-[rgba(15,15,18,0.62)] text-white opacity-75 ring-1 ring-white/20 transition-all group-hover:opacity-100 hover:bg-[rgba(15,15,18,0.85)]"
+          className="absolute top-1.5 right-1.5 z-10 grid size-[18px] place-items-center rounded-full bg-[rgba(15,15,18,0.62)] text-white opacity-75 ring-1 ring-white/20 transition-[opacity,background-color] group-hover:opacity-100 hover:bg-[rgba(15,15,18,0.85)]"
         >
           <IconX size={10} strokeWidth={2.4} />
         </button>
@@ -154,7 +154,7 @@ export function AttachmentBar({
           <div
             key={a.id}
             title={title}
-            className={`group inline-flex h-[26px] min-w-0 items-center gap-1 rounded-md border border-black/[0.08] bg-black/[0.04] pl-1.5 text-xs text-ink transition-colors hover:border-black/[0.14] dark:border-white/[0.09] dark:bg-white/[0.06] dark:hover:border-white/[0.16] ${
+            className={`group inline-flex h-[26px] min-w-0 items-center gap-1 rounded-md border border-editor-hairline bg-black/[0.04] pl-1.5 text-xs text-ink transition-colors hover:border-black/[0.14] dark:bg-white/[0.06] dark:hover:border-white/[0.16] ${
               onRemove ? 'pr-1' : 'pr-2'
             }`}
           >
@@ -174,7 +174,7 @@ export function AttachmentBar({
                 aria-label={t('common.remove')}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onRemove(a)}
-                className="grid size-[18px] shrink-0 place-items-center rounded text-ink-2 opacity-45 transition-all group-hover:opacity-75 hover:!opacity-100 hover:bg-black/[0.07] hover:text-ink dark:hover:bg-white/[0.1]"
+                className="grid size-[18px] shrink-0 place-items-center rounded text-ink-2 opacity-45 transition-[opacity,background-color,color] group-hover:opacity-75 hover:!opacity-100 hover:bg-black/[0.07] hover:text-ink dark:hover:bg-white/[0.1]"
               >
                 <IconX size={11} />
               </button>

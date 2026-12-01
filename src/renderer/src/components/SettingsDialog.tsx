@@ -347,7 +347,7 @@ export function SettingsDialog() {
               className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
             />
             {q && (
-              <button onClick={clearSearch} title={t('set.searchClear')} className="-mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ink-3 hover:bg-black/[0.06] hover:text-ink">
+              <button type="button" onClick={clearSearch} title={t('set.searchClear')} aria-label={t('set.searchClear')} className="-mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ink-3 hover:bg-black/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
                 <IconX size={11} />
               </button>
             )}
@@ -459,7 +459,7 @@ function Results({ hits, query, onClear, onOpen }: { hits: Item[]; query: string
 // ---- building blocks ------------------------------------------------------------------------
 
 const Group = ({ children }: { children: ReactNode }) => (
-  <div className="mb-5 divide-y divide-black/[0.06] overflow-hidden rounded-xl border border-black/[0.07] bg-surface-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">{children}</div>
+  <div className="mb-5 divide-y divide-black/[0.06] overflow-hidden rounded-xl border border-hairline bg-surface-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">{children}</div>
 )
 
 function Row({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children?: ReactNode }) {
@@ -950,8 +950,8 @@ function About() {
           </button>
         </div>
       </div>
-      <div className="mt-8 overflow-hidden rounded-xl border border-black/[0.07] bg-surface-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        <div className="flex h-10 items-center border-b border-black/[0.06] pr-2 pl-4">
+      <div className="mt-8 overflow-hidden rounded-xl border border-hairline bg-surface-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        <div className="flex h-10 items-center border-b border-hairline pr-2 pl-4">
           <span className="flex-1 text-[12.5px] font-medium text-ink-2">{t('about.env')}</span>
           <button className={btn + ' h-6 bg-transparent px-2 text-ink-2 hover:bg-fill'} onClick={() => void copy()} disabled={!info}>
             {copied ? <IconCheck size={13} className="text-ok" /> : <IconCopy size={13} />} {t('about.copyEnv')}

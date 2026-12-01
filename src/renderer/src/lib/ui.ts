@@ -5,14 +5,14 @@ import { t } from '../state/i18n'
 export const popover = 'rounded-xl border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]'
 
 export const desktopToolbarButton =
-  'no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md text-[12.5px] font-medium whitespace-nowrap text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] aria-pressed:bg-black/[0.07] aria-expanded:bg-black/[0.07] dark:aria-pressed:bg-white/[0.10] dark:aria-expanded:bg-white/[0.10]'
+  'no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md text-[12.5px] font-medium whitespace-nowrap text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] aria-pressed:bg-black/[0.07] aria-expanded:bg-black/[0.07] dark:aria-pressed:bg-white/[0.10] dark:aria-expanded:bg-white/[0.10] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent'
 
 export const underlineTab = (active: boolean) =>
   `no-drag flex h-full items-center gap-1 border-b-[1.5px] whitespace-nowrap text-[12px] ${active
     ? 'border-ink-2 font-medium text-ink' : 'border-transparent text-ink-2 hover:text-ink'}`
 
 export const gitFileStatusTone: Record<FileChange['status'], string> = {
-  M: 'text-[#896221] dark:text-[#d4a853]',
+  M: 'text-warn-muted',
   A: 'text-[#2f7d57] dark:text-[#63b286]',
   U: 'text-[#2f7d57] dark:text-[#63b286]',
   R: 'text-[#4a74a8] dark:text-[#7da5d4]',
@@ -88,7 +88,7 @@ export const isSignedIn = (p: ProfileState | undefined): boolean => !!p && (p.st
 /* ---- buttons ---------------------------------------------------------------- */
 
 const base =
-  'inline-flex items-center justify-center gap-1.5 font-medium select-none transition-all duration-150 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none'
+  'inline-flex items-center justify-center gap-1.5 font-medium select-none transition-[background-color,color,transform,opacity,box-shadow] duration-150 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
 /** Apple system-blue primary, subtle inner highlight. */
 export const btnPrimary = `${base} h-9 rounded-[10px] bg-accent px-4 text-[14px] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.25),0_1px_2px_rgba(0,122,255,0.3)] hover:bg-accent-hover`

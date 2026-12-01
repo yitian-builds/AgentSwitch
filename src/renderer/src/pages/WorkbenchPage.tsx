@@ -856,7 +856,7 @@ export function WorkbenchPage() {
         </div>
 
         <div
-          className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center transition-all duration-200 ease-out ${
+          className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center transition-[transform,opacity] duration-200 ease-out ${
             !atBottom && messages.length > 0 ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-90 opacity-0'
           }`}
           style={{ bottom: composerH + (thread?.pause || (!!driverP && (handoffNeeded || handoffReady || contextLong || contextCostly || contextCold)) ? 54 : 8) }}
@@ -867,7 +867,7 @@ export function WorkbenchPage() {
             tabIndex={!atBottom && messages.length > 0 ? 0 : -1}
             aria-label={t('wb.scrollToBottom')}
             title={t('wb.scrollToBottom')}
-            className={`flex h-8 w-8 items-center justify-center rounded-lg border border-editor-hairline bg-elevated text-ink-2 shadow-[0_4px_14px_rgba(0,0,0,0.12)] transition-all duration-150 hover:bg-fill hover:text-ink active:scale-95 ${
+            className={`flex h-8 w-8 items-center justify-center rounded-lg border border-editor-hairline bg-elevated text-ink-2 shadow-[0_4px_14px_rgba(0,0,0,0.12)] transition-[background-color,color,transform] duration-150 hover:bg-fill hover:text-ink active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
               !atBottom && messages.length > 0 ? 'pointer-events-auto' : 'pointer-events-none'
             }`}
           >
@@ -920,7 +920,7 @@ export function WorkbenchPage() {
         {!thread?.pause && (handoffNeeded || handoffReady) && driverP && (
           <div className="pointer-events-none absolute inset-x-0 z-20 px-8" style={{ bottom: composerH - 8 }}>
             {handoffReady ? (
-              <div className="pointer-events-auto mx-auto flex max-w-[820px] items-center gap-2.5 rounded-2xl bg-info-soft px-4 py-2.5 text-[13px] text-info shadow-[0_0_0_1px_rgba(0,102,214,0.22),0_8px_24px_rgba(0,0,0,0.06)]">
+              <div className="pointer-events-auto mx-auto flex max-w-[820px] items-center gap-2.5 rounded-xl bg-info-soft px-4 py-2.5 text-[13px] text-info shadow-[0_0_0_1px_rgba(0,102,214,0.22),0_8px_24px_rgba(0,0,0,0.06)]">
                 <IconCheck size={15} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate">
                   {tNode('wb.handoffReady', { name: <span className="font-semibold">{driverP.name}</span> })}
@@ -1049,7 +1049,7 @@ export function WorkbenchPage() {
         )}
         {contextCostly && thread && driverP && (
           <div className="pointer-events-none absolute inset-x-0 z-20 px-8" style={{ bottom: composerH - 8 }}>
-            <div className="pointer-events-auto mx-auto flex max-w-[820px] flex-wrap items-center gap-2.5 rounded-2xl bg-surface px-4 py-2 text-[13px] text-ink shadow-[0_0_0_1px_var(--ring),0_8px_24px_rgba(0,0,0,0.08)]">
+            <div className="pointer-events-auto mx-auto flex max-w-[820px] flex-wrap items-center gap-2.5 rounded-xl bg-surface px-4 py-2 text-[13px] text-ink shadow-[0_0_0_1px_var(--ring),0_8px_24px_rgba(0,0,0,0.08)]">
               <button
                 onClick={dismissCost}
                 className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
@@ -1070,7 +1070,7 @@ export function WorkbenchPage() {
         )}
         {thread?.pause && (
           <div className="pointer-events-none absolute inset-x-0 z-20 px-8" style={{ bottom: composerH - 8 }}>
-            <div className="pointer-events-auto mx-auto flex max-w-[820px] items-center gap-3 rounded-2xl bg-warn-soft px-4 py-3 text-[13px] text-warn shadow-[0_0_0_1px_rgba(255,159,10,0.35),0_8px_24px_rgba(0,0,0,0.08)]">
+            <div className="pointer-events-auto mx-auto flex max-w-[820px] items-center gap-3 rounded-xl bg-warn-soft px-4 py-3 text-[13px] text-warn shadow-[0_0_0_1px_rgba(255,159,10,0.35),0_8px_24px_rgba(0,0,0,0.08)]">
               <IconAlert size={16} className="shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className="font-semibold">{t('wb.needHuman')}</span> · {thread.pause.reason}
@@ -1416,7 +1416,7 @@ const UserText = memo(function UserText({ msg, onOpen }: { msg: UserMessage; onO
   return (
     <div className="min-w-0 max-w-full rounded-[20px] rounded-br-md bg-(--chat-user-bubble) text-[15px] leading-[1.7] text-white">
       {msg.quote?.excerpt && (
-        <div className="mx-2.5 mt-2.5 rounded-xl border-l-2 border-white/60 bg-black/15 px-3 py-1.5 text-[12px] leading-[1.5] text-white/90">
+        <div className="mx-2.5 mt-2.5 rounded-xl bg-black/15 px-3 py-1.5 text-[12px] leading-[1.5] text-white/90 ring-1 ring-white/20 ring-inset">
           <div className="font-medium text-white/80">{t('quote.from', { name: msg.quote.author })}</div>
           <div className="mt-0.5 line-clamp-3 whitespace-pre-wrap">{msg.quote.excerpt}</div>
         </div>
@@ -1684,7 +1684,7 @@ function AssistantBlock({ msg, fileExists, latest = false, onQuote, children }: 
             msg.activity.length === 0 && !standalonePermissions?.length && !(msg.thinking && !msg.thinking.endedAt) && (
               <div className="flex h-6 items-center gap-1">
                 {[0, 1, 2].map((i) => (
-                  <span key={i} className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-3" style={{ animationDelay: `${i * 160}ms` }} />
+                  <span key={i} className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-3 motion-reduce:animate-none" style={{ animationDelay: `${i * 160}ms` }} />
                 ))}
               </div>
             )
@@ -1973,7 +1973,7 @@ function QueuedMessages({ thread, confirmBusy }: { thread: Thread; confirmBusy: 
   const [edit, setEdit] = useState<{ id: string; text: string } | null>(null)
   const action = 'rounded-md px-2 py-1 text-ink-2 hover:bg-fill hover:text-ink disabled:opacity-50'
   return (
-    <section aria-label={t('wb.queueHeading')} className="mb-2 rounded-2xl bg-surface px-3 py-2 text-[13px] text-ink ring-1 ring-[var(--ring)]">
+    <section aria-label={t('wb.queueHeading')} className="mb-2 rounded-xl bg-surface px-3 py-2 text-[13px] text-ink ring-1 ring-[var(--ring)]">
       <div className="flex flex-wrap items-center gap-1">
         <span className="mr-auto flex items-center gap-2 px-1 font-medium">
           <IconClock size={14} /> {t('wb.queueHeading')}
@@ -2083,7 +2083,7 @@ function TaskSummaryBar({ thread }: { thread: Thread | null }) {
 
   if (!threadId || !summary || !summaryText || busy || paused || dismissedThreadId || revealed?.threadId !== threadId || revealed.idleSince !== idleSince) return null
   return (
-    <div className="mb-2 flex items-center gap-2.5 rounded-2xl bg-surface px-4 py-2 text-[13px] text-ink shadow-[0_0_0_1px_var(--ring),0_8px_24px_rgba(0,0,0,0.08)]">
+    <div className="mb-2 flex items-center gap-2.5 rounded-xl bg-surface px-4 py-2 text-[13px] text-ink shadow-[0_0_0_1px_var(--ring),0_8px_24px_rgba(0,0,0,0.08)]">
       <div className="min-w-0 flex-1" role="status">
         <span className="font-semibold">{t('wb.taskSummaryTitle')}</span>
         <span className="block wrap-break-word text-ink-2">{summaryText}</span>
@@ -2977,7 +2977,7 @@ function Composer({
           }}
         >
           {quote && (
-            <div className="mx-3.5 mt-3 flex shrink-0 items-start gap-2.5 rounded-xl border-l-2 border-accent bg-fill/75 px-3 py-2 text-[12px] text-ink-2">
+            <div className="mx-3.5 mt-3 flex shrink-0 items-start gap-2.5 rounded-xl border border-hairline bg-fill/75 px-3 py-2 text-[12px] text-ink-2">
               <IconQuote size={13} className="mt-0.5 shrink-0 text-accent" />
               <div className="min-w-0 flex-1">
                 <div className="font-medium text-ink">{t('quote.replyingTo', { name: quote.author })}</div>
@@ -3152,15 +3152,17 @@ function Composer({
               )}
             </button>
             {busy && (
-              <button onClick={onStop} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-ink text-canvas transition-transform active:scale-95" title={t('common.stop')}>
+              <button type="button" onClick={onStop} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-ink text-canvas transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" title={t('common.stop')} aria-label={t('common.stop')}>
                 <IconStop size={14} />
               </button>
             )}
             <button
+              type="button"
               onClick={doSend}
               disabled={!canSend}
-              className={`flex h-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-accent text-white shadow-[0_1px_2px_rgba(0,122,255,0.35)] transition-all hover:bg-accent-hover active:scale-95 disabled:text-ink-3 disabled:shadow-none ${busy ? 'gap-1.5 px-3 text-[13px] font-medium disabled:bg-fill' : 'w-8 disabled:bg-black/[0.08]'}`}
+              className={`flex h-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-accent text-white shadow-[0_1px_2px_rgba(0,122,255,0.35)] transition-[background-color,color,transform,box-shadow] hover:bg-accent-hover active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:text-ink-3 disabled:shadow-none ${busy ? 'gap-1.5 px-3 text-[13px] font-medium disabled:bg-fill' : 'w-8 disabled:bg-black/[0.08]'}`}
               title={t(busy ? 'wb.queueHint' : 'wb.sendHint', { key: sendKeys(sendKey).send })}
+              aria-label={t(busy ? 'wb.queueHint' : 'wb.sendHint', { key: sendKeys(sendKey).send })}
             >
               {busy ? <><IconClock size={15} className="shrink-0" /> {t('wb.queueSend')}</> : <IconArrowUp size={17} strokeWidth={2.2} />}
             </button>

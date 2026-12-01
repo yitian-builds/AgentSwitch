@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { createPortal } from 'react-dom'
 import { KINDS, installSessionId, type ProfileKind, type ProfileState } from '@shared/types'
 import { canUseOAuthLogin, getProviderCapabilities } from '@shared/providerCapabilities'
 import { useApp } from '../state/AppContext'
+import { useLayer } from '../lib/escStack'
+import { clampAnchoredPopoverPosition } from '../lib/floatingPosition'
 import { ENGINE_TONE, KIND_META } from '../lib/ui'
 import { KindAvatar } from '../components/common'
 import { ChangeKeyModal } from '../components/dialogs'
@@ -14,13 +17,13 @@ import { t } from '../state/i18n'
 import { DialogHeader } from '../components/PageDialog'
 
 /** macOS card material: white, hairline border, barely-there shadow. */
-const CARD = 'rounded-xl border border-black/[0.07] bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
+const CARD = 'rounded-xl border border-hairline bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
 const btnSolid =
-  'inline-flex h-7 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-accent-hover disabled:pointer-events-none disabled:opacity-40'
+  'inline-flex h-7 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-40'
 const btnText =
-  'inline-flex h-7 items-center rounded-lg px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink disabled:pointer-events-none disabled:opacity-40'
+  'inline-flex h-7 items-center rounded-lg px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-40'
 const btnIcon =
-  'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-3 transition-colors hover:bg-black/[0.05] hover:text-ink active:bg-black/[0.08] disabled:pointer-events-none disabled:opacity-40'
+  'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-3 transition-colors hover:bg-black/[0.05] hover:text-ink active:bg-black/[0.08] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-40'
 
 /** One grid for every account row on the page: identity | model | permissions | actions — columns line up across cards. */
 const ROW_GRID = 'grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-2 @[610px]:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_auto_auto]'
@@ -155,7 +158,7 @@ function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: 
   return (
     <section ref={ref} hidden={hidden} className={`${CARD} transition-shadow duration-300 ${flash ? 'ring-4 ring-orange/25' : ''}`}>
       {/* CLI title bar */}
-      <div className="flex h-[52px] items-center gap-3 rounded-t-xl border-b border-black/[0.06] bg-surface-2/80 pr-3 pl-4">
+      <div className="flex h-[52px] items-center gap-3 rounded-t-xl border-b border-hairline bg-surface-2/80 pr-3 pl-4">
         <KindAvatar kind={kind} size={26} />
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
           <span className={`shrink-0 text-[14px] font-semibold ${ENGINE_TONE[kind].text}`}>{meta.cli}</span>
@@ -194,7 +197,7 @@ function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: 
             </button>
           </>
         )}
-        <button className={btnIcon} onClick={() => openCliConfig(kind)} title={t('eng.cliSettings')}>
+        <button type="button" className={btnIcon} onClick={() => openCliConfig(kind)} title={t('eng.cliSettings')} aria-label={t('eng.cliSettings')}>
           <IconGear size={16} strokeWidth={1.6} />
         </button>
       </div>
@@ -216,8 +219,9 @@ function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: 
       )}
 
       <button
+        type="button"
         onClick={() => openAddAccount(kind)}
-        className="flex h-10 w-full items-center gap-2 rounded-b-xl border-t border-black/[0.05] px-4 text-left text-[12.5px] font-medium text-ink-3 transition-colors hover:bg-black/[0.02] hover:text-accent active:bg-black/[0.04]"
+        className="flex h-10 w-full items-center gap-2 rounded-b-xl border-t border-hairline px-4 text-left text-[12.5px] font-medium text-ink-3 transition-colors hover:bg-black/[0.02] hover:text-accent active:bg-black/[0.04]"
       >
         <span className="text-[15px] leading-none">+</span>
         {t('eng.addAccount', { name: meta.name })}
@@ -327,7 +331,7 @@ function AccountRow({ account: a, cliReady }: { account: ProfileState; cliReady:
             {t('apikey.change')}
           </button>
         ) : a.loggedIn ? (
-          <button className={btnIcon} onClick={() => openConfig(a.id)} title={t('eng.accountSettings')}>
+          <button type="button" className={btnIcon} onClick={() => openConfig(a.id)} title={t('eng.accountSettings')} aria-label={t('eng.accountSettings')}>
             <IconSliders size={15} />
           </button>
         ) : !oauth ? (
@@ -360,28 +364,77 @@ function AccountRow({ account: a, cliReady }: { account: ProfileState; cliReady:
 
 function RowMenu({ items }: { items: { label: string; run: () => void; destructive?: boolean; disabled?: boolean }[] }) {
   const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<CSSProperties>({})
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const close = useCallback(() => setOpen(false), [])
+  useLayer({ onEsc: close, onClose: close, active: open })
+
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current || !menuRef.current) return
+    const anchor = triggerRef.current.getBoundingClientRect()
+    const clamped = clampAnchoredPopoverPosition({
+      anchor,
+      popoverWidth: menuRef.current.offsetWidth,
+      popoverHeight: menuRef.current.scrollHeight,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      placement: 'bottom-end',
+      gap: 6,
+      margin: 8
+    })
+    setPos({ left: clamped.left, top: clamped.top, maxHeight: clamped.maxHeight })
+  }, [open, items.length])
+
   useEffect(() => {
     if (!open) return
-    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
-    window.addEventListener('mousedown', close)
-    return () => window.removeEventListener('mousedown', close)
-  }, [open])
+    const onDown = (e: PointerEvent) => {
+      if (e.target instanceof Node && !triggerRef.current?.contains(e.target) && !menuRef.current?.contains(e.target)) close()
+    }
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) return
+      close()
+    }
+    document.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('resize', close)
+    window.addEventListener('scroll', onScroll, true)
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', onScroll, true)
+    }
+  }, [open, close])
+
   return (
-    <div ref={ref} className="relative flex justify-end">
-      <button className={btnIcon + ` ${open ? 'bg-black/[0.05] text-ink' : ''}`} onClick={() => setOpen((o) => !o)} title={t('common.more')}>
+    <div className="relative flex justify-end">
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={t('common.more')}
+        className={btnIcon + ` ${open ? 'bg-black/[0.05] text-ink' : ''}`}
+        onClick={() => setOpen((o) => !o)}
+        title={t('common.more')}
+      >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
           <circle cx="5.5" cy="12" r="1.6" />
           <circle cx="12" cy="12" r="1.6" />
           <circle cx="18.5" cy="12" r="1.6" />
         </svg>
       </button>
-      {open && (
-        <div role="menu" className="absolute top-9 right-0 z-20 w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] rounded-xl border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
+      {open && createPortal(
+        <div
+          ref={menuRef}
+          role="menu"
+          style={pos}
+          className="fixed z-[70] w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-xl border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]"
+        >
           {items.map((it, i) => (
             <div key={it.label}>
               {it.destructive && i > 0 && <div className="mx-2 my-1 h-px bg-hairline" />}
               <button
+                type="button"
                 role="menuitem"
                 title={it.label}
                 disabled={it.disabled}
@@ -395,7 +448,8 @@ function RowMenu({ items }: { items: { label: string; run: () => void; destructi
               </button>
             </div>
           ))}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

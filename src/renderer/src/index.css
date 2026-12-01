@@ -32,6 +32,7 @@
  * appearance / macOS, see state/theme.ts) swaps them for the macOS dark palette.
  */
 :root {
+  color-scheme: light;
   --engine-claude: #a7472c;
   --engine-claude-soft: rgb(217 119 87 / 0.12);
   --engine-codex: #087258;
@@ -81,6 +82,7 @@
   --ok: #1a7f45;
   --ok-soft: #e6f6ec;
   --warn: #a05a00;
+  --warn-muted: #896221;
   --warn-soft: #fff4e0;
   --danger: #d70015;
   --danger-soft: #fdecec;
@@ -97,6 +99,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --engine-claude: #e58a6c;
   --engine-claude-soft: rgb(217 119 87 / 0.16);
   --engine-codex: #34d399;
@@ -138,6 +141,7 @@
   --ok: #30d158;
   --ok-soft: rgba(48, 209, 88, 0.14);
   --warn: #ffb340;
+  --warn-muted: #d4a853;
   --warn-soft: rgba(255, 159, 10, 0.14);
   --danger: #ff6961;
   --danger-soft: rgba(255, 69, 58, 0.16);
@@ -179,6 +183,7 @@
   --color-ok: var(--ok);
   --color-ok-soft: var(--ok-soft);
   --color-warn: var(--warn);
+  --color-warn-muted: var(--warn-muted);
   --color-warn-soft: var(--warn-soft);
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
@@ -190,10 +195,6 @@
   --color-muted-dot: var(--muted-dot);
   /* black/[x] fills, borders and dividers flip to white tints in dark mode */
   --color-black: var(--tint);
-
-  --color-claude: #d97757;
-  --color-gemini: #4285f4;
-  --color-codex: #10a37f;
 }
 
 @theme inline {
@@ -252,7 +253,7 @@ label {
   /* white content card: hairline ring + soft layered shadow, no hard border */
   .card {
     background: var(--surface);
-    border-radius: 16px;
+    border-radius: 12px;
     box-shadow:
       0 0 0 1px var(--ring),
       0 2px 8px rgba(0, 0, 0, 0.04),

@@ -282,7 +282,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
           </div>
         ))}
         {archivedThreads.length > 0 && (
-          <div className="mt-2 border-t border-black/[0.05] pt-2 dark:border-white/[0.06]">
+          <div className="mt-2 border-t border-hairline pt-2">
             <button
               onClick={() => setArchivedOpen((o) => !o)}
               className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] font-medium text-ink-3 transition-colors hover:bg-black/[0.04] hover:text-ink-2 dark:hover:bg-white/[0.05]"

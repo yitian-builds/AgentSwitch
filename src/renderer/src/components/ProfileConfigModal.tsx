@@ -150,7 +150,7 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
           <div className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{profile.name}</div>
           <div className="min-w-0 text-[13px] break-words [overflow-wrap:anywhere] text-ink-2">{t('cfg.subtitle', { cli: KIND_META[profile.kind].cli })}{profile.imported ? t('cfg.imported') : ''}</div>
         </div>
-        <button className="rounded-full p-1.5 text-ink-3 hover:bg-fill hover:text-ink" onClick={onClose}>
+        <button type="button" className="rounded-full p-1.5 text-ink-3 hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" onClick={onClose} title={t('common.close')} aria-label={t('common.close')}>
           <IconX size={16} />
         </button>
       </div>
@@ -203,7 +203,7 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
             <Field label={t('cfg.dir')}>
               <div className="flex gap-2">
                 <input className={mono} value={form.configDir} readOnly />
-                <button className={btnGhost + ' shrink-0'} onClick={() => void window.agentswitch.sys.openPath(profile.resolvedConfigDir)} title={t('common.showInFinder')}>
+                <button type="button" className={btnGhost + ' shrink-0'} onClick={() => void window.agentswitch.sys.openPath(profile.resolvedConfigDir)} title={t('common.showInFinder')} aria-label={t('common.showInFinder')}>
                   <IconFolder size={16} />
                 </button>
               </div>
@@ -215,10 +215,10 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
         <Field label={t('cfg.dir')} hint={dirHint(profile.kind)}>
           <div className="flex gap-2">
             <input className={mono} value={form.configDir} onChange={(e) => set('configDir', e.target.value)} />
-            <button className={btnSecondary + ' shrink-0'} onClick={() => void pick()}>
+            <button type="button" className={btnSecondary + ' shrink-0'} onClick={() => void pick()}>
               {t('common.chooseEllipsis')}
             </button>
-            <button className={btnGhost + ' shrink-0'} onClick={() => void window.agentswitch.sys.openPath(profile.resolvedConfigDir)} title={t('common.showInFinder')}>
+            <button type="button" className={btnGhost + ' shrink-0'} onClick={() => void window.agentswitch.sys.openPath(profile.resolvedConfigDir)} title={t('common.showInFinder')} aria-label={t('common.showInFinder')}>
               <IconFolder size={16} />
             </button>
           </div>

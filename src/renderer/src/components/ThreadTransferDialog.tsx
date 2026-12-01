@@ -106,7 +106,7 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
             <h3 className="text-[15px] font-semibold text-ink">{t('xfer.exportTitle')}</h3>
             <p className="mt-0.5 text-[12px] text-ink-3">{t('xfer.exportDesc')}</p>
           </div>
-          <button onClick={close} disabled={busy} className="grid h-7 w-7 place-items-center rounded-lg text-ink-3 hover:bg-black/[0.06] hover:text-ink" title={t('common.close')}>
+          <button type="button" onClick={close} disabled={busy} className="grid h-7 w-7 place-items-center rounded-lg text-ink-3 hover:bg-black/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" title={t('common.close')} aria-label={t('common.close')}>
             <IconX size={14} />
           </button>
         </div>
@@ -275,7 +275,7 @@ export function ImportThreadsDialog({ preview, onClose, onImport }: {
               {filePath} · {fmtDate(bundle.exportedAt)} · {kind === 'zip' && manifest ? t('xfer.archiveAttachments', { n: manifest.attachments.packedCount }) : t('xfer.legacyJson')}
             </p>
           </div>
-          <button onClick={onClose} className="grid h-7 w-7 place-items-center rounded-lg text-ink-3 hover:bg-black/[0.06] hover:text-ink" title={t('common.close')}>
+          <button type="button" onClick={onClose} className="grid h-7 w-7 place-items-center rounded-lg text-ink-3 hover:bg-black/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" title={t('common.close')} aria-label={t('common.close')}>
             <IconX size={14} />
           </button>
         </div>

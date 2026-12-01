@@ -134,7 +134,7 @@ export function LoginModal({ profileId }: { profileId: ProfileId }) {
           <div className="text-[20px] leading-6 font-semibold tracking-tight text-ink">{t('login.title', { name: profile.name })}</div>
           <div className="mt-1 text-[14px] text-ink-2">{t('login.subtitle')}</div>
         </div>
-        <button className="rounded-full p-1.5 text-ink-3 transition-colors hover:bg-fill hover:text-ink" onClick={cancel} title={t('common.cancel')}>
+        <button type="button" className="rounded-full p-1.5 text-ink-3 transition-colors hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" onClick={cancel} title={t('common.cancel')} aria-label={t('common.cancel')}>
           <IconX size={16} />
         </button>
       </div>

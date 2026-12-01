@@ -1,4 +1,5 @@
 import { useApp } from '../state/AppContext'
+import { t } from '../state/i18n'
 import { IconAlert, IconCheck, IconX } from './icons'
 
 const ICON = {
@@ -27,29 +28,41 @@ const ICON = {
 export function Toasts() {
   const { toasts, dismissToast } = useApp()
   return (
-    <div className="pointer-events-none fixed top-[68px] right-5 z-[60] flex w-fit min-w-[320px] max-w-[min(460px,calc(100vw-32px))] flex-col gap-2.5">
-      {toasts.map((t) => (
+    <div
+      role="region"
+      aria-live="polite"
+      className="pointer-events-none fixed top-[68px] right-5 z-[60] flex w-fit min-w-[320px] max-w-[min(460px,calc(100vw-32px))] flex-col gap-2.5"
+    >
+      {toasts.map((toast) => (
         <div
-          key={t.id}
+          key={toast.id}
+          role={toast.kind === 'error' ? 'alert' : 'status'}
           className="pointer-events-auto flex items-start gap-3 rounded-xl border border-editor-hairline bg-elevated px-4 py-3.5 shadow-[0_10px_30px_rgba(0,0,0,0.12)]"
         >
-          {ICON[t.kind]}
+          {ICON[toast.kind]}
           <div className="min-w-0 flex-1 pt-0.5">
-            <div className="text-[14px] leading-5 font-semibold break-words [overflow-wrap:anywhere] text-ink">{t.title}</div>
-            {t.desc && <div className="mt-0.5 max-h-48 overflow-y-auto text-[13px] leading-relaxed break-words [overflow-wrap:anywhere] whitespace-pre-wrap text-ink-2">{t.desc}</div>}
-            {t.action && (
+            <div className="text-[14px] leading-5 font-semibold break-words [overflow-wrap:anywhere] text-ink">{toast.title}</div>
+            {toast.desc && <div className="mt-0.5 max-h-48 overflow-y-auto text-[13px] leading-relaxed break-words [overflow-wrap:anywhere] whitespace-pre-wrap text-ink-2">{toast.desc}</div>}
+            {toast.action && (
               <button
-                className="mt-1.5 text-[13px] font-medium text-accent hover:text-accent-hover"
+                type="button"
+                className="mt-1.5 text-[13px] font-medium text-accent hover:text-accent-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                 onClick={() => {
-                  t.action!.run()
-                  dismissToast(t.id)
+                  toast.action!.run()
+                  dismissToast(toast.id)
                 }}
               >
-                {t.action.label}
+                {toast.action.label}
               </button>
             )}
           </div>
-          <button className="mt-0.5 rounded-full p-1 text-ink-3 hover:bg-black/[0.05] hover:text-ink" onClick={() => dismissToast(t.id)}>
+          <button
+            type="button"
+            title={t('common.close')}
+            aria-label={t('common.close')}
+            className="mt-0.5 rounded-full p-1 text-ink-3 hover:bg-black/[0.05] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+            onClick={() => dismissToast(toast.id)}
+          >
             <IconX size={13} />
           </button>
         </div>

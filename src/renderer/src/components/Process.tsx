@@ -96,7 +96,7 @@ export function ThinkingCard({ t: th, live }: { t: Thinking; live: boolean }) {
         )}
       </button>
       {open && text && (
-        <div className="mt-1 max-h-80 overflow-y-auto rounded-xl border-l-2 border-black/[0.08] bg-black/[0.025] px-3 py-2 text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink-3 select-text">
+        <div className="mt-1 max-h-80 overflow-y-auto rounded-xl border border-hairline bg-black/[0.025] px-3 py-2 text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink-3 select-text">
           {text}
         </div>
       )}
@@ -219,6 +219,7 @@ function CopyButton({ text, dark }: { text: string; dark?: boolean }) {
   const [done, setDone] = useState(false)
   return (
     <button
+      type="button"
       onClick={(e) => {
         e.stopPropagation()
         void window.agentswitch.sys.copy(text)
@@ -227,6 +228,7 @@ function CopyButton({ text, dark }: { text: string; dark?: boolean }) {
       }}
       className={`flex h-5 items-center gap-1 rounded px-1.5 text-[11px] ${dark ? 'text-white/50 hover:bg-white/10 hover:text-white/90' : 'text-ink-3 hover:bg-black/[0.06] hover:text-ink'}`}
       title={t('common.copy')}
+      aria-label={t('common.copy')}
     >
       {done ? <IconCheck size={11} /> : <IconCopy size={11} />}
     </button>
@@ -236,7 +238,7 @@ function CopyButton({ text, dark }: { text: string; dark?: boolean }) {
 export function DiffView({ diff }: { diff: string }) {
   const lines = diff.replace(/\n$/, '').split('\n')
   return (
-    <div className="overflow-hidden rounded-lg border border-black/[0.06] bg-surface">
+    <div className="overflow-hidden rounded-lg border border-hairline bg-surface">
       <div className="max-h-80 overflow-auto py-1 font-mono text-[11.5px] leading-[18px]">
         {lines.map((l, i) => {
           if (l.startsWith('---') || l.startsWith('+++'))
@@ -289,8 +291,8 @@ function TerminalView({ a }: { a: Activity }) {
 
 function Block({ label, text }: { label: string; text: string }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-black/[0.06] bg-surface">
-      <div className="flex items-center border-b border-black/[0.05] px-3 py-1 text-[11px] text-ink-3">
+    <div className="overflow-hidden rounded-lg border border-hairline bg-surface">
+      <div className="flex items-center border-b border-hairline px-3 py-1 text-[11px] text-ink-3">
         <span className="flex-1">{label}</span>
         <CopyButton text={text} />
       </div>
@@ -357,7 +359,7 @@ function OthersRow({ others }: { others: { kind: string; payload: string }[] }) 
   const [open, setOpen] = useState(false)
   const [pick, setPick] = useState<number | null>(null)
   return (
-    <div className="mt-1 border-t border-black/[0.05] pt-1">
+    <div className="mt-1 border-t border-hairline pt-1">
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2 rounded-md px-1.5 py-[3px] text-left text-[12px] text-ink-3 hover:bg-black/[0.035]">
         <span className="w-3.5" />
         <span className="flex-1">{t('proc.others', { n: others.length })}</span>
@@ -417,7 +419,7 @@ export function ActivityBar({ items, others, permissions, live, openSeq = 0 }: {
         <IconChevronDown size={13} className={`shrink-0 text-ink-3 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
       {open && (
-        <div className="border-t border-black/[0.05] px-1.5 py-1.5">
+        <div className="border-t border-hairline px-1.5 py-1.5">
           {items.map((a, i) => (
             <ActivityRow key={a.id ?? i} a={a} permissions={a.id ? permissions?.filter((p) => p.activityId === a.id) : undefined} />
           ))}

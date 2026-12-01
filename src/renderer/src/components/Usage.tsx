@@ -35,7 +35,7 @@ import { RequestLogView } from './RequestLogView'
 import { SevenDayQuotaDetails } from './SevenDayQuotaDetails'
 
 const STALE = 6 * 3600_000
-const CARD = 'rounded-xl border border-black/[0.07] bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
+const CARD = 'rounded-xl border border-hairline bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
 const PRICE_TOOL_BUTTON = 'inline-flex h-7 items-center gap-1 rounded-lg bg-fill px-2.5 text-[12px] font-medium text-ink-2 hover:bg-fill-hover hover:text-ink disabled:opacity-60'
 const STICKY_HEAD = 'text-[11.5px] text-ink-3 [&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-surface-2 [&_th]:shadow-[inset_0_-1px_var(--hairline)]'
 
@@ -103,7 +103,7 @@ export function QuotaMeter({ kind, label, w, stale, title, forecast }: {
         <span className="min-w-0 shrink-0 truncate">{reset}</span>
         {inline && (
           <span className={`min-w-0 truncate text-right ${estimate?.status === 'will_deplete'
-            ? 'font-medium text-[#896221] dark:text-[#d4a853]' : 'text-ink-3'}`}>{inline}</span>
+            ? 'font-medium text-warn-muted' : 'text-ink-3'}`}>{inline}</span>
         )}
       </span>
     </>
@@ -215,7 +215,7 @@ function QuotaGroupSegmentedControl({
             aria-selected={selected}
             title={formatQuotaGroupTooltip(g, { isDefault, limited: groupLimited, fetchedAt })}
             onClick={() => onSelect(g.key)}
-            className={`inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] text-[11px] leading-none whitespace-nowrap transition-all ${
+            className={`inline-flex h-5 shrink-0 items-center gap-1 rounded-[5px] text-[11px] leading-none whitespace-nowrap transition-[background-color,color,box-shadow] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent ${
               dense ? 'px-1.5' : 'px-2'
             } ${
               selected
@@ -307,7 +307,7 @@ export function RefreshUsage({ onRefreshed }: { onRefreshed?: () => void }) {
         onClick={() => void run()}
         disabled={busy}
         title={probeClaude ? t('usage.refreshHintProbe') : t('usage.refreshHint')}
-        className="flex h-7 items-center gap-1.5 rounded-lg border border-black/[0.09] bg-surface px-2.5 text-[12.5px] font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-black/[0.035] active:bg-black/[0.06] disabled:opacity-60"
+        className="flex h-7 items-center gap-1.5 rounded-lg border border-editor-hairline bg-surface px-2.5 text-[12.5px] font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-black/[0.035] active:bg-black/[0.06] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:opacity-60"
       >
         {busy || backfill ? <Spinner size={12} /> : <IconRefresh size={13} />}
         {busy ? t('usage.refreshing') : t('usage.refresh')}
@@ -699,7 +699,7 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
               </div>
             </div>
           </div>
-          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-black/[0.06] pt-2 text-[11px] dark:border-white/[0.08]">
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-hairline pt-2 text-[11px]">
             <span className="min-w-0 truncate text-ink-3 tabular-nums">
               {keyCheck?.status === 'unsupported'
                 ? t('usage.geminiKeyUnsupported')
@@ -1122,7 +1122,7 @@ function ModelTable({
                 const isCustom = p?.source === 'custom' || !!customPrices[key]
                 const canEdit = !isUnidentifiedModel(model)
                 return (
-                  <tr key={model} className="border-b border-black/[0.05] last:border-0">
+                  <tr key={model} className="border-b border-hairline last:border-0">
                     <td className="px-4 py-2.5">
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span className={`wrap-anywhere text-[12px] text-ink ${canEdit ? 'font-mono' : ''}`}>{modelLabel(model)}</span>
@@ -1408,7 +1408,7 @@ export function UsageView({ onClose, refreshToken = 0 }: { onClose?: () => void;
                     {profiles.map((p) => {
                       const u = byAccount.get(p.id)
                       return (
-                        <tr key={p.id} className="border-b border-black/[0.05] last:border-0">
+                        <tr key={p.id} className="border-b border-hairline last:border-0">
                           <td className="px-4 py-3">
                             <div className="flex items-center gap-2.5">
                               <ProfileAvatar profile={p} size={22} />

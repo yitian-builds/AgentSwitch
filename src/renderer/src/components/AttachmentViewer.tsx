@@ -112,11 +112,11 @@ function TextView({ a, projectDir, onClose, onRebindProject, revision = 0 }: Vie
               </button>
             </>
           )}
-          <button onClick={onClose} className="flex h-7 w-7 items-center justify-center rounded-full text-ink-3 hover:bg-black/[0.06] hover:text-ink" title={t('common.close')}>
+          <button type="button" onClick={onClose} className="flex h-7 w-7 items-center justify-center rounded-full text-ink-3 hover:bg-black/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" title={t('common.close')} aria-label={t('common.close')}>
             <IconX size={14} />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
           {failed ? (
             <div className="px-5 py-5">
               <MissingFile name={a.name} relativePath={a.relativePath} path={a.path ?? a.fallbackPath}

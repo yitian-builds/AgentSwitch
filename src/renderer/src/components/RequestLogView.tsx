@@ -227,9 +227,9 @@ function statusBadgeClass(code: number): string {
   return 'bg-danger-soft text-danger'
 }
 
-const CARD = 'rounded-xl border border-black/[0.07] bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
+const CARD = 'rounded-xl border border-hairline bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
 const SELECT_CLS =
-  'h-7 rounded-lg border border-black/[0.09] bg-surface px-2.5 pr-7 text-[12px] font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.03)] outline-none hover:bg-black/[0.02] focus:border-accent dark:border-white/[0.12]'
+  'h-7 rounded-lg border border-editor-hairline bg-surface px-2.5 pr-7 text-[12px] font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.03)] outline-none hover:bg-black/[0.02] focus:border-accent focus-visible:ring-2 focus-visible:ring-accent/35'
 
 function useOutsideClose(open: boolean, close: () => void) {
   const ref = useRef<HTMLDivElement>(null)
@@ -282,7 +282,7 @@ function RequestLogDetail({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/25"
+      className="fixed inset-0 z-50 flex justify-end bg-(--scrim)"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
@@ -292,7 +292,7 @@ function RequestLogDetail({
         role="dialog"
         aria-modal="true"
         aria-label={t('reqLog.detailTitle')}
-        className="flex h-full w-[440px] max-w-[92vw] flex-col border-l border-black/[0.08] bg-surface shadow-[0_0_32px_rgba(0,0,0,0.18)] dark:border-white/[0.1]"
+        className="flex h-full w-[440px] max-w-[92vw] flex-col border-l border-editor-hairline bg-surface shadow-[0_0_32px_rgba(0,0,0,0.18)]"
       >
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2">
@@ -306,15 +306,16 @@ function RequestLogDetail({
             ref={closeButton}
             type="button"
             onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-full text-ink-3 hover:bg-black/[0.06] hover:text-ink"
+            className="flex h-7 w-7 items-center justify-center rounded-full text-ink-3 hover:bg-black/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
             title={t('common.close')}
+            aria-label={t('common.close')}
           >
             <IconX size={15} />
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4 text-[12.5px]">
-          <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 rounded-xl border border-black/[0.06] bg-canvas/70 p-3.5">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4 text-[12.5px]">
+          <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 rounded-xl border border-hairline bg-canvas/70 p-3.5">
             <div>
               <div className="text-[11px] text-ink-3">{t('reqLog.col.time')}</div>
               <div className="mt-0.5 font-mono text-ink tabular-nums">{fmtFullDateTime(entry.timestamp)}</div>
@@ -352,7 +353,7 @@ function RequestLogDetail({
           </div>
 
           {(entry.projectDir || entry.threadId) && (
-            <div className="space-y-2 rounded-xl border border-black/[0.06] bg-canvas/70 p-3.5">
+            <div className="space-y-2 rounded-xl border border-hairline bg-canvas/70 p-3.5">
               {entry.projectDir && (
                 <div>
                   <div className="text-[11px] text-ink-3">{t('reqLog.detailProject')}</div>
@@ -373,7 +374,7 @@ function RequestLogDetail({
                     <button
                       type="button"
                       onClick={() => onJumpThread(thread.id)}
-                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-black/[0.09] bg-surface px-2.5 text-[11.5px] font-medium text-ink hover:bg-black/[0.04]"
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-editor-hairline bg-surface px-2.5 text-[11.5px] font-medium text-ink hover:bg-black/[0.04]"
                     >
                       <IconExternal size={12} /> {t('reqLog.jumpToThread')}
                     </button>
@@ -397,7 +398,7 @@ function RequestLogDetail({
                 [t('reqLog.col.duration'), fmtLatency(entry.durationMs)],
                 [t('reqLog.col.speed'), fmtSpeed(entry.tokensPerSecond)]
               ].map(([label, val]) => (
-                <div key={label} className="rounded-lg border border-black/[0.06] bg-canvas/70 px-2.5 py-2">
+                <div key={label} className="rounded-lg border border-hairline bg-canvas/70 px-2.5 py-2">
                   <div className="text-[10.5px] text-ink-3">{label}</div>
                   <div className="mt-0.5 font-mono text-[12.5px] font-medium text-ink tabular-nums">{val}</div>
                 </div>
@@ -429,11 +430,11 @@ function RequestLogDetail({
               )}
             </div>
             {rawJson ? (
-              <pre className="max-h-64 overflow-auto rounded-xl border border-black/[0.06] bg-canvas p-3 font-mono text-[11px] leading-relaxed text-ink-2 select-text">
+              <pre className="max-h-64 overflow-auto rounded-xl border border-hairline bg-canvas p-3 font-mono text-[11px] leading-relaxed text-ink-2 select-text">
                 {rawJson}
               </pre>
             ) : (
-              <div className="rounded-xl border border-black/[0.06] bg-canvas/60 px-3 py-2.5 text-[12px] text-ink-3">
+              <div className="rounded-xl border border-hairline bg-canvas/60 px-3 py-2.5 text-[12px] text-ink-3">
                 {t('reqLog.noRawUsage')}
               </div>
             )}
@@ -689,10 +690,10 @@ export function RequestLogView({
           <button
             type="button"
             onClick={() => setColMenuOpen((o) => !o)}
-            className={`flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors ${
+            className={`flex h-7 items-center gap-1.5 rounded-lg border border-editor-hairline px-2.5 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent ${
               colMenuOpen
-                ? 'border-black/[0.16] bg-black/[0.04] text-ink dark:border-white/[0.18] dark:bg-white/[0.06]'
-                : 'border-black/[0.09] bg-surface text-ink-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:text-ink dark:border-white/[0.12]'
+                ? 'bg-black/[0.04] text-ink dark:bg-white/[0.06]'
+                : 'bg-surface text-ink-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:text-ink'
             }`}
           >
             <IconSliders size={12} />
@@ -769,7 +770,7 @@ export function RequestLogView({
                   <tr
                     key={entry.id}
                     onClick={() => setSelected(entry)}
-                    className="cursor-pointer border-b border-black/[0.05] transition-colors last:border-0 hover:bg-black/[0.025] dark:hover:bg-white/[0.04]"
+                    className="cursor-pointer border-b border-hairline transition-colors last:border-0 hover:bg-black/[0.025] dark:hover:bg-white/[0.04]"
                   >
                     <td
                       className="px-3 py-2 font-mono text-[12px] whitespace-nowrap text-ink-2 tabular-nums"
@@ -934,7 +935,7 @@ export function RequestLogView({
                 type="button"
                 disabled={page <= 1 || loading}
                 onClick={() => goToPage(page - 1)}
-                className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-black/[0.09] bg-surface px-2 text-[12px] font-medium text-ink-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-black/[0.03] hover:text-ink disabled:pointer-events-none disabled:opacity-45 dark:border-white/[0.12] dark:hover:bg-white/[0.06]"
+                className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-editor-hairline bg-surface px-2 text-[12px] font-medium text-ink-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-black/[0.03] hover:text-ink disabled:pointer-events-none disabled:opacity-45 dark:hover:bg-white/[0.06]"
               >
                 <IconChevronLeft size={12} />
                 <span>{t('reqLog.prevPage')}</span>
@@ -969,7 +970,7 @@ export function RequestLogView({
                 type="button"
                 disabled={page >= totalPages || loading}
                 onClick={() => goToPage(page + 1)}
-                className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-black/[0.09] bg-surface px-2 text-[12px] font-medium text-ink-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-black/[0.03] hover:text-ink disabled:pointer-events-none disabled:opacity-45 dark:border-white/[0.12] dark:hover:bg-white/[0.06]"
+                className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-editor-hairline bg-surface px-2 text-[12px] font-medium text-ink-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-black/[0.03] hover:text-ink disabled:pointer-events-none disabled:opacity-45 dark:hover:bg-white/[0.06]"
               >
                 <span>{t('reqLog.nextPage')}</span>
                 <IconChevronRight size={12} />
@@ -987,7 +988,7 @@ export function RequestLogView({
                   value={jumpInput}
                   onChange={(e) => setJumpInput(e.target.value.replace(/[^\d]/g, ''))}
                   placeholder={String(page)}
-                  className="h-7 w-12 rounded-lg border border-black/[0.09] bg-surface px-1.5 text-center font-mono text-[12px] text-ink tabular-nums shadow-[0_1px_2px_rgba(0,0,0,0.03)] outline-none focus:border-accent dark:border-white/[0.12]"
+                  className="h-7 w-12 rounded-lg border border-editor-hairline bg-surface px-1.5 text-center font-mono text-[12px] text-ink tabular-nums shadow-[0_1px_2px_rgba(0,0,0,0.03)] outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent/35"
                 />
               </form>
             )}

@@ -258,9 +258,11 @@ export function DebugDrawer({ visibleHeight }: { visibleHeight: string | number 
             {t('dbg.clear')}
           </button>
           <button
-            className="ml-0.5 shrink-0 rounded-md p-1.5 text-ink-3 hover:bg-black/[0.06] hover:text-ink dark:text-white/50 dark:hover:bg-white/10 dark:hover:text-white"
+            type="button"
+            className="ml-0.5 shrink-0 rounded-md p-1.5 text-ink-3 hover:bg-black/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent dark:text-white/50 dark:hover:bg-white/10 dark:hover:text-white"
             onClick={closeDrawer}
             title={t('common.collapse')}
+            aria-label={t('common.collapse')}
           >
             <IconX size={14} />
           </button>
