@@ -1433,7 +1433,7 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
   const managedHome = reasonix ? reasonixManagedProfilePath(cfg) : null
   let env: NodeJS.ProcessEnv
   try {
-    env = buildSpawnSpec(cfg.id, 'run', undefined, !reasonix && !spec.ephemeralProbe).env
+    env = buildSpawnSpec(cfg.id, 'run', undefined, !reasonix).env
   } catch (err) {
     return {
       done: Promise.resolve({

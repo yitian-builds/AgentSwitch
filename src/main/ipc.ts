@@ -29,6 +29,7 @@ import {
   cliVersion,
   clearIsolatedCredentials,
   clearProfileKeychainCache,
+  ensureProfileDir,
   envPreview,
   expandHome,
   getConfig,
@@ -373,6 +374,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     if (cfg.kind === 'reasonix') setReasonixKey(cfg, value)
     else {
       if (!isApiKeyAccount(cfg)) throw new Error(t('apikey.notApiKeyAccount'))
+      ensureProfileDir(cfg)
       try {
         secrets().set(pid, value)
       } catch (e) {

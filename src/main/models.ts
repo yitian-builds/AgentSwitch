@@ -100,7 +100,7 @@ const modelCommands = new Map<ProfileId, Set<AbortController>>()
 function run(cfg: ProfileConfig, args: string[], extraEnv?: Record<string, string>): Promise<string> {
   const bin = kindBinaryPath(cfg.kind)
   if (!bin) return Promise.reject(new Error(t('main.cliMissing')))
-  const { env } = buildSpawnSpec(cfg.id, 'run', undefined, cfg.kind === 'gemini' || cfg.kind === 'kiro')
+  const { env } = buildSpawnSpec(cfg.id, 'run', undefined, true)
   const spawnEnv = extraEnv ? { ...env, ...extraEnv } : env
   const controller = new AbortController()
   const running = modelCommands.get(cfg.id) ?? new Set<AbortController>()

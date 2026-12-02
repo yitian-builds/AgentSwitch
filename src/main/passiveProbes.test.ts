@@ -209,6 +209,7 @@ describe('P1-3 passive health & model probes', () => {
     expect(await passive).toBe(fresh)
     expect(fresh).toMatchObject({ source: 'command', defaultModel: 'codex-new' })
     expect(getEffectiveDefaultModel(codex.id)).toBe('codex-new')
+    expect(buildSpawnSpecMock).toHaveBeenCalledWith(codex.id, 'run', undefined, true)
     expect(execFileMock).toHaveBeenCalledExactlyOnceWith('/fake/cli', codexModelArgs(true), expect.anything(), expect.any(Function))
   })
 

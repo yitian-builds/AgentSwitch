@@ -8,6 +8,7 @@ const root = mkdtempSync(join(tmpdir(), 'agentswitch-profile-isolation-'))
 const home = join(root, 'home')
 const userData = join(root, 'data')
 const retire = vi.fn()
+const retireWhenIdle = vi.fn()
 const execFileMock = vi.fn()
 
 vi.mock('electron', () => ({ app: { getPath: () => userData } }))
@@ -18,8 +19,11 @@ vi.mock('./shellEnv', async (original) => ({
     XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.data'),
     XDG_STATE_HOME: join(home, '.state'), KIRO_API_KEY: 'inherit-me' })
 }))
-vi.mock('./secrets', () => ({ secrets: () => ({ remove: vi.fn(), get: () => 'ksk_key_from_store' }) }))
-vi.mock('./acp/pool', () => ({ agyAcpPool: { retire: (...args: unknown[]) => retire(...args) } }))
+vi.mock('./secrets', () => ({ secrets: () => ({ remove: vi.fn(), get: () => 'ksk_key_from_store', has: () => true }) }))
+vi.mock('./acp/pool', () => ({
+  agyAcpPool: { retire: (...args: unknown[]) => retire(...args), retireWhenIdle: (...args: unknown[]) => retireWhenIdle(...args) },
+  kiroAcpPool: { retire: (...args: unknown[]) => retire(...args), retireWhenIdle: (...args: unknown[]) => retireWhenIdle(...args) }
+}))
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(),
   execFile: execFileMock,
@@ -27,6 +31,7 @@ vi.mock('node:child_process', async (original) => ({
 }))
 
 const profiles = await import('./profiles')
+const models = await import('./models')
 
 function fixture(kind: ProfileConfig['kind'], configDir: string, overrides: Partial<ProfileConfig> = {}): ProfileConfig {
   return {
@@ -247,5 +252,105 @@ describe('Kiro API key isolation', () => {
     })
     expect(JSON.stringify(profiles.envPreview('kiro-test', 'run'))).not.toContain('ksk_key_from_store')
     expect(profiles.getConfig('kiro-test').extraEnv).not.toHaveProperty('KIRO_API_KEY')
+  })
+})
+
+describe('Profile directory initialization and auto-healing', () => {
+  it('creates managed profile directories immediately when adding API key accounts', () => {
+    init()
+    const codex = profiles.addProfile('codex', 'Codex Key', { provider: 'official' })
+    const claude = profiles.addProfile('claude', 'Claude Key', { provider: 'official' })
+    const gemini = profiles.addProfile('gemini', 'Gemini Key', { provider: 'official' })
+    const kiro = profiles.addProfile('kiro', 'Kiro Key', { provider: 'official' })
+
+    expect(existsSync(profiles.resolveProfileDir(codex))).toBe(true)
+    expect(existsSync(profiles.resolveProfileDir(claude))).toBe(true)
+    expect(existsSync(profiles.resolveProfileDir(gemini))).toBe(true)
+    expect(existsSync(profiles.resolveProfileDir(kiro))).toBe(true)
+    for (const sub of ['config', 'data', 'state']) {
+      expect(existsSync(join(profiles.resolveProfileDir(kiro), sub))).toBe(true)
+    }
+  })
+
+  it('auto-creates missing CODEX_HOME before refreshing Codex models and keeps envPreview read-only', async () => {
+    init()
+    const codexBin = put(join(root, 'bin', 'codex'))
+    chmodSync(codexBin, 0o700)
+    profiles.updateKindConfig('codex', { binary: codexBin })
+
+    const cfg = profiles.addProfile('codex', 'Codex Key', { provider: 'official' })
+    const dir = profiles.resolveProfileDir(cfg)
+    rmSync(dir, { recursive: true, force: true })
+    expect(existsSync(dir)).toBe(false)
+
+    // UI env preview must stay side-effect free.
+    expect(profiles.envPreview(cfg.id, 'run').injected.CODEX_HOME).toBe(dir)
+    expect(existsSync(dir)).toBe(false)
+
+    // Refreshing models must recreate CODEX_HOME before spawning the CLI.
+    execFileMock.mockImplementationOnce((_bin, _args, opts, cb) => {
+      expect(opts.env.CODEX_HOME).toBe(dir)
+      expect(existsSync(opts.env.CODEX_HOME)).toBe(true)
+      cb(null, JSON.stringify({ models: [{ slug: 'gpt-6.2-sol', visibility: 'list' }] }), '')
+      return { stdin: { end: vi.fn() } }
+    })
+
+    const result = await models.listModels(cfg.id, true)
+    expect(result.source).toBe('command')
+    expect(result.error).toBeUndefined()
+    expect(result.models.map((m) => m.id)).toEqual(['gpt-6.2-sol'])
+    expect(existsSync(dir)).toBe(true)
+    models.forgetModels(cfg.id)
+  })
+
+  it('auto-heals deleted profile dirs on buildSpawnSpec and updateProfile across engines', () => {
+    init()
+    const accounts = [
+      profiles.addProfile('codex', 'Codex Key', { provider: 'official' }),
+      profiles.addProfile('claude', 'Claude Key', { provider: 'official' }),
+      profiles.addProfile('gemini', 'Gemini Key', { provider: 'official' }),
+      profiles.addProfile('kiro', 'Kiro Key', { provider: 'official' })
+    ]
+    for (const cfg of accounts) {
+      const dir = profiles.resolveProfileDir(cfg)
+      rmSync(profiles.managedProfileRoot(cfg.id), { recursive: true, force: true })
+      expect(existsSync(dir)).toBe(false)
+      profiles.buildSpawnSpec(cfg.id, 'run')
+      expect(existsSync(dir)).toBe(true)
+    }
+
+    const codex = accounts[0]
+    const codexDir = profiles.resolveProfileDir(codex)
+    rmSync(codexDir, { recursive: true, force: true })
+    profiles.updateProfile(codex.id, { name: 'Codex Renamed' })
+    expect(existsSync(codexDir)).toBe(true)
+  })
+
+  it('throws a clear readable error when the profile directory cannot be created or is a file', async () => {
+    const filePath = put(join(userData, 'profiles', 'codex-blocked'), 'not-a-dir')
+    const codexBin = put(join(root, 'bin', 'codex'))
+    chmodSync(codexBin, 0o700)
+    const cfg = fixture('codex', filePath, { id: 'codex-blocked', apiKey: { provider: 'official' } })
+    init(cfg)
+    profiles.updateKindConfig('codex', { binary: codexBin })
+
+    expect(() => profiles.buildSpawnSpec(cfg.id, 'run')).toThrow(/Cannot prepare Codex profile directory.*not a directory/)
+    const refreshed = await models.listModels(cfg.id, true)
+    expect(refreshed.source).toBe('static')
+    expect(refreshed.error).toMatch(/Cannot prepare Codex profile directory.*not a directory/)
+    expect(execFileMock).not.toHaveBeenCalled()
+    models.forgetModels(cfg.id)
+
+    if (process.getuid?.() !== 0) {
+      const profilesRoot = join(userData, 'profiles')
+      const beforeCount = profiles.listConfigs().length
+      chmodSync(profilesRoot, 0o500)
+      try {
+        expect(() => profiles.addProfile('codex', 'Unwritable', { provider: 'official' })).toThrow(/Cannot create Codex profile directory/)
+        expect(profiles.listConfigs()).toHaveLength(beforeCount)
+      } finally {
+        chmodSync(profilesRoot, 0o700)
+      }
+    }
   })
 })

@@ -451,8 +451,19 @@ export function addProfile(kind: ProfileKind, name?: string, apiKey?: ApiKeyConf
     ...(conn ? { apiKey: conn } : {}),
     createdAt: Date.now()
   }
+  let createdDir = false
+  if (conn) {
+    createdDir = !existsSync(managedProfileRoot(id))
+    ensureProfileDir(p)
+  }
   store.profiles.push(p)
-  persist()
+  try {
+    persist()
+  } catch (err) {
+    store.profiles.pop()
+    if (createdDir) rmSync(managedProfileRoot(id), { recursive: true, force: true })
+    throw err
+  }
   return getConfig(id)
 }
 
@@ -589,7 +600,9 @@ export function updateProfile(id: ProfileId, patch: Partial<ProfileConfig>): Pro
     if (err) throw new Error(t(err as Parameters<typeof t>[0]))
     rest.apiKey = next
   }
-  store.profiles[i] = { ...cur, ...rest }
+  const next = { ...cur, ...rest }
+  if (next.apiKey) ensureProfileDir(withDefaults(next))
+  store.profiles[i] = next
   persist()
   // New settings (env, HOME, transport) need a fresh agy process, but never cut off a running turn.
   if (cur.kind === 'gemini') agyAcpPool.retireWhenIdle(id)
@@ -818,7 +831,7 @@ export function refreshKiroIdentity(cfg: ProfileConfig, force = false): Promise<
     if (Date.now() - cached.at < 15_000) return Promise.resolve(cached.identity)
   }
   const entry: NonNullable<ReturnType<typeof kiroIdentities.get>> = { bin, at: 0, identity: cached?.identity ?? null }
-  const pending = Promise.resolve().then(() => probeKiroWhoami(bin, buildSpawnSpec(cfg.id, 'run', undefined, false).env))
+  const pending = Promise.resolve().then(() => probeKiroWhoami(bin, buildSpawnSpec(cfg.id, 'run', undefined, true).env))
     .catch(() => null).then((identity) => {
       if (kiroIdentities.get(cfg.id) !== entry) return null
       entry.at = Date.now()
@@ -1031,14 +1044,54 @@ export function ensureIsolatedKeychain(dir: string, required = true): void {
   }
 }
 
-/** Ensures the isolation dir exists. Never touches existing dirs/symlinks (e.g. ~/.claude2/projects). */
-export function prepareProfileDir(cfg: ProfileConfig): string {
+function formatFsError(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const code = 'code' in err && typeof err.code === 'string' ? err.code : ''
+    const message = err instanceof Error ? err.message : String(err)
+    return code && !message.includes(code) ? `${code}: ${message}` : message
+  }
+  return String(err)
+}
+
+function ensureDirectory(dir: string, kind: ProfileKind): void {
+  const prefix = `Cannot prepare ${KIND_LABEL[kind]} profile directory `
+  try {
+    if (existsSync(dir)) {
+      if (!statSync(dir).isDirectory()) {
+        throw new Error(`${prefix}"${dir}": path exists and is not a directory`)
+      }
+      return
+    }
+    mkdirSync(dir, { recursive: true })
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith(prefix)) throw err
+    throw new Error(`Cannot create ${KIND_LABEL[kind]} profile directory "${dir}": ${formatFsError(err)}`, { cause: err })
+  }
+}
+
+/** Ensures the account's profile directory exists on disk, throwing a clear error on failure. */
+export function ensureProfileDir(cfg: ProfileConfig): string {
   const dir = resolveProfileDir(cfg)
   if (cfg.kind === 'reasonix') {
     if (!cfg.imported && !reasonixManagedProfilePath(cfg)) throw new Error(t('reasonix.writeFailed'))
     return dir
   }
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  ensureDirectory(dir, cfg.kind)
+  if (cfg.kind === 'kiro' && (cfg.apiKey || (!cfg.imported && isManagedProfileDir(cfg)))) {
+    const actual = safeRealpath(dir)
+    for (const name of ['config', 'data', 'state']) {
+      const sub = join(dir, name)
+      if (!within(safeRealpath(sub), actual)) throw new Error(t('main.kiroIsolationFailed'))
+      ensureDirectory(sub, cfg.kind)
+    }
+  }
+  return dir
+}
+
+/** Ensures the isolation dir exists. Never touches existing dirs/symlinks (e.g. ~/.claude2/projects). */
+export function prepareProfileDir(cfg: ProfileConfig): string {
+  const dir = ensureProfileDir(cfg)
+  if (cfg.kind === 'reasonix') return dir
   if (isIsolatedGemini(cfg, dir)) {
     for (const rel of [...HOME_LINKS, ...AGY_SHARED_LINKS]) linkFromRealHome(dir, rel)
     ensureIsolatedKeychain(dir, !cfg.apiKey)

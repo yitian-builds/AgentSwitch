@@ -1139,13 +1139,13 @@ export function refreshCodexLive(id: ProfileId): Promise<boolean> {
     return runWithOAuth401Recovery(id, {
       signal,
       request: async (reload) => {
-        const { env } = buildSpawnSpec(id, 'run', undefined, false)
         const credentials = await store.read()
         signal.throwIfAborted()
         if (!credentials) return reload ? { error: authExpired() } : { value: null }
         const token = credentials.tokens?.access_token
         if (reload && rejectedToken && token === rejectedToken && lastAuthError) return { error: lastAuthError }
         rejectedToken = token
+        const { env } = buildSpawnSpec(id, 'run', undefined, true)
         const res = await requestCodexQuota(dir, env, signal, updateMeta)
         if ('error' in res && res.error.kind === 'auth_expired') lastAuthError = res.error
         return res
@@ -1953,8 +1953,10 @@ export function refreshKiroUsage(id: ProfileId, opts?: { force?: boolean }): Pro
     if (!isCurrent()) return false
     let env: NodeJS.ProcessEnv
     try {
-      env = buildSpawnSpec(id, 'run', undefined, false).env
-    } catch {
+      env = buildSpawnSpec(id, 'run', undefined, true).env
+    } catch (err) {
+      kiroUsageErrors[id] = { kind: 'error', message: err instanceof Error ? err.message : String(err) }
+      changed()
       return false
     }
     const metaTask = cfg.apiKey
