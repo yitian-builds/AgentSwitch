@@ -11,12 +11,14 @@ import { getSidebarGroups, loadCollapsedProjects, saveCollapsedProjects } from '
 import { useStartThread } from '../state/threads'
 import { isReady, isSignedIn, underlineTab } from '../lib/ui'
 import { BrandMark, KindAvatar } from './common'
-import { IconArchive, IconChat, IconCheck, IconChevronDown, IconEngine, IconGauge, IconGear, IconPin, IconPlus, IconRefresh, IconSearch, IconSidebar, IconX, Spinner } from './icons'
+import { IconArchive, IconArrowUp, IconChat, IconCheck, IconChevronDown, IconEngine, IconGauge, IconGear, IconPin, IconPlus, IconRefresh, IconSearch, IconSidebar, IconX, Spinner } from './icons'
 import { FolderIcon } from './FileTypeIcon'
 import { t } from '../state/i18n'
 import { useSettings } from '../state/settings'
 import { useDraft, pickDriver } from '../state/draft'
 import { fmtTokens, quotaLevel, tokenSum, useUsage } from '../state/usage'
+import { useAppUpdate } from '../state/appUpdate'
+import type { AppUpdateState } from '@shared/appUpdate'
 
 const SIDEBAR_KEY = 'agentswitch.sidebar.width'
 const SIDEBAR_DEFAULT = 248
@@ -78,6 +80,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
   const { info, page, navigate, profiles, confirm, toast, openSettings, settingsOpen, sidebarOpen, toggleSidebar, trafficLightOwner } = useApp()
   const visible = sidebarOpen && !hiddenByMaximize
   const version = info?.version ? `v${info.version.replace(/^v/i, '')}` : null
+  const appUpdate = useAppUpdate()
   const chat = useChat()
   const start = useStartThread()
   const attention = profiles.filter((p) => p.status === 'uninstalled' || p.status === 'not_logged_in').length
@@ -181,9 +184,14 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
 
       <div className="flex items-center gap-2.5 px-5 pb-4">
         <BrandMark size={32} />
-        <div className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-1.5">
-          <span className="text-[15px] leading-5 font-semibold tracking-tight text-ink">AgentSwitch</span>
-          {version && <span className="truncate text-[12px] leading-5 text-ink-2 tabular-nums" title={version}>{version}</span>}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="truncate text-[15px] leading-5 font-semibold tracking-tight text-ink">AgentSwitch</span>
+          <SidebarVersionBadge
+            version={version}
+            update={appUpdate}
+            onOpenAbout={() => openSettings('about')}
+            onStartUpdate={() => openSettings('about', { autoDownloadUpdate: true })}
+          />
         </div>
       </div>
 
@@ -906,6 +914,88 @@ function NavItem({ active, icon, label, onClick, trailing }: { active: boolean; 
       <span className={active ? 'text-accent' : 'text-ink-2'}>{icon}</span>
       <span className="min-w-0 flex-1 truncate text-left">{label}</span>
       {trailing}
+    </button>
+  )
+}
+
+function SidebarVersionBadge({
+  version,
+  update,
+  onOpenAbout,
+  onStartUpdate
+}: {
+  version: string | null
+  update: AppUpdateState
+  onOpenAbout: () => void
+  onStartUpdate: () => void
+}) {
+  if (update.status === 'ready') {
+    const ver = update.release?.version ?? ''
+    return (
+      <button
+        type="button"
+        onClick={onOpenAbout}
+        title={t('update.badgeRestartTip', { v: ver })}
+        className="no-drag inline-flex h-[19px] shrink-0 items-center gap-1 rounded-full border border-ok/30 bg-ok-soft px-1.5 text-[11px] leading-none font-medium text-ok transition-colors hover:bg-ok/20"
+      >
+        <IconArrowUp size={10} strokeWidth={2.4} className="shrink-0" />
+        <span className="truncate">{t('update.badgeRestart')}</span>
+      </button>
+    )
+  }
+
+  if (update.status === 'downloading') {
+    const pct = update.progress?.percent ?? 0
+    return (
+      <button
+        type="button"
+        onClick={onOpenAbout}
+        title={t('update.badgeDownloadingTip', { pct })}
+        className="no-drag inline-flex h-[19px] shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-info-soft px-1.5 text-[11px] leading-none font-medium text-info tabular-nums transition-colors hover:bg-accent/15"
+      >
+        <Spinner size={10} className="shrink-0" />
+        <span>{pct}%</span>
+      </button>
+    )
+  }
+
+  if (update.status === 'extracting') {
+    return (
+      <button
+        type="button"
+        onClick={onOpenAbout}
+        title={t('update.extracting')}
+        className="no-drag inline-flex h-[19px] shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-info-soft px-1.5 text-[11px] leading-none font-medium text-info transition-colors hover:bg-accent/15"
+      >
+        <Spinner size={10} className="shrink-0" />
+        <span className="truncate">{t('update.badgePreparing')}</span>
+      </button>
+    )
+  }
+
+  if (update.status === 'available' && update.release) {
+    return (
+      <button
+        type="button"
+        onClick={onStartUpdate}
+        title={t('update.badgeAvailableTip', { v: update.release.version })}
+        className="no-drag inline-flex h-[19px] max-w-[84px] shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-info-soft px-1.5 text-[11px] leading-none font-medium text-info tabular-nums transition-colors hover:bg-accent/15"
+      >
+        <IconArrowUp size={10} strokeWidth={2.4} className="shrink-0" />
+        <span className="truncate">v{update.release.version}</span>
+      </button>
+    )
+  }
+
+  if (!version) return null
+  return (
+    <button
+      type="button"
+      onClick={onOpenAbout}
+      title={t('update.badgeCurrentTip', { v: version })}
+      className="no-drag inline-flex h-[19px] max-w-[74px] shrink-0 items-center rounded-full border border-editor-hairline bg-fill px-1.5 text-[11px] leading-none font-medium text-ink-2 tabular-nums transition-colors hover:bg-fill-hover hover:text-ink"
+    >
+      <span className="truncate">{version}</span>
     </button>
   )
 }

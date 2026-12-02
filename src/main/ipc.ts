@@ -123,6 +123,7 @@ import type {
   CommitImportRequest, CommitImportResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent, TransferType
 } from '@shared/transfer'
 import { describeTransferError, isThreadTransferring, runTransferExclusive, runTransferWorker } from './threadTransfer'
+import { appUpdater } from './appUpdater'
 import type { TransferUpdate } from './threadTransferCore'
 
 const assertId = (x: unknown): ProfileId => {
@@ -1170,6 +1171,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     const target = expandHome(p.trim())
     if (isAbsolute(target) && existsSync(target)) shell.showItemInFolder(target)
   })
+  ipcMain.handle(IPC.updateGetState, () => appUpdater.getState())
+  ipcMain.handle(IPC.updateCheck, (_e, force?: unknown) => appUpdater.checkForUpdates({ silent: false, force: force === true }))
+  ipcMain.handle(IPC.updateDownload, () => appUpdater.downloadUpdate())
+  ipcMain.handle(IPC.updateCancel, () => appUpdater.cancelDownload())
+  ipcMain.handle(IPC.updateInstall, () => appUpdater.installAndRestart())
+  ipcMain.handle(IPC.updateRevealInstaller, () => appUpdater.revealDownloadedInstaller())
   ipcMain.handle(IPC.appInfo, (): AppInfo => {
     const s = shellEnvStatus()
     return {

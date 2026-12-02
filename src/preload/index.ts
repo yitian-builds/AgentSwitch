@@ -1,3 +1,4 @@
+import type { AppInstallRestriction, AppUpdateState } from '@shared/appUpdate'
 import type { CheckpointChoice, CheckpointResult, RewindCheckResult, RewindExecuteResult, TurnCheckpoint } from '@shared/checkpoints'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { ChatChanges, OpenChats } from '@shared/chat'
@@ -259,6 +260,15 @@ const api = {
     commandLog: (dir?: string | null): Promise<GitCommandLogEntry[]> => ipcRenderer.invoke(IPC.gitCommandLog, dir),
     clearCommandLog: (): Promise<void> => ipcRenderer.invoke(IPC.gitCommandLogClear),
     mutate: (dir: string, op: GitMutation, _threadId?: string | null): Promise<GitMutationResult> => ipcRenderer.invoke(IPC.gitMutate, dir, op)
+  },
+  update: {
+    getState: (): Promise<AppUpdateState> => ipcRenderer.invoke(IPC.updateGetState),
+    check: (force = true): Promise<AppUpdateState> => ipcRenderer.invoke(IPC.updateCheck, force),
+    download: (): Promise<AppUpdateState> => ipcRenderer.invoke(IPC.updateDownload),
+    cancel: (): Promise<AppUpdateState> => ipcRenderer.invoke(IPC.updateCancel),
+    install: (): Promise<{ ok: boolean; restriction?: AppInstallRestriction; error?: string }> => ipcRenderer.invoke(IPC.updateInstall),
+    revealInstaller: (): Promise<boolean> => ipcRenderer.invoke(IPC.updateRevealInstaller),
+    onChanged: (cb: (state: AppUpdateState) => void) => subscribe(IPC.updateStateChanged, cb)
   },
   sys: {
     platform: process.platform,

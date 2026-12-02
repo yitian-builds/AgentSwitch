@@ -18,6 +18,7 @@ import { agyAcpPool, kiroAcpPool } from './acp/pool'
 import { permissions } from './acp/permissions'
 import { cleanupAllPersistentThreadHistory } from './threadHistoryConfig'
 import { getActiveTransferType } from './threadTransfer'
+import { appUpdater } from './appUpdater'
 
 registerFileScheme()
 
@@ -261,6 +262,7 @@ app.whenReady().then(async () => {
     } catch {
       console.warn('[extensions] Could not flush translation cache')
     }
+    appUpdater.dispose()
     ipc.editorWatcher.unwatchAll()
     ipc.orchestrator.stopAll()
     permissions.cancelAll(() => true)
@@ -277,6 +279,7 @@ app.whenReady().then(async () => {
   })
 
   createWindow(ipc.editorWatcher)
+  appUpdater.scheduleStartupCheck()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow(ipc.editorWatcher)
   })

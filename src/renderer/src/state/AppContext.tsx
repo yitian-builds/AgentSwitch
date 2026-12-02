@@ -70,7 +70,10 @@ interface AppState {
   settingsSection: SettingsSection
   /** Settings is a dialog over the current page (which keeps its state). */
   settingsOpen: boolean
-  openSettings: (section?: SettingsSection) => void
+  /** Monotonic counter incremented when Settings -> About is opened with autoDownloadUpdate. */
+  settingsAutoDownloadSeq: number
+  consumeSettingsAutoDownload: (seq: number) => void
+  openSettings: (section?: SettingsSection, options?: { autoDownloadUpdate?: boolean }) => void
   closeSettings: () => void
   /** ⌘, : opens, or closes when already open. */
   toggleSettings: () => void
@@ -150,6 +153,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general')
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsAutoDownloadSeq, setSettingsAutoDownloadSeq] = useState(0)
+  const autoDownloadSeqRef = useRef(0)
   const [drawer, setDrawer] = useState<AppState['drawer']>({ open: false, session: null })
   const [loginId, setLoginId] = useState<ProfileId | null>(null)
   const [configId, setConfigId] = useState<ProfileId | null>(null)
@@ -274,11 +279,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return next
     })
   }, [editorMaximized, setSidebarOpen])
-  const openSettings = useCallback((section?: SettingsSection) => {
+  const openSettings = useCallback((section?: SettingsSection, options?: { autoDownloadUpdate?: boolean }) => {
     if (section) setSettingsSection(section)
+    if (options?.autoDownloadUpdate) {
+      autoDownloadSeqRef.current += 1
+      setSettingsAutoDownloadSeq(autoDownloadSeqRef.current)
+    }
     setSettingsOpen(true)
   }, [])
-  const closeSettings = useCallback(() => setSettingsOpen(false), [])
+  const consumeSettingsAutoDownload = useCallback((seq: number) => {
+    setSettingsAutoDownloadSeq((cur) => (cur === seq ? 0 : cur))
+  }, [])
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false)
+    setSettingsAutoDownloadSeq(0)
+  }, [])
   const toggleSettings = useCallback(() => setSettingsOpen((o) => !o), [])
   const openDrawer = useCallback(
     (session?: SessionId) => setDrawer((d) => ({ open: true, session: session ?? d.session })),
@@ -381,6 +396,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setWorkspaceEditorOpen,
       settingsSection,
       settingsOpen,
+      settingsAutoDownloadSeq,
+      consumeSettingsAutoDownload,
       openSettings,
       closeSettings,
       toggleSettings,
@@ -406,7 +423,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       dismissToast,
       install
     }),
-    [info, snap, profiles, kinds, cliVersions, byId, kindState, refresh, page, navigate, engineFocus, sidebarOpen, setSidebarOpen, toggleSidebar, platform, isFullScreen, trafficLightOwner, editorLayout, editorMaximized, setEditorMaximized, workspaceEditorOpen, settingsSection, settingsOpen, openSettings, closeSettings, toggleSettings, drawer, openDrawer, closeDrawer, setDrawerSession, loginId, configId, cliConfigKind, addRequest, openAddAccount, confirmState, confirm, removeAccount, toasts, toast, dismissToast, install]
+    [info, snap, profiles, kinds, cliVersions, byId, kindState, refresh, page, navigate, engineFocus, sidebarOpen, setSidebarOpen, toggleSidebar, platform, isFullScreen, trafficLightOwner, editorLayout, editorMaximized, setEditorMaximized, workspaceEditorOpen, settingsSection, settingsOpen, settingsAutoDownloadSeq, consumeSettingsAutoDownload, openSettings, closeSettings, toggleSettings, drawer, openDrawer, closeDrawer, setDrawerSession, loginId, configId, cliConfigKind, addRequest, openAddAccount, confirmState, confirm, removeAccount, toasts, toast, dismissToast, install]
   )
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

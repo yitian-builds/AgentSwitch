@@ -13,12 +13,19 @@ import { ExportThreadsDialog, ImportThreadsDialog, todayStamp } from './ThreadTr
 import { TransferProgressModal } from './TransferProgressModal'
 import { SheetCloseButton, WorkspaceSheetModal } from './WorkspaceSheetModal'
 import { applyThreadImport, buildThreadBundleAsync, persistThreadImport, useChatStatus, type ImportConflictMode } from '../state/chat'
+import { cancelAppUpdate, checkForAppUpdate, downloadAppUpdate, installAppUpdate, revealUpdateInstaller, useAppUpdate } from '../state/appUpdate'
+import { formatBytes, formatTransferSpeed, GITHUB_RELEASES_PAGE_URL, shouldAutoTriggerDownload } from '@shared/appUpdate'
 import type { CommitImportRequest, ImportPreviewResult, TransferImportResult, TransferProgressEvent, TransferType } from '@shared/transfer'
+import { fmtAgo } from '../state/i18n'
 import {
+  IconAlert,
+  IconArrowUp,
   IconAuto,
   IconCheck,
+  IconChevronDown,
   IconCopy,
   IconDatabase,
+  IconDownload,
   IconExternal,
   IconFolder,
   IconGauge,
@@ -212,8 +219,8 @@ const ITEMS: Item[] = [
     section: 'about',
     title: 'set.about',
     hint: 'about.tagline',
-    keys: ['about.env', 'about.copyEnv', 'about.website', 'about.source', 'about.license'],
-    words: 'about version website electron chromium node macos environment license agpl gpl github source copyright 关于 版本 官网 环境 协议 许可 开源 授權 原始碼 バージョン 情報 ライセンス ソース',
+    keys: ['about.env', 'about.copyEnv', 'about.website', 'about.source', 'about.license', 'update.title', 'update.checkBtn'],
+    words: 'about version update upgrade release website electron chromium node macos environment license agpl gpl github source copyright 关于 版本 更新 升级 检查更新 官网 环境 协议 许可 开源 授權 原始碼 バージョン 情報 アップデート ライセンス ソース',
     Body: AboutRow
   }
 ]
@@ -904,6 +911,234 @@ function AboutRow({ title }: { title: ReactNode }) {
   )
 }
 
+const primaryUpdateBtn =
+  'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-60'
+
+function AppUpdateCard() {
+  const { info, settingsOpen, settingsSection, settingsAutoDownloadSeq, consumeSettingsAutoDownload, toast } = useApp()
+  const update = useAppUpdate()
+  const [notesOpen, setNotesOpen] = useState(false)
+  const [installing, setInstalling] = useState(false)
+  const handledSeqRef = useRef(0)
+
+  useEffect(() => {
+    if (!settingsOpen || settingsSection !== 'about' || settingsAutoDownloadSeq <= 0) return
+    if (handledSeqRef.current === settingsAutoDownloadSeq) return
+    handledSeqRef.current = settingsAutoDownloadSeq
+    consumeSettingsAutoDownload(settingsAutoDownloadSeq)
+    if (shouldAutoTriggerDownload(update, true)) {
+      void downloadAppUpdate()
+    }
+  }, [settingsOpen, settingsSection, settingsAutoDownloadSeq, consumeSettingsAutoDownload, update])
+
+  const currentVer = info?.version ? info.version.replace(/^v/i, '') : update.currentVersion
+  const release = update.release
+  const releaseUrl = release?.htmlUrl || GITHUB_RELEASES_PAGE_URL
+
+  const handleInstall = async () => {
+    if (installing) return
+    setInstalling(true)
+    try {
+      const res = await installAppUpdate()
+      if (!res.ok) {
+        setInstalling(false)
+        if (res.restriction === 'dev-mode') {
+          toast({ kind: 'info', title: t('update.devModeHint') })
+        } else if (res.restriction === 'read-only-volume' || res.restriction === 'app-translocation') {
+          toast({ kind: 'warn', title: t('update.moveToAppsTitle'), desc: t('update.moveToAppsDesc') })
+        } else if (res.error) {
+          toast({ kind: 'error', title: t('update.installFailed'), desc: res.error })
+        }
+      }
+    } catch (e) {
+      setInstalling(false)
+      toast({ kind: 'error', title: t('update.installFailed'), desc: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  const restrictionNotice =
+    update.installRestriction === 'dev-mode'
+      ? t('update.devModeHint')
+      : update.installRestriction === 'read-only-volume' || update.installRestriction === 'app-translocation'
+        ? t('update.moveToAppsDesc')
+        : null
+
+  const errorDetail =
+    update.errorCode === 'checksum'
+      ? t('update.errChecksum')
+      : update.errorCode === 'no-asset'
+        ? t('update.errNoAsset')
+        : update.errorCode === 'extract'
+          ? t('update.errExtract')
+          : t('update.errNetwork')
+
+  return (
+    <div className="mt-6 overflow-hidden rounded-xl border border-hairline bg-surface-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+      <div className="flex h-10 items-center border-b border-hairline pr-3 pl-4">
+        <span className="flex-1 text-[12.5px] font-medium text-ink-2">{t('update.title')}</span>
+        {update.checkedAt && (update.status === 'up-to-date' || update.status === 'idle') && (
+          <span className="text-[11.5px] text-ink-3 tabular-nums">{t('update.lastChecked', { ago: fmtAgo(update.checkedAt) })}</span>
+        )}
+      </div>
+
+      <div className="px-4 py-3.5">
+        {(update.status === 'idle' || update.status === 'up-to-date') && (
+          <div className="flex items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                {update.status === 'up-to-date' && <IconCheck size={14} className="shrink-0 text-ok" />}
+                <span>{t('update.upToDate')}</span>
+                <span className="font-mono text-[12px] font-normal text-ink-3 tabular-nums">v{currentVer}</span>
+              </div>
+              <div className="mt-0.5 text-[12px] text-ink-3">{t('update.upToDateHint')}</div>
+            </div>
+            <button type="button" className={btn} onClick={() => void checkForAppUpdate(true)}>
+              <IconRefresh size={13} /> {t('update.checkBtn')}
+            </button>
+          </div>
+        )}
+
+        {update.status === 'checking' && (
+          <div className="flex items-center gap-2.5 py-0.5 text-[13px] text-ink-2">
+            <Spinner size={14} className="shrink-0 text-accent" />
+            <span>{t('update.checking')}</span>
+          </div>
+        )}
+
+        {update.status === 'available' && release && (
+          <div className="space-y-3">
+            <div className="flex items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium text-ink">
+                  <span>{t('update.availableTitle')}</span>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-accent/25 bg-info-soft px-2 py-0.5 font-mono text-[11.5px] font-medium text-info tabular-nums">
+                    v{currentVer} → v{release.version}
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[12px] text-ink-3 tabular-nums">
+                  {release.asset.name}{release.asset.size > 0 ? ` · ${formatBytes(release.asset.size)}` : ''}
+                </div>
+              </div>
+              <button type="button" className={primaryUpdateBtn} onClick={() => void downloadAppUpdate()}>
+                <IconDownload size={13} /> {t('update.downloadBtn')}
+              </button>
+            </div>
+            {release.releaseNotes && (
+              <div className="rounded-lg border border-hairline bg-surface">
+                <button
+                  type="button"
+                  onClick={() => setNotesOpen((v) => !v)}
+                  aria-expanded={notesOpen}
+                  className="flex h-8 w-full items-center justify-between px-3 text-[12px] font-medium text-ink-2 transition-colors hover:text-ink"
+                >
+                  <span>{t('update.releaseNotes')}</span>
+                  <IconChevronDown size={13} className={`transition-transform duration-150 ${notesOpen ? '' : '-rotate-90'}`} />
+                </button>
+                {notesOpen && (
+                  <div className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap text-ink-2 select-text">
+                    {release.releaseNotes}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {update.status === 'downloading' && (
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-medium text-ink">
+                  {t('update.downloading', { v: release?.version ?? '' })}
+                </div>
+                <div className="mt-0.5 text-[12px] text-ink-3 tabular-nums">
+                  {update.progress
+                    ? `${update.progress.percent}% · ${formatBytes(update.progress.transferredBytes)}${update.progress.totalBytes > 0 ? ` / ${formatBytes(update.progress.totalBytes)}` : ''}${update.progress.bytesPerSecond > 0 ? ` · ${formatTransferSpeed(update.progress.bytesPerSecond)}` : ''}`
+                    : '0%'}
+                </div>
+              </div>
+              <button type="button" className={btn} onClick={() => void cancelAppUpdate()}>
+                {t('common.cancel')}
+              </button>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-fill">
+              <div
+                className="h-full rounded-full bg-accent transition-[width] duration-150 ease-out"
+                style={{ width: `${Math.min(100, Math.max(2, update.progress?.percent ?? 0))}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {update.status === 'extracting' && (
+          <div className="flex items-center gap-2.5 py-0.5 text-[13px] text-ink-2">
+            <Spinner size={14} className="shrink-0 text-accent" />
+            <span>{t('update.extracting')}</span>
+          </div>
+        )}
+
+        {update.status === 'ready' && release && (
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                  <IconCheck size={14} className="shrink-0 text-ok" />
+                  <span>{t('update.readyTitle', { v: release.version })}</span>
+                </div>
+                <div className="mt-0.5 text-[12px] leading-relaxed text-ink-2">
+                  {restrictionNotice ?? t('update.readyDesc', { v: release.version })}
+                </div>
+              </div>
+              {update.installRestriction === 'read-only-volume' || update.installRestriction === 'app-translocation' ? (
+                <button type="button" className={btn} onClick={() => void revealUpdateInstaller()}>
+                  <IconFolder size={13} /> {t('update.revealInstaller')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={primaryUpdateBtn}
+                  disabled={installing || update.installRestriction === 'dev-mode'}
+                  onClick={() => void handleInstall()}
+                >
+                  {installing ? <Spinner size={12} /> : <IconArrowUp size={13} strokeWidth={2.2} />} {t('update.restartBtn')}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {update.status === 'error' && (
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              <IconAlert size={15} className="mt-0.5 shrink-0 text-danger" />
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-ink">{t('update.errorTitle')}</div>
+                <div className="mt-0.5 text-[12px] leading-relaxed text-ink-3">{errorDetail}</div>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                className={btn}
+                onClick={() => void (release ? downloadAppUpdate() : checkForAppUpdate(true))}
+              >
+                <IconRefresh size={13} /> {t('update.retryBtn')}
+              </button>
+              <button
+                type="button"
+                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[12.5px] font-medium text-accent transition-colors hover:bg-fill"
+                onClick={() => void window.agentswitch.sys.openExternal(releaseUrl)}
+              >
+                {t('update.manualGithub')} <IconExternal size={12} />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function About() {
   const { info, cliVersions: versions, toast } = useApp()
   const [copied, setCopied] = useState(false)
@@ -950,7 +1185,8 @@ function About() {
           </button>
         </div>
       </div>
-      <div className="mt-8 overflow-hidden rounded-xl border border-hairline bg-surface-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+      <AppUpdateCard />
+      <div className="mt-5 overflow-hidden rounded-xl border border-hairline bg-surface-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         <div className="flex h-10 items-center border-b border-hairline pr-2 pl-4">
           <span className="flex-1 text-[12.5px] font-medium text-ink-2">{t('about.env')}</span>
           <button className={btn + ' h-6 bg-transparent px-2 text-ink-2 hover:bg-fill'} onClick={() => void copy()} disabled={!info}>

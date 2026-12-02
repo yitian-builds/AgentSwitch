@@ -871,6 +871,13 @@ export const IPC = {
   historyImport: 'history:import',
   historyStat: 'history:stat',
   historyTrash: 'history:trash',
+  updateGetState: 'update:getState',
+  updateCheck: 'update:check',
+  updateDownload: 'update:download',
+  updateCancel: 'update:cancel',
+  updateInstall: 'update:install',
+  updateRevealInstaller: 'update:revealInstaller',
+  updateStateChanged: 'update:stateChanged',
   appInfo: 'app:info'
 } as const
 
