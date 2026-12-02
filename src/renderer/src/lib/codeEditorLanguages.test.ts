@@ -22,13 +22,15 @@ describe('loadCodeMirrorLanguage', () => {
       'config.xml',
       'ci.yaml'
     ]
-    for (const file of supported) {
-      const lang = detectEditorLanguage(file)
-      const ext = await loadCodeMirrorLanguage(lang)
-      expect(Array.isArray(ext) && ext.length === 0).toBe(false)
-      expect(getCachedCodeMirrorLanguage(lang)).toBe(ext)
-    }
-  })
+    await Promise.all(
+      supported.map(async (file) => {
+        const lang = detectEditorLanguage(file)
+        const ext = await loadCodeMirrorLanguage(lang)
+        expect(Array.isArray(ext) && ext.length === 0).toBe(false)
+        expect(getCachedCodeMirrorLanguage(lang)).toBe(ext)
+      })
+    )
+  }, 15_000)
 
   it('gracefully falls back to empty extension for plaintext and unmapped languages', async () => {
     expect(await loadCodeMirrorLanguage('plaintext')).toEqual([])

@@ -270,7 +270,7 @@ export function DebugDrawer({ visibleHeight }: { visibleHeight: string | number 
         </div>
       </div>
 
-      <div className="relative min-h-0 flex-1 bg-[#fafafa] dark:bg-[#0B0D10]">
+      <div className="relative min-h-0 flex-1 bg-terminal-bg">
         {sessions.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-ink-3 dark:text-white/40">
             <IconTerminal size={22} />

@@ -833,7 +833,7 @@ function GitHistorySplit({ children, inspector }: { children: React.ReactNode; i
           }}>
           <span
             aria-hidden="true"
-            className="pointer-events-none h-[2px] w-full bg-transparent transition-colors duration-150 delay-100 group-hover/splitter:bg-ink-3/45 group-data-[dragging]/splitter:delay-0 group-data-[dragging]/splitter:bg-accent/75 dark:group-hover/splitter:bg-ink-3/55"
+            className="pointer-events-none h-[2px] w-full bg-transparent transition-colors duration-150 delay-100 group-hover/splitter:bg-ink-3/45 group-focus-visible/splitter:delay-0 group-focus-visible/splitter:bg-accent group-data-[dragging]/splitter:delay-0 group-data-[dragging]/splitter:bg-accent/75 dark:group-hover/splitter:bg-ink-3/55"
           />
         </div>
         {inspector}

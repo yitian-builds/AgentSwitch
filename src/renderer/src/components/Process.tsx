@@ -271,19 +271,19 @@ function TerminalView({ a }: { a: Activity }) {
   const d = a.detail ?? {}
   const code = d.exitCode
   return (
-    <div className="overflow-hidden rounded-lg bg-[#1F1F22] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
+    <div className="overflow-hidden rounded-lg bg-(--term-surface) shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)]">
       <div className="flex items-center gap-2 border-b border-white/[0.06] px-3 py-1.5">
-        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[#9FE39A]">$ {d.input ?? a.target}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-(--term-cmd)">$ {d.input ?? a.target}</span>
         {code !== undefined && code !== null ? (
-          <span className={`shrink-0 rounded-full px-1.5 py-px font-mono text-[10.5px] ${code === 0 ? 'bg-[#2E5B36] text-[#B5F0B9]' : 'bg-[#6B2A27] text-[#FFC2BC]'}`}>exit {code}</span>
+          <span className={`shrink-0 rounded-full px-1.5 py-px font-mono text-[10.5px] ${code === 0 ? 'bg-(--term-ok-bg) text-(--term-ok-ink)' : 'bg-(--term-err-bg) text-(--term-err-ink)'}`}>exit {code}</span>
         ) : a.status === 'running' ? (
           <span className="shrink-0 text-[10.5px] text-white/50">{t('proc.running')}</span>
         ) : null}
         <CopyButton text={[d.output, d.stderr].filter(Boolean).join('\n')} dark />
       </div>
-      <pre className="max-h-72 overflow-auto px-3 py-2 font-mono text-[11.5px] leading-[17px] whitespace-pre-wrap text-[#E6E6E8] select-text">
+      <pre className="max-h-72 overflow-auto px-3 py-2 font-mono text-[11.5px] leading-[17px] whitespace-pre-wrap text-(--term-ink) select-text">
         {d.output || (a.status === 'running' ? '' : <span className="text-white/40">{t('proc.noOutput')}</span>)}
-        {d.stderr && <span className="text-[#FF9C93]">{(d.output ? '\n' : '') + d.stderr}</span>}
+        {d.stderr && <span className="text-(--term-stderr)">{(d.output ? '\n' : '') + d.stderr}</span>}
       </pre>
     </div>
   )

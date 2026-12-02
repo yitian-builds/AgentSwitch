@@ -97,6 +97,19 @@
   --muted-dot: #aeaeb2;
   --code-bg: #f7f7f9;
   --code-ink: #1d1d1f;
+  --terminal-bg: #fafafa;
+  --overlay-pill: rgba(0, 0, 0, 0.65);
+  --git-added: #2f7d57;
+  --git-renamed: #4a74a8;
+  --git-deleted: #b54c4c;
+  --term-surface: #1f1f22;
+  --term-ink: #e6e6e8;
+  --term-cmd: #9fe39a;
+  --term-ok-bg: #2e5b36;
+  --term-ok-ink: #b5f0b9;
+  --term-err-bg: #6b2a27;
+  --term-err-ink: #ffc2bc;
+  --term-stderr: #ff9c93;
   --scrollbar-thumb: rgba(0, 0, 0, 0.22);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.36);
   --workbench-header-height: 52px;
@@ -162,6 +175,10 @@
   --muted-dot: #636366;
   --code-bg: #17171a;
   --code-ink: #e6e6e8;
+  --terminal-bg: #0b0d10;
+  --git-added: #63b286;
+  --git-renamed: #7da5d4;
+  --git-deleted: #d67a7a;
   --scrollbar-thumb: rgba(255, 255, 255, 0.24);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.38);
 }
@@ -204,6 +221,10 @@
   --color-orange: var(--orange);
   --color-red: var(--red);
   --color-muted-dot: var(--muted-dot);
+  --color-terminal-bg: var(--terminal-bg);
+  --color-git-added: var(--git-added);
+  --color-git-renamed: var(--git-renamed);
+  --color-git-deleted: var(--git-deleted);
   /* black/[x] fills, borders and dividers flip to white tints in dark mode */
   --color-black: var(--tint);
 }
@@ -288,11 +309,7 @@ label {
 
 .xterm-host,
 .xterm-host .xterm-viewport {
-  background: #fafafa !important;
-}
-.dark .xterm-host,
-.dark .xterm-host .xterm-viewport {
-  background: #0b0d10 !important;
+  background: var(--terminal-bg) !important;
 }
 .xterm-host .xterm {
   height: 100%;
@@ -694,6 +711,8 @@ label {
 .cb-reveal { animation: cb-reveal 160ms ease-out forwards; }
 @media (prefers-reduced-motion: reduce) {
   .cb-reveal, .sheet-in, .sheet-out, .scrim-in, .scrim-out { animation-duration: 1ms; }
+  .card-hover, .md-figure img { transition: none; }
+  .card-hover:hover, .md-figure:hover img { transform: none; }
 }
 
 @keyframes xfer-indeterminate {

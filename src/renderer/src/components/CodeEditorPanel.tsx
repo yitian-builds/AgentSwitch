@@ -923,7 +923,7 @@ export function CodeEditorPanel({
                 onOpenExternal={openExternal}
               />
             ) : showingPreview ? (
-              <div data-editor-markdown-preview tabIndex={0} className="h-full overflow-auto p-4 text-[13px] outline-none select-text">
+              <div data-editor-markdown-preview tabIndex={0} className="h-full overflow-auto p-4 text-[13px] outline-none select-text focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent">
                 <MarkdownBase.Provider value={{ baseDir: markdownDir, home, projectDir, onOpenEditorFile: onOpenFile }}>
                   <Markdown text={activeTab.content} />
                 </MarkdownBase.Provider>

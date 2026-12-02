@@ -8,16 +8,16 @@ export const desktopToolbarButton =
   'no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md text-[12.5px] font-medium whitespace-nowrap text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] aria-pressed:bg-black/[0.07] aria-expanded:bg-black/[0.07] dark:aria-pressed:bg-white/[0.10] dark:aria-expanded:bg-white/[0.10] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent'
 
 export const underlineTab = (active: boolean) =>
-  `no-drag flex h-full items-center gap-1 border-b-[1.5px] whitespace-nowrap text-[12px] ${active
+  `no-drag flex h-full items-center gap-1 border-b-[1.5px] whitespace-nowrap text-[12px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent ${active
     ? 'border-ink-2 font-medium text-ink' : 'border-transparent text-ink-2 hover:text-ink'}`
 
 export const gitFileStatusTone: Record<FileChange['status'], string> = {
   M: 'text-warn-muted',
-  A: 'text-[#2f7d57] dark:text-[#63b286]',
-  U: 'text-[#2f7d57] dark:text-[#63b286]',
-  R: 'text-[#4a74a8] dark:text-[#7da5d4]',
-  C: 'text-[#4a74a8] dark:text-[#7da5d4]',
-  D: 'text-[#b54c4c] dark:text-[#d67a7a]'
+  A: 'text-git-added',
+  U: 'text-git-added',
+  R: 'text-git-renamed',
+  C: 'text-git-renamed',
+  D: 'text-git-deleted'
 }
 
 export interface BadgeMeta {

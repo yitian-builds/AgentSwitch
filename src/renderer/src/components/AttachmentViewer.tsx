@@ -58,7 +58,7 @@ function ImageView({ a, projectDir, onClose, onRebindProject, revision }: ViewPr
           skippedReason={a.skippedReason} onRebindProject={onRebindProject} />
       )}
       {candidate && (
-        <div className="flex items-center gap-3 rounded-full bg-[#000]/65 px-3 py-1 text-[14px] font-medium text-white/90" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-3 rounded-full bg-(--overlay-pill) px-3 py-1 text-[14px] font-medium text-white/90" onClick={(e) => e.stopPropagation()}>
           <span className="max-w-[40vw] truncate" title={path ?? a.path ?? a.name}>{a.name}</span>
           {path ? (
             <>

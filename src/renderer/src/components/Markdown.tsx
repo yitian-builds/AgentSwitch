@@ -207,7 +207,7 @@ export function ZoomImage({
         >
           <img key={imageKey} src={candidate.src} alt={caption} onError={onError} className="max-h-[78vh] max-w-[78vw] rounded-2xl shadow-[0_24px_80px_rgba(0,0,0,0.45)]" />
           {(caption || candidate.path) && (
-            <div className="flex items-center gap-3 rounded-full bg-[#000]/65 px-3 py-1 text-[14px] font-medium text-white/90" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-3 rounded-full bg-(--overlay-pill) px-3 py-1 text-[14px] font-medium text-white/90" onClick={(e) => e.stopPropagation()}>
               {caption && <span>{caption}</span>}
               {candidate.path && (
                 <button type="button" className="flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[13px] hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
