@@ -86,7 +86,7 @@ describe('providerCapabilities single source of truth', () => {
     expect(getProviderCapabilities('claude').skillTriggerPrefix).toBe('/')
     expect(getProviderCapabilities('codex').skillTriggerPrefix).toBe('$')
     expect(getProviderCapabilities('gemini').skillTriggerPrefix).toBe('/')
-    expect(getProviderCapabilities('reasonix').skillTriggerPrefix).toBeNull()
+    expect(getProviderCapabilities('reasonix').skillTriggerPrefix).toBe('/')
 
     expect(canUseOAuthLogin('claude')).toBe(true)
     expect(canUseOAuthLogin('codex')).toBe(true)

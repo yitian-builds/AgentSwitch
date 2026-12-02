@@ -304,7 +304,7 @@ function lockIndex(root: string, files: string[]): Map<string, SkillLockEntry> {
         continue
       }
       // Projects can install straight into a provider directory instead of using .agents/skills.
-      for (const provider of ['.claude', '.gemini/config', '.codex', '.agent', '_agents', '_agent']) {
+      for (const provider of ['.claude', '.gemini/config', '.codex', '.reasonix', '.kiro', '.agent', '_agents', '_agent']) {
         const copy = join(root, provider, 'skills', key, 'SKILL.md')
         if (isFile(copy)) index.set(realKey(copy), entry)
       }
@@ -531,18 +531,20 @@ export function readExtDetail(path: string): ExtDetail {
 export function prepareRuleTarget(id: ProfileId, cwd: string | null, scope: 'global' | 'project'): RuleTarget {
   const cfg = getConfig(id)
   if (!getProviderCapabilities(cfg.kind).supportsExtensions) throw new Error(t('reasonix.extensionsUnavailable'))
-  const dir = cfg.kind === 'kiro' ? resolveProfileDir(cfg) : expandHome(cfg.configDir)
+  const dir = cfg.kind === 'kiro' || cfg.kind === 'reasonix' ? resolveProfileDir(cfg) : expandHome(cfg.configDir)
   let target: string
   if (scope === 'project') {
     if (!cwd || !isDir(cwd)) throw new Error('no project directory')
     const root = resolve(cwd)
     if (cfg.kind === 'claude') target = join(root, 'CLAUDE.md')
     else if (cfg.kind === 'codex') target = isFile(join(root, 'AGENTS.override.md')) ? join(root, 'AGENTS.override.md') : join(root, 'AGENTS.md')
+    else if (cfg.kind === 'reasonix') target = join(root, 'AGENTS.md')
     else if (cfg.kind === 'kiro') target = join(root, '.kiro', 'steering', 'rules.md')
     else target = join(root, 'GEMINI.md')
   } else {
     if (cfg.kind === 'claude') target = join(dir, 'CLAUDE.md')
     else if (cfg.kind === 'codex') target = isFile(join(dir, 'AGENTS.override.md')) ? join(dir, 'AGENTS.override.md') : join(dir, 'AGENTS.md')
+    else if (cfg.kind === 'reasonix') target = join(dir, 'AGENTS.md')
     else if (cfg.kind === 'kiro') target = join(dir, 'steering', 'rules.md')
     else target = join(dir, '.gemini', 'GEMINI.md')
   }
@@ -742,7 +744,8 @@ function eventHandlers(event: string, arr: unknown, base: Omit<HookItem, 'event'
     if (!g || typeof g !== 'object') continue
     const group = g as any
     const handlers = Array.isArray(group.hooks) ? group.hooks : [group]
-    const matcher = typeof group.matcher === 'string' && group.matcher && group.matcher !== '*' ? group.matcher : undefined
+    const rawMatcher = typeof group.matcher === 'string' ? group.matcher : typeof group.match === 'string' ? group.match : undefined
+    const matcher = rawMatcher && rawMatcher !== '*' ? rawMatcher : undefined
     for (const h of handlers) if (h && typeof h === 'object') out.push({ event, ...(matcher ? { matcher } : {}), ...base, ...handlerSummary(h) })
   }
   return out
@@ -1228,6 +1231,128 @@ export function scanKiro(kiroHome: string, cwd: string | null, ctx: Ctx = { erro
   return { ...result, skills, rules }
 }
 
+export function scanReasonix(reasonixHome: string, cwd: string | null, ctx: Ctx = { errors: 0 }): Scan {
+  const result = emptyScan(reasonixHome)
+  const prefix = getProviderCapabilities('reasonix').skillTriggerPrefix ?? '/'
+  const { skills, push } = collector(
+    (name) => name,
+    (n) => `${prefix}${n}`
+  )
+  const seenAgents = new Set<string>()
+  const pushAgent = (agent: Scanned<AgentItem>) => {
+    if (!agent.name || seenAgents.has(agent.name)) return
+    seenAgents.add(agent.name)
+    result.agents.push(agent)
+  }
+
+  const scanSkillsAndSubagents = (dir: string, source: ExtSource, depth = 1, root = dir): void => {
+    for (const n of list(dir)) {
+      const sub = join(dir, n)
+      if (!isDir(sub)) continue
+      const md = join(sub, 'SKILL.md')
+      if (isFile(md)) {
+        const { fields: fm, descriptions, labels } = parseLocalizedFrontmatter(readHead(md))
+        const runAs = (fm.runAs ?? fm.run_as ?? '').toLowerCase()
+        if (runAs === 'subagent') {
+          allow(md, true)
+          pushAgent({
+            name: fm.name || n,
+            ...descriptions,
+            ...directoryLabels(root, md, source, true),
+            ...labels,
+            source,
+            model: fm.model || null,
+            tools: fm.tools ? fm.tools.slice(0, 200) : null,
+            path: md
+          })
+          continue
+        }
+        if (fm['user-invocable'] === 'false') continue
+        push(fm.name || n, descriptions, source, { path: md, pack: { ...directoryLabels(root, md, source, true), ...labels } })
+      } else if (depth > 0) {
+        scanSkillsAndSubagents(sub, source, depth - 1, root)
+      }
+    }
+  }
+
+  const chain = projectChain(cwd)
+  const seenSkillDirs = new Set<string>()
+  const skillRoots: { dir: string; source: ExtSource }[] = [
+    ...chain.flatMap((p) => [
+      { dir: join(p, '.reasonix', 'skills'), source: 'project' as const },
+      { dir: join(p, '.agents', 'skills'), source: 'project' as const }
+    ]),
+    { dir: join(reasonixHome, 'skills'), source: 'global' as const }
+  ]
+  for (const { dir, source } of skillRoots) {
+    const key = realKey(dir)
+    if (seenSkillDirs.has(key)) continue
+    seenSkillDirs.add(key)
+    scanSkillsAndSubagents(dir, source)
+  }
+
+  const seenMcp = new Set<string>()
+  const addMcp = (name: string, v: any, source: ExtSource, configPath?: string) => {
+    if (!name || !v || typeof v !== 'object' || seenMcp.has(name)) return
+    seenMcp.add(name)
+    result.mcp.push({
+      name,
+      source,
+      transport: transportOf(v),
+      state: v.disabled === true || v.enabled === false ? 'off' : 'on',
+      ...mcpDetails(v, configPath)
+    })
+  }
+  const addTomlPlugins = (file: string, source: ExtSource) => {
+    const parsed = readToml(file, ctx)
+    if (Array.isArray(parsed?.plugins)) {
+      for (const p of parsed.plugins) {
+        if (p && typeof p === 'object' && typeof p.name === 'string') addMcp(p.name, p, source, file)
+      }
+    }
+    for (const [n, v] of Object.entries<any>(parsed?.mcp_servers ?? {})) {
+      if (v && typeof v === 'object') addMcp(n, v, source, file)
+    }
+  }
+  const addJsonMcp = (file: string, source: ExtSource) => {
+    const raw = readJson(file, ctx)
+    const servers = raw?.mcpServers
+    if (!servers || typeof servers !== 'object') return
+    for (const [n, v] of Object.entries(serverMap(servers))) addMcp(n, v, source, file)
+  }
+
+  // Project reasonix.toml overrides project .mcp.json; project overrides global.
+  for (const p of chain) {
+    addTomlPlugins(join(p, 'reasonix.toml'), 'project')
+    addJsonMcp(join(p, '.mcp.json'), 'project')
+  }
+  addTomlPlugins(join(reasonixHome, 'config.toml'), 'global')
+  addJsonMcp(join(reasonixHome, 'mcp.json'), 'global')
+  if (realKey(reasonixHome) === realKey(join(realHome, '.reasonix'))) {
+    addJsonMcp(join(realHome, '.claude.json'), 'global')
+  }
+
+  // Rules: global AGENTS.md + rules/*.md, then project root down to cwd.
+  const { rules, add: addRule } = ruleList()
+  addRule(join(reasonixHome, 'AGENTS.md'), 'global')
+  for (const file of mdFiles(join(reasonixHome, 'rules'))) addRule(file, 'global')
+  for (const p of [...chain].reverse()) {
+    addRule(join(p, 'AGENTS.md'), 'project')
+    addRule(join(p, '.reasonix', 'AGENTS.md'), 'project')
+    for (const file of mdFiles(join(p, '.reasonix', 'rules'))) addRule(file, 'project')
+  }
+
+  // Hooks: global settings.json + project .reasonix/settings.json.
+  const globalSettings = join(reasonixHome, 'settings.json')
+  result.hooks.push(...eventMapHooks(readJson(globalSettings, ctx), { source: 'global', file: tilde(globalSettings) }))
+  for (const p of chain) {
+    const projSettings = join(p, '.reasonix', 'settings.json')
+    result.hooks.push(...eventMapHooks(readJson(projSettings, ctx), { source: 'project', file: tilde(projSettings) }))
+  }
+
+  return { ...result, skills, rules }
+}
+
 // ---- public -------------------------------------------------------------------------------
 
 const cache = new Map<string, { at: number; scan: Scan; errors: number }>()
@@ -1235,14 +1360,19 @@ const TTL = 15_000
 
 function scan(id: ProfileId, cwd: string | null, refresh: boolean): { scan: Scan; errors: number } {
   const cfg = getConfig(id)
-  const dir = cfg.kind === 'kiro' ? resolveProfileDir(cfg) : expandHome(cfg.configDir)
+  const dir = cfg.kind === 'kiro' || cfg.kind === 'reasonix' ? resolveProfileDir(cfg) : expandHome(cfg.configDir)
   const key = `${id}|${dir}|${cwd ?? ''}`
   const hit = cache.get(key)
   if (hit && !refresh && Date.now() - hit.at < TTL) return hit
   const ctx: Ctx = { errors: 0 }
   let result: Scan
   try {
-    result = cfg.kind === 'claude' ? scanClaude(dir, cwd, ctx) : cfg.kind === 'codex' ? scanCodex(dir, cwd, ctx) : cfg.kind === 'gemini' ? scanAgy(dir, cwd, ctx) : cfg.kind === 'kiro' ? scanKiro(dir, cwd, ctx) : emptyScan(dir)
+    result = cfg.kind === 'claude' ? scanClaude(dir, cwd, ctx)
+      : cfg.kind === 'codex' ? scanCodex(dir, cwd, ctx)
+      : cfg.kind === 'gemini' ? scanAgy(dir, cwd, ctx)
+      : cfg.kind === 'kiro' ? scanKiro(dir, cwd, ctx)
+      : cfg.kind === 'reasonix' ? scanReasonix(dir, cwd, ctx)
+      : emptyScan(dir)
   } catch (e) {
     console.warn('[extensions] scan failed', e)
     result = emptyScan(cfg.kind === 'gemini' ? join(dir, '.gemini') : dir)
