@@ -231,7 +231,7 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
               <button
                 key={p.value}
                 className={`h-7 rounded-full px-3 text-[12px] font-medium transition-colors ${
-                  form.configDir === p.value ? 'bg-accent text-white' : 'bg-fill text-ink-2 hover:bg-fill-hover hover:text-ink'
+                  form.configDir === p.value ? 'bg-accent-solid text-white' : 'bg-fill text-ink-2 hover:bg-fill-hover hover:text-ink'
                 }`}
                 onClick={() => set('configDir', p.value)}
               >
@@ -252,7 +252,7 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
               <button
                 key={m || '_'}
                 className={`h-7 rounded-full px-3 text-[12px] font-medium transition-colors ${
-                  (defSpec.model ?? '') === m ? 'bg-accent text-white' : 'bg-fill text-ink-2 hover:bg-fill-hover hover:text-ink'
+                  (defSpec.model ?? '') === m ? 'bg-accent-solid text-white' : 'bg-fill text-ink-2 hover:bg-fill-hover hover:text-ink'
                 }`}
                 onClick={() => {
                   const opt = models?.models.find((x) => x.id === m) ?? null

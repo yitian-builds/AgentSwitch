@@ -96,7 +96,7 @@ export function TransferProgressModal({ progress, onClose }: { progress: Transfe
                 <IconFolder size={14} /> {t('common.showInFinder')}
               </button>
             )}
-            <button ref={doneButton} type="button" onClick={onClose} className="h-8 rounded-lg bg-accent px-4 text-[13px] font-semibold text-white hover:brightness-110">
+            <button ref={doneButton} type="button" onClick={onClose} className="h-8 rounded-lg bg-accent-solid px-4 text-[13px] font-semibold text-white hover:bg-accent-solid-hover">
               {success ? t('xfer.done') : t('common.close')}
             </button>
           </div>

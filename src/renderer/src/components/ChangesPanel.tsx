@@ -610,7 +610,7 @@ function StashPanel({ dir, tools }: { dir: string; tools: GitTools }) {
             onChange={(e) => setKeepIndex(e.target.checked)} />{t('git.stashKeepIndex')}</label>
         </div>
         <div className="flex justify-between gap-2">
-          <button className="rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-45"
+          <button className="rounded-lg bg-accent-solid px-3 py-1.5 text-[12px] font-medium text-white hover:bg-accent-solid-hover disabled:opacity-45"
             disabled={disabled || !canStash}>{t('git.stashCreate')}</button>
           {!!stashes?.length && <button type="button" className={gitButton + ' enabled:hover:text-danger!'} disabled={disabled || failed}
             onClick={() => void clear()}>{t('git.stashClear')}</button>}
@@ -737,7 +737,7 @@ function CommitSection({ git, disabled, run }: {
             commit('commit')
           }
         }} placeholder={t('git.message')} aria-label={t('git.message')} />
-      <button className="block w-full truncate rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-white disabled:opacity-45"
+      <button className="block w-full truncate rounded-lg bg-accent-solid px-3 py-1.5 text-[12px] font-medium text-white hover:bg-accent-solid-hover disabled:opacity-45"
         disabled={!!disabledReason} title={disabledReason ?? label + ' · ⌘+Enter'} onClick={() => commit('commit')}>{label}</button>
       {git.headCommit && <div className="flex flex-wrap items-center justify-between gap-1">
         <label className="flex items-center gap-1.5 px-1 text-[11.5px] text-ink-2">

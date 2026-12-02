@@ -952,7 +952,7 @@ export function RequestLogView({
                       onClick={() => goToPage(tok)}
                       className={`h-7 min-w-7 rounded-lg px-2 text-[12px] tabular-nums transition-colors ${
                         tok === page
-                          ? 'bg-accent font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
+                          ? 'bg-accent-solid font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
                           : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink disabled:pointer-events-none disabled:opacity-50 dark:hover:bg-white/[0.08]'
                       }`}
                     >

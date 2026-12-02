@@ -150,7 +150,7 @@ export function LoginModal({ profileId }: { profileId: ProfileId }) {
                 <div className="flex items-center gap-2">
                   <span
                     className={`flex h-6 w-6 items-center justify-center rounded-full text-[12px] font-semibold transition-colors ${
-                      done ? 'bg-green text-white' : active ? 'bg-accent text-white' : 'bg-fill text-ink-3'
+                      done ? 'bg-green text-white' : active ? 'bg-accent-solid text-white' : 'bg-fill text-ink-3'
                     }`}
                   >
                     {done ? <IconCheck size={13} strokeWidth={2.6} /> : i + 1}

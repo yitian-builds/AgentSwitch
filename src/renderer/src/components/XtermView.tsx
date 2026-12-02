@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { Terminal, type ITheme } from '@xterm/xterm'
+import '@xterm/xterm/css/xterm.css'
 import { FitAddon } from '@xterm/addon-fit'
 import type { SessionId } from '@shared/types'
 import { terminals } from '../lib/terminals'

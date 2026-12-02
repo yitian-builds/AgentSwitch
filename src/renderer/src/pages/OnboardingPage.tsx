@@ -16,7 +16,7 @@ import { t } from '../state/i18n'
 
 const CARD = 'rounded-2xl bg-surface shadow-[0_0_0_1px_var(--ring),0_1px_2px_rgba(0,0,0,0.04)]'
 const btnPrimary =
-  'inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] bg-accent px-5 text-[13.5px] font-medium text-white shadow-[0_1px_2px_rgba(0,122,255,0.3)] transition-[background-color,transform,opacity] hover:bg-accent-hover active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:bg-black/[0.08] disabled:text-ink-3 disabled:shadow-none'
+  'inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] bg-accent-solid px-5 text-[13.5px] font-medium text-white shadow-[0_1px_2px_rgba(0,122,255,0.3)] transition-[background-color,transform,opacity] hover:bg-accent-solid-hover active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:bg-black/[0.08] disabled:text-ink-3 disabled:shadow-none'
 const btnQuiet = 'inline-flex h-9 items-center rounded-[10px] px-3 text-[13px] font-medium text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink'
 const btnSmall = 'inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 text-[12.5px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-50'
 
@@ -234,12 +234,12 @@ function EngineCard({ kind }: { kind: ProfileKind }) {
               <Spinner size={12} /> {t('ob.installing')}
             </span>
           ) : (
-            <button className={btnSmall + ' bg-accent text-white hover:bg-accent-hover'} onClick={() => void doInstall()}>
+            <button className={btnSmall + ' bg-accent-solid text-white hover:bg-accent-solid-hover'} onClick={() => void doInstall()}>
               <IconDownload size={13} /> {t('eng.install')}
             </button>
           ))}
         {stage === 'installed' && (
-          <button className={btnSmall + ' bg-accent text-white hover:bg-accent-hover'} disabled={busy || loggingIn} onClick={() => void doLogin()}>
+          <button className={btnSmall + ' bg-accent-solid text-white hover:bg-accent-solid-hover'} disabled={busy || loggingIn} onClick={() => void doLogin()}>
             {busy || loggingIn ? <Spinner size={12} /> : null} {t(kind === 'kiro' ? 'eng.kiroLogin' : oauth ? 'eng.login' : 'add.add')}
           </button>
         )}

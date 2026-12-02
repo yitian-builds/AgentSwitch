@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useLayer } from '../lib/escStack'
+import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
 import type { ProfileConfig, ProfileKind, ProfileState } from '@shared/types'
 import { ENGINE_TONE, KIND_META, accountBadge, type BadgeMeta } from '../lib/ui'
 import { BrandIcon, DeepSeekIcon } from './brandIcons'
@@ -108,7 +109,10 @@ export function Modal({
   backdropClose = true,
   native = false,
   surfaceClassName,
-  label
+  label,
+  role = 'dialog',
+  ariaLabelledBy,
+  ariaDescribedBy
 }: {
   children: ReactNode
   onClose: () => void
@@ -119,16 +123,21 @@ export function Modal({
   native?: boolean
   surfaceClassName?: string
   label?: string
+  role?: 'dialog' | 'alertdialog'
+  ariaLabelledBy?: string
+  ariaDescribedBy?: string
 }) {
   // Always occupy the topmost layer so Esc / ⌘W never leak to dialogs or the window underneath.
   useLayer({ onEsc: escClose ? onClose : null, onClose: closeOnCmdW ? onClose : null })
   const dialog = useRef<HTMLDialogElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const modal = dialog.current
     if (!modal) return
     modal.showModal()
     return () => modal.close()
   }, [native])
+  useDialogFocus(panel, !native)
   const widthClass = width === 'auto'
     ? 'w-fit min-w-[min(400px,calc(100vw-48px))] max-w-[min(640px,calc(100vw-48px))]'
     : 'max-w-[calc(100vw-48px)]'
@@ -136,7 +145,8 @@ export function Modal({
   const surface = 'min-w-0 max-h-[88vh] overflow-y-auto overscroll-contain ' + (surfaceClassName ?? 'rounded-xl border border-editor-hairline bg-elevated shadow-[0_24px_64px_rgba(0,0,0,0.18)]')
   if (native) {
     return (
-      <dialog ref={dialog} aria-label={label} className={`no-drag fixed inset-0 m-auto ${widthClass} overflow-visible rounded-2xl bg-transparent text-ink backdrop:bg-(--scrim)`}
+      <dialog ref={dialog} aria-label={label} aria-labelledby={ariaLabelledBy} aria-describedby={ariaDescribedBy}
+        className={`no-drag fixed inset-0 m-auto ${widthClass} overflow-visible rounded-2xl bg-transparent text-ink backdrop:bg-(--scrim)`}
         style={widthStyle}
         onCancel={(event) => { event.preventDefault(); if (escClose) onClose() }}
         onMouseDown={(event) => { if (backdropClose && event.target === dialog.current) onClose() }}>
@@ -150,7 +160,15 @@ export function Modal({
       onMouseDown={() => backdropClose && onClose()}
     >
       <div
-        className={`${widthClass} ${surface}`}
+        ref={panel}
+        role={role}
+        aria-modal="true"
+        aria-label={label}
+        aria-labelledby={ariaLabelledBy}
+        aria-describedby={ariaDescribedBy}
+        tabIndex={-1}
+        onKeyDown={cycleDialogFocus}
+        className={`${widthClass} ${surface} outline-none`}
         style={widthStyle}
         onMouseDown={(e) => e.stopPropagation()}
       >

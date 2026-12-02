@@ -1,16 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { AttachmentText } from '@shared/types'
 import type { Attachment } from '../state/chat'
 import { useEscape } from '../lib/escStack'
+import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
 import { attachmentImages, attachmentPaths, MissingFile, useImageCandidate } from './FilePreview'
 import { t } from '../state/i18n'
 import { IconExternal, IconFile, IconFolder, IconX } from './icons'
 
 const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)
 
-const darkBtn = 'flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[13px] text-white/90 hover:bg-white/25'
-const lightBtn = 'flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] text-ink-2 hover:bg-black/[0.06] hover:text-ink'
+const darkBtn = 'flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[13px] text-white/90 hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white'
+const lightBtn = 'flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] text-ink-2 hover:bg-black/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent'
 
 /**
  * A user attachment opened from its bubble: images as a lightbox (the original file, or the
@@ -36,8 +37,19 @@ const reveal = (path: string) => void window.agentswitch.sys.showInFolder(path)
 function ImageView({ a, projectDir, onClose, onRebindProject, revision }: ViewProps) {
   const { candidate, imageKey, fail } = useImageCandidate(attachmentImages(a, projectDir), revision)
   const path = candidate?.path
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(dialogRef, true)
   return (
-    <div className="fixed inset-0 z-[80] flex cursor-zoom-out flex-col items-center justify-center gap-3 bg-(--scrim)" onClick={onClose}>
+    <div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={a.name}
+      tabIndex={-1}
+      onKeyDown={cycleDialogFocus}
+      className="fixed inset-0 z-[80] flex cursor-zoom-out flex-col items-center justify-center gap-3 bg-(--scrim) outline-none"
+      onClick={onClose}
+    >
       {candidate ? (
         <img key={imageKey} src={candidate.src} alt={a.name} onError={fail}
           className={`max-h-[78vh] max-w-[78vw] rounded-2xl shadow-[0_24px_80px_rgba(0,0,0,0.45)] ${path ? '' : 'min-w-[240px] blur-[0.3px]'}`} />
@@ -90,9 +102,19 @@ function TextView({ a, projectDir, onClose, onRebindProject, revision = 0 }: Vie
   const failed = !paths.length || settled === null
   const data = settled?.data
   const path = settled?.path
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useDialogFocus(dialogRef, true)
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-(--scrim-soft)" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="flex max-h-[80vh] w-[760px] max-w-[88vw] flex-col overflow-hidden rounded-2xl bg-surface shadow-[0_0_0_1px_var(--ring),0_24px_64px_rgba(0,0,0,0.22)]">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={a.name}
+        tabIndex={-1}
+        onKeyDown={cycleDialogFocus}
+        className="flex max-h-[80vh] w-[760px] max-w-[88vw] flex-col overflow-hidden rounded-2xl bg-surface shadow-[0_0_0_1px_var(--ring),0_24px_64px_rgba(0,0,0,0.22)] outline-none"
+      >
         <div className="flex items-center gap-2.5 border-b border-hairline px-4 py-3">
           <IconFile size={16} className="shrink-0 text-ink-2" />
           <span className="min-w-0 flex-1">

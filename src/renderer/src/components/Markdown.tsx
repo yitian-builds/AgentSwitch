@@ -1,5 +1,6 @@
-import { Children, createContext, isValidElement, memo, useContext, useEffect, useState, type ReactElement, type ReactNode } from 'react'
+import { Children, createContext, isValidElement, memo, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { useEscape } from '../lib/escStack'
+import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
 import { stripMarks } from '@shared/markers'
 import type { BundleSkipReason, OutputFileRef } from '@shared/chat'
 import { deriveRelativePath, findMatchingOutputFile, joinPosixRelative, resolveMarkdownImagePath, resolveOutputFileCandidates } from '@shared/fileResolve'
@@ -163,7 +164,9 @@ export function ZoomImage({
   if (fallbackSrc && fallbackSrc !== src) candidates.push({ src: fallbackSrc, path: fallbackPath })
   const { candidate, imageKey, fail } = useImageCandidate(candidates, revision)
   const [open, setOpen] = useState(false)
+  const lightboxRef = useRef<HTMLDivElement>(null)
   useEscape(() => setOpen(false), open && !!candidate)
+  useDialogFocus(lightboxRef, open && !!candidate)
   const label = name || (path ? baseName(path) : alt) || t('md.imageBroken')
   if (!candidate) {
     return (
@@ -192,13 +195,22 @@ export function ZoomImage({
         {caption && <span className="md-caption">{caption}</span>}
       </button>
       {open && createPortal(
-        <div className="fixed inset-0 z-[80] flex cursor-zoom-out flex-col items-center justify-center gap-3 bg-(--scrim)" onClick={() => setOpen(false)}>
+        <div
+          ref={lightboxRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={caption || t('md.clickZoom')}
+          tabIndex={-1}
+          onKeyDown={cycleDialogFocus}
+          className="fixed inset-0 z-[80] flex cursor-zoom-out flex-col items-center justify-center gap-3 bg-(--scrim) outline-none"
+          onClick={() => setOpen(false)}
+        >
           <img key={imageKey} src={candidate.src} alt={caption} onError={onError} className="max-h-[78vh] max-w-[78vw] rounded-2xl shadow-[0_24px_80px_rgba(0,0,0,0.45)]" />
           {(caption || candidate.path) && (
-            <div className="flex items-center gap-3 rounded-full bg-[#000]/65 px-3 py-1 text-[14px] font-medium text-white/90">
+            <div className="flex items-center gap-3 rounded-full bg-[#000]/65 px-3 py-1 text-[14px] font-medium text-white/90" onClick={(e) => e.stopPropagation()}>
               {caption && <span>{caption}</span>}
               {candidate.path && (
-                <button className="flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[13px] hover:bg-white/25"
+                <button type="button" className="flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[13px] hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
                   onClick={(e) => { e.stopPropagation(); reveal() }}>
                   <IconFolder size={14} /> {t('common.showInFinder')}
                 </button>

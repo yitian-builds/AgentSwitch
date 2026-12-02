@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { openSearchPanel } from '@codemirror/search'
 import { EditorView } from '@codemirror/view'
 import { normalizedFilePathKey } from '@shared/fileResolve'
@@ -14,8 +14,9 @@ import { btnPrimary, btnSecondary } from '../lib/ui'
 import { isTabDirty, type EditorTab, type EditorViewMode, type PendingClosePrompt } from '../state/useCodeEditor'
 import { t } from '../state/i18n'
 import { FileTypeIcon } from './FileTypeIcon'
-import { CodeDiffView } from './CodeDiffView'
 import { CodeEditor, type EditorCursorStatus, type EditorSelectionRange } from './CodeEditor'
+
+const CodeDiffView = lazy(() => import('./CodeDiffView').then((m) => ({ default: m.CodeDiffView })))
 import { EditorFileTree } from './EditorFileTree'
 import { EditorLayoutMenu } from './EditorLayoutMenu'
 import { EditorResizeHandle } from './EditorResizeHandle'
@@ -714,7 +715,7 @@ export function CodeEditorPanel({
                   aria-label={t('common.save')}
                   className={`${iconBtn} ${
                     dirty || activeTab.conflictMtimeMs
-                      ? 'bg-accent text-white hover:bg-accent-hover disabled:opacity-50'
+                      ? 'bg-accent-solid text-white hover:bg-accent-solid-hover disabled:opacity-50'
                       : 'text-ink-3 disabled:opacity-45'
                   }`}
                 >
@@ -891,6 +892,7 @@ export function CodeEditorPanel({
                 onOpenExternal={openExternal}
               />
             ) : showingDiff ? (
+              <Suspense fallback={null}>
               <CodeDiffView
                 mode={activeTab.diffMode === 'conflict' ? 'conflict' : activeTab.diffMode === 'git' ? 'git' : 'unsaved'}
                 original={
@@ -908,6 +910,7 @@ export function CodeEditorPanel({
                 onKeepMineAndSave={activeTab.diffMode === 'conflict' ? () => onSaveTab(activeTab.id, { force: true }) : undefined}
                 onExit={() => onExitDiff(activeTab.id)}
               />
+              </Suspense>
             ) : showingImage ? (
               <EditorImagePreview
                 key={activeTab.id}

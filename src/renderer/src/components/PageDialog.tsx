@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { useApp } from '../state/AppContext'
 import { t } from '../state/i18n'
 import { useDrawerLayout } from './DebugDrawer'
 import { SheetCloseButton, WorkspaceSheetModal } from './WorkspaceSheetModal'
-import { UsagePage } from '../pages/UsagePage'
-import { EnginesPage } from '../pages/EnginesPage'
+
+const UsagePage = lazy(() => import('../pages/UsagePage').then((m) => ({ default: m.UsagePage })))
+const EnginesPage = lazy(() => import('../pages/EnginesPage').then((m) => ({ default: m.EnginesPage })))
 
 /**
  * 用量限额 / 模型引擎 as centred dialogs over the chat (like Settings): the conversation keeps
@@ -15,12 +16,13 @@ export function PageDialog() {
   const { page, navigate, drawer } = useApp()
   const { height: drawerHeight } = useDrawerLayout()
   const open = page !== 'workbench'
-  const [shown, setShown] = useState<Exclude<typeof page, 'workbench'>>('usage')
+  const [shown, setShown] = useState<Exclude<typeof page, 'workbench'> | null>(open ? page : null)
   useEffect(() => {
     if (page !== 'workbench') setShown(page)
   }, [page])
   const close = () => navigate('workbench')
   const which = open ? page : shown
+  if (!which) return null
   return (
     <WorkspaceSheetModal
       open={open}
@@ -29,7 +31,9 @@ export function PageDialog() {
       panelClassName="bg-canvas"
       ariaLabel={t(which === 'usage' ? 'usage.title' : 'eng.title')}
     >
-      {which === 'usage' ? <UsagePage onClose={close} /> : <EnginesPage onClose={close} />}
+      <Suspense fallback={null}>
+        {which === 'usage' ? <UsagePage onClose={close} /> : <EnginesPage onClose={close} />}
+      </Suspense>
     </WorkspaceSheetModal>
   )
 }

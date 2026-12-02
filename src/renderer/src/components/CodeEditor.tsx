@@ -15,13 +15,23 @@ import { bracketMatching, indentOnInput } from '@codemirror/language'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import type { FileLineRange } from '@shared/fileReferences'
 import { buildGitGutterExtension, setGitDiffHunksEffect, type GitGutterLabels } from '../lib/codeEditorGitGutter'
-import { resolveCodeMirrorLanguage } from '../lib/codeEditorLanguages'
+import { getCachedCodeMirrorLanguage, loadCodeMirrorLanguage } from '../lib/codeEditorLanguages'
+import { registerCodeEditorSelectionReader } from '../lib/editorSelectionBridge'
 import { buildMinimapExtension, reconfigureMinimap } from '../lib/codeEditorMinimap'
 import { buildEditorThemeExtension } from '../lib/codeEditorTheme'
 import type { GitDiffHunk } from '../lib/editorGitDiff'
 import type { MinimapDiffIndicatorSide } from '../lib/editorMinimap'
 import { buildWordWrapExtension, reconfigureWordWrap } from '../lib/editorWordWrap'
 import { useTheme } from '../state/theme'
+
+registerCodeEditorSelectionReader((host) => {
+  const view = EditorView.findFromDOM(host)
+  if (!view) return null
+  const sel = view.state.selection.main
+  if (sel.empty || sel.to - sel.from > 200) return null
+  const text = view.state.sliceDoc(sel.from, sel.to)
+  return !text.includes('\n') && !text.includes('\r') && text.trim() ? text : null
+})
 
 export type EditorSelectionRange = FileLineRange
 
@@ -288,7 +298,7 @@ export function CodeEditor({
             } : null)
           })
         }),
-        languageCompartment.current.of(resolveCodeMirrorLanguage(languageRef.current)),
+        languageCompartment.current.of(getCachedCodeMirrorLanguage(languageRef.current)),
         themeCompartment.current.of(buildEditorThemeExtension(darkRef.current)),
         readOnlyCompartment.current.of(EditorState.readOnly.of(readOnlyRef.current)),
         wordWrapCompartment.current.of(buildWordWrapExtension(wordWrapRef.current)),
@@ -336,12 +346,22 @@ export function CodeEditor({
     view.dispatch({ effects: themeCompartment.current.reconfigure(buildEditorThemeExtension(dark)) })
   }, [dark])
 
-  // Sync language extension if detected language changes.
+  // Lazily load and sync language extension when file or detected language changes.
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
-    view.dispatch({ effects: languageCompartment.current.reconfigure(resolveCodeMirrorLanguage(language)) })
-  }, [language])
+    let cancelled = false
+    const cached = getCachedCodeMirrorLanguage(language)
+    view.dispatch({ effects: languageCompartment.current.reconfigure(cached) })
+    if (Array.isArray(cached) && cached.length === 0) {
+      void loadCodeMirrorLanguage(language).then((ext) => {
+        if (!cancelled && viewRef.current === view) {
+          view.dispatch({ effects: languageCompartment.current.reconfigure(ext) })
+        }
+      })
+    }
+    return () => { cancelled = true }
+  }, [fileKey, language])
 
   // Sync readOnly state.
   useEffect(() => {

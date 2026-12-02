@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { detectEditorLanguage } from '@shared/editor'
-import { resolveCodeMirrorLanguage } from './codeEditorLanguages'
+import { getCachedCodeMirrorLanguage, loadCodeMirrorLanguage } from './codeEditorLanguages'
 
-describe('resolveCodeMirrorLanguage', () => {
-  it('returns language extensions for supported code and config languages', () => {
+describe('loadCodeMirrorLanguage', () => {
+  it('lazily loads and caches language extensions for supported code and config languages', async () => {
     const supported = [
       'src/app.ts',
       'src/App.tsx',
@@ -24,15 +24,16 @@ describe('resolveCodeMirrorLanguage', () => {
     ]
     for (const file of supported) {
       const lang = detectEditorLanguage(file)
-      const ext = resolveCodeMirrorLanguage(lang)
+      const ext = await loadCodeMirrorLanguage(lang)
       expect(Array.isArray(ext) && ext.length === 0).toBe(false)
+      expect(getCachedCodeMirrorLanguage(lang)).toBe(ext)
     }
   })
 
-  it('gracefully falls back to empty extension for plaintext and unmapped languages', () => {
-    expect(resolveCodeMirrorLanguage('plaintext')).toEqual([])
-    expect(resolveCodeMirrorLanguage(detectEditorLanguage('.gitignore'))).toEqual([])
-    expect(resolveCodeMirrorLanguage(detectEditorLanguage('notes.txt'))).toEqual([])
-    expect(resolveCodeMirrorLanguage('unknown-lang')).toEqual([])
+  it('gracefully falls back to empty extension for plaintext and unmapped languages', async () => {
+    expect(await loadCodeMirrorLanguage('plaintext')).toEqual([])
+    expect(await loadCodeMirrorLanguage(detectEditorLanguage('.gitignore'))).toEqual([])
+    expect(await loadCodeMirrorLanguage(detectEditorLanguage('notes.txt'))).toEqual([])
+    expect(await loadCodeMirrorLanguage('unknown-lang')).toEqual([])
   })
 })

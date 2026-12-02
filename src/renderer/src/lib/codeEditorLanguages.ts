@@ -1,61 +1,81 @@
 import type { Extension } from '@codemirror/state'
-import { cpp } from '@codemirror/lang-cpp'
-import { css } from '@codemirror/lang-css'
-import { go } from '@codemirror/lang-go'
-import { html } from '@codemirror/lang-html'
-import { java } from '@codemirror/lang-java'
-import { javascript } from '@codemirror/lang-javascript'
-import { json } from '@codemirror/lang-json'
-import { markdown } from '@codemirror/lang-markdown'
-import { python } from '@codemirror/lang-python'
-import { rust } from '@codemirror/lang-rust'
-import { sql } from '@codemirror/lang-sql'
-import { xml } from '@codemirror/lang-xml'
-import { yaml } from '@codemirror/lang-yaml'
 
-/** Maps a canonical language id from `detectEditorLanguage` to a CodeMirror 6 extension. */
-export function resolveCodeMirrorLanguage(language: string): Extension {
+const cache = new Map<string, Extension>()
+
+/** Synchronously returns a previously loaded language extension, or `[]` if not yet cached. */
+export function getCachedCodeMirrorLanguage(language: string): Extension {
+  return cache.get(language) ?? []
+}
+
+/**
+ * Lazily loads the CodeMirror 6 language extension for a canonical language id from
+ * `detectEditorLanguage`, keeping all 12 grammar packages out of the initial bundle.
+ */
+export async function loadCodeMirrorLanguage(language: string): Promise<Extension> {
+  const hit = cache.get(language)
+  if (hit) return hit
+
+  let ext: Extension = []
   switch (language) {
     case 'typescript':
-      return javascript({ typescript: true })
+      ext = (await import('@codemirror/lang-javascript')).javascript({ typescript: true })
+      break
     case 'tsx':
-      return javascript({ typescript: true, jsx: true })
+      ext = (await import('@codemirror/lang-javascript')).javascript({ typescript: true, jsx: true })
+      break
     case 'javascript':
-      return javascript()
+      ext = (await import('@codemirror/lang-javascript')).javascript()
+      break
     case 'jsx':
-      return javascript({ jsx: true })
+      ext = (await import('@codemirror/lang-javascript')).javascript({ jsx: true })
+      break
     case 'json':
-      return json()
+      ext = (await import('@codemirror/lang-json')).json()
+      break
     case 'markdown':
-      return markdown()
+      ext = (await import('@codemirror/lang-markdown')).markdown()
+      break
     case 'html':
     case 'vue':
     case 'svelte':
-      return html()
+      ext = (await import('@codemirror/lang-html')).html()
+      break
     case 'css':
     case 'scss':
     case 'sass':
     case 'less':
-      return css()
+      ext = (await import('@codemirror/lang-css')).css()
+      break
     case 'python':
-      return python()
+      ext = (await import('@codemirror/lang-python')).python()
+      break
     case 'rust':
-      return rust()
+      ext = (await import('@codemirror/lang-rust')).rust()
+      break
     case 'go':
-      return go()
+      ext = (await import('@codemirror/lang-go')).go()
+      break
     case 'java':
     case 'kotlin':
-      return java()
+      ext = (await import('@codemirror/lang-java')).java()
+      break
     case 'c':
     case 'cpp':
-      return cpp()
+      ext = (await import('@codemirror/lang-cpp')).cpp()
+      break
     case 'sql':
-      return sql()
+      ext = (await import('@codemirror/lang-sql')).sql()
+      break
     case 'xml':
-      return xml()
+      ext = (await import('@codemirror/lang-xml')).xml()
+      break
     case 'yaml':
-      return yaml()
+      ext = (await import('@codemirror/lang-yaml')).yaml()
+      break
     default:
       return []
   }
+
+  cache.set(language, ext)
+  return ext
 }

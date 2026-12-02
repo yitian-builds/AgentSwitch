@@ -93,7 +93,7 @@ const base =
   'inline-flex items-center justify-center gap-1.5 font-medium select-none transition-[background-color,color,transform,opacity,box-shadow] duration-150 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
 /** Apple system-blue primary, subtle inner highlight. */
-export const btnPrimary = `${base} h-9 rounded-[10px] bg-accent px-4 text-[14px] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.25),0_1px_2px_rgba(0,122,255,0.3)] hover:bg-accent-hover`
+export const btnPrimary = `${base} h-9 rounded-[10px] bg-accent-solid px-4 text-[14px] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.25),0_1px_2px_rgba(0,122,255,0.3)] hover:bg-accent-solid-hover`
 
 /** Neutral filled button (secondary). */
 export const btnSecondary = `${base} h-9 rounded-[10px] bg-fill px-4 text-[14px] text-ink hover:bg-fill-hover`
@@ -102,7 +102,7 @@ export const btnSecondary = `${base} h-9 rounded-[10px] bg-fill px-4 text-[14px]
 export const btnRow = `${base} h-8 rounded-lg bg-fill px-3.5 text-[13px] text-ink hover:bg-fill-hover`
 
 /** Compact primary for list rows. */
-export const btnRowPrimary = `${base} h-8 rounded-lg bg-accent px-3.5 text-[13px] text-white hover:bg-accent-hover`
+export const btnRowPrimary = `${base} h-8 rounded-lg bg-accent-solid px-3.5 text-[13px] text-white hover:bg-accent-solid-hover`
 
 /** Text-only link-style button. */
 export const btnLink = `${base} text-[13px] text-accent hover:text-accent-hover active:scale-100`

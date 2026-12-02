@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useLayer } from '../lib/escStack'
+import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
 import { t } from '../state/i18n'
 import { IconX } from './icons'
 
 const EXIT_MS = 150
-const FOCUSABLE = 'a[href], button, input, select, textarea, [contenteditable="true"], [tabindex]'
 let scrollLocks = 0
 let previousOverflow = ''
 
@@ -15,25 +15,6 @@ function lockScroll() {
   }
   return () => {
     if (--scrollLocks === 0) document.body.style.overflow = previousOverflow
-  }
-}
-
-function cycleFocus(event: KeyboardEvent<HTMLDivElement>) {
-  if (event.key !== 'Tab' || event.defaultPrevented) return
-  const panel = event.currentTarget
-  if (!panel.contains(event.target as Node)) return
-  const scope = (event.target as HTMLElement).closest<HTMLElement>('[role="dialog"], dialog') ?? panel
-  const stops = Array.from(scope.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((element) =>
-    element.tabIndex >= 0 && !element.matches(':disabled') && !element.closest('[inert]') &&
-    element.getClientRects().length > 0 && getComputedStyle(element).visibility === 'visible' &&
-    element.closest('[role="dialog"], dialog') === scope
-  )
-  const current = document.activeElement
-  const next = event.shiftKey ? stops.at(-1) : stops[0]
-  const edge = event.shiftKey ? stops[0] : stops.at(-1)
-  if (current === edge || !stops.includes(current as HTMLElement)) {
-    event.preventDefault()
-    ;(next ?? scope).focus()
   }
 }
 
@@ -87,15 +68,7 @@ export function WorkspaceSheetModal({
     if (mounted) return lockScroll()
   }, [mounted])
 
-  useLayoutEffect(() => {
-    if (!open) return
-    const focused = document.activeElement
-    const target = panel.current?.querySelector<HTMLElement>('[data-sheet-autofocus]') ?? panel.current
-    target?.focus({ preventScroll: true })
-    return () => {
-      if (focused instanceof HTMLElement && focused.isConnected) focused.focus({ preventScroll: true })
-    }
-  }, [open])
+  useDialogFocus(panel, open)
 
   if (!mounted) return null
   return (
@@ -116,7 +89,7 @@ export function WorkspaceSheetModal({
           aria-labelledby={ariaLabelledBy}
           inert={inert}
           tabIndex={-1}
-          onKeyDown={cycleFocus}
+          onKeyDown={cycleDialogFocus}
           className={`workspace-sheet-panel pointer-events-auto flex h-[calc(100vh*2/3)] min-h-[min(460px,calc(100%-32px))] max-h-[min(1040px,calc(100%-32px))] w-[calc(100vw*2/3)] min-w-[min(720px,calc(100vw-32px))] max-w-[min(1600px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-editor-hairline text-ink shadow-[0_24px_64px_rgba(0,0,0,0.18)] outline-none ${open ? 'sheet-in' : 'sheet-out'} ${panelClassName}`}
         >
           {header && <div className="shrink-0">{header}</div>}
@@ -132,7 +105,7 @@ export function WorkspaceSheetModal({
 export function SheetCloseButton({ onClick, label = t('common.close') }: { onClick: () => void; label?: string }) {
   return (
     <button type="button" onClick={onClick} title={label} aria-label={label}
-      className="grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-black/[0.06] hover:text-ink">
+      className="grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-black/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
       <IconX size={16} aria-hidden="true" />
     </button>
   )

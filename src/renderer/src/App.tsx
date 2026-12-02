@@ -11,10 +11,11 @@ import { ProfileConfigModal } from './components/ProfileConfigModal'
 import { AddAccountModal, CliConfigModal, ConfirmDialog } from './components/dialogs'
 import { WorkbenchPage } from './pages/WorkbenchPage'
 import { PageDialog } from './components/PageDialog'
-import { SettingsDialog } from './components/SettingsDialog'
-import { OnboardingPage } from './pages/OnboardingPage'
 import { useOnboarding } from './state/onboarding'
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
+
+const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
+const OnboardingPage = lazy(() => import('./pages/OnboardingPage').then((m) => ({ default: m.OnboardingPage })))
 import { useI18n, t } from './state/i18n'
 import { useStartThread } from './state/threads'
 import { activeThread, clearUnread, onTurnFinished, resolveUnsavedChatClose, selectThread, useChat, useChatStatus, useUnsavedChatClose } from './state/chat'
@@ -136,8 +137,12 @@ function TurnNotifier() {
 }
 
 function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> }) {
-  const { drawer, loginId, configId, byId, info, openConfig, cliConfigKind, addRequest, confirmState, removeAccount, kindState, page, sidebarOpen, toggleSidebar, editorMaximized, trafficLightOwner, workspaceEditorOpen, editorLayout } = useApp()
-  const { height: drawerHeight, dragging: drawerDragging } = useDrawerLayout()
+  const { drawer, loginId, configId, byId, info, openConfig, cliConfigKind, addRequest, confirmState, removeAccount, kindState, page, sidebarOpen, toggleSidebar, editorMaximized, trafficLightOwner, workspaceEditorOpen, editorLayout, settingsOpen } = useApp()
+  const { height: drawerHeight } = useDrawerLayout()
+  const [settingsMounted, setSettingsMounted] = useState(settingsOpen)
+  useEffect(() => {
+    if (settingsOpen) setSettingsMounted(true)
+  }, [settingsOpen])
   const configProfile = configId ? byId(configId) : undefined
   const onboarding = useOnboarding()
   const chatsAvailable = chatStatus === 'ready' || chatStatus === 'saveFailed'
@@ -149,7 +154,9 @@ function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> })
   return (
     <div className="flex h-full">
       {onboarding ? (
-        <OnboardingPage />
+        <Suspense fallback={null}>
+          <OnboardingPage />
+        </Suspense>
       ) : (
         <>
           <NavRail chatsAvailable={chatsAvailable} hiddenByMaximize={editorMaximized}
@@ -157,9 +164,7 @@ function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> })
           <main className="relative flex min-w-0 flex-1 flex-col overflow-clip bg-chat-canvas"
             style={bottomEditor ? { containerType: 'size' } : undefined}>
             <div
-              className={`min-h-0 flex-1 overflow-clip ${
-                drawerDragging ? '' : 'transition-[padding-bottom] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
-              }`}
+              className="min-h-0 flex-1 overflow-clip"
               style={{ paddingBottom: drawer.open ? visibleDrawerHeight : 0 }}
             >
               {chatsAvailable ? <WorkbenchPage /> : (
@@ -180,7 +185,11 @@ function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> })
             <DebugDrawer visibleHeight={visibleDrawerHeight} />
           </main>
           <PageDialog />
-          <SettingsDialog />
+          {settingsMounted && (
+            <Suspense fallback={null}>
+              <SettingsDialog />
+            </Suspense>
+          )}
         </>
       )}
 
@@ -207,8 +216,8 @@ function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> })
 function UnsavedChatDialog() {
   const cancel = () => resolveUnsavedChatClose(false)
   return (
-    <Modal onClose={cancel} width={420}>
-      <div className="p-7" role="alertdialog" aria-modal="true" aria-labelledby="chat-close-title" aria-describedby="chat-close-detail">
+    <Modal onClose={cancel} width={420} role="alertdialog" ariaLabelledBy="chat-close-title" ariaDescribedBy="chat-close-detail">
+      <div className="p-7">
         <h2 id="chat-close-title" className="text-[17px] font-semibold text-ink">{t('chat.closeTitle')}</h2>
         <p id="chat-close-detail" className="mt-2 text-[14px] leading-relaxed text-ink-2">{t('chat.closeUnsaved')}</p>
         <div className="mt-7 flex justify-end gap-2.5">

@@ -1,5 +1,4 @@
 @import 'tailwindcss';
-@import '@xterm/xterm/css/xterm.css';
 
 /* dark: variant follows the .dark class (manual switch), not only the OS media query */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -54,15 +53,15 @@
   --cap-context: #be123c;
   --cap-context-soft: rgb(225 29 72 / 0.11);
   --ink: #1d1d1f;
-  --ink-2: #6e6e73;
-  --ink-3: #86868b;
+  --ink-2: #515156;
+  --ink-3: #68686d;
   --canvas: #f5f5f7;
   --surface: #ffffff;
   --surface-2: #fafafb;
   --editor-chrome: #f7f7f8;
   --editor-canvas: #ffffff;
   --chat-canvas: var(--editor-canvas);
-  --chat-user-bubble: color-mix(in srgb, var(--accent) 70%, #000);
+  --chat-user-bubble: color-mix(in srgb, var(--accent-solid) 76%, #000);
   --elevated: #ffffff;
   --editor-elevated: var(--elevated);
   --editor-hairline: rgba(0, 0, 0, 0.08);
@@ -78,8 +77,10 @@
   --scrim: rgba(0, 0, 0, 0.28);
   /* lighter scrim for sheets the page should still show through (settings) */
   --scrim-soft: rgba(0, 0, 0, 0.22);
-  --accent: #007aff;
-  --accent-hover: #0066d6;
+  --accent: #0066d6;
+  --accent-hover: #0055b3;
+  --accent-solid: #0066d6;
+  --accent-solid-hover: #0055b3;
   /* status: text on canvas, soft background, solid dot / bar */
   --ok: #1a7f45;
   --ok-soft: #e6f6ec;
@@ -125,8 +126,8 @@
   --cap-context: #fb8498;
   --cap-context-soft: rgb(225 29 72 / 0.16);
   --ink: #f5f5f7;
-  --ink-2: #a1a1a6;
-  --ink-3: #6e6e73;
+  --ink-2: #b4b4ba;
+  --ink-3: #96969c;
   --canvas: #1c1c1e;
   --surface: #252528;
   --surface-2: #2c2c2e;
@@ -142,8 +143,10 @@
   --tile: #2c2c2e;
   --scrim: rgba(0, 0, 0, 0.55);
   --scrim-soft: rgba(0, 0, 0, 0.42);
-  --accent: #0a84ff;
-  --accent-hover: #409cff;
+  --accent: #4da3ff;
+  --accent-hover: #74b8ff;
+  --accent-solid: #006be0;
+  --accent-solid-hover: #0a74e6;
   --ok: #30d158;
   --ok-soft: rgba(48, 209, 88, 0.14);
   --warn: #ffb340;
@@ -186,6 +189,8 @@
   --color-tile: var(--tile);
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
+  --color-accent-solid: var(--accent-solid);
+  --color-accent-solid-hover: var(--accent-solid-hover);
   --color-ok: var(--ok);
   --color-ok-soft: var(--ok-soft);
   --color-warn: var(--warn);
@@ -538,7 +543,7 @@ label {
 .hljs-keyword, .hljs-literal, .hljs-built_in.hljs-keyword, .hljs-selector-tag { color: #ad3da4; font-weight: 600; }
 .hljs-string, .hljs-template-string, .hljs-regexp { color: #c41a16; }
 .hljs-number { color: #1c00cf; }
-.hljs-comment, .hljs-quote { color: #8a99a6; font-style: italic; }
+.hljs-comment, .hljs-quote { color: #5c6b77; font-style: italic; }
 .hljs-title, .hljs-title.function_, .hljs-section { color: #326d74; }
 .hljs-title.class_, .hljs-type, .hljs-built_in { color: #703daa; }
 .hljs-attr, .hljs-property, .hljs-variable, .hljs-params { color: #3f6e74; }

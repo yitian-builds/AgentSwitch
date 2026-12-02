@@ -912,7 +912,7 @@ function AboutRow({ title }: { title: ReactNode }) {
 }
 
 const primaryUpdateBtn =
-  'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-60'
+  'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent-solid px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-accent-solid-hover disabled:opacity-60'
 
 function AppUpdateCard() {
   const { info, settingsOpen, settingsSection, settingsAutoDownloadSeq, consumeSettingsAutoDownload, toast } = useApp()

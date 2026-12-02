@@ -1,5 +1,5 @@
-import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
-import { EditorView } from '@codemirror/view'
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { readCodeEditorSelection } from '../lib/editorSelectionBridge'
 import type { CheckpointStatus, RewindPlan } from '@shared/checkpoints'
 import type { OutputFileRef } from '@shared/chat'
 import { deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile, isPreviewableImagePath, joinPosixRelative, outputRefsForMessage, prepareOutputFilePills, resolveOutputFileCandidates } from '@shared/fileResolve'
@@ -31,10 +31,11 @@ import { QuotaDot } from '../components/Usage'
 import { estimateMessageCost, fmtTokens, useUsage } from '../state/usage'
 import { ActivityBar, LiveProgress, PermissionCard, ThinkingCard, UsageLine } from '../components/Process'
 import { CHANGES_PANEL_MIN_W, ChangesPanel, Counts, useFileChanges } from '../components/ChangesPanel'
-import { CodeEditorPanel } from '../components/CodeEditorPanel'
 import { QuickOpenModal } from '../components/QuickOpenModal'
 import { useCodeEditor } from '../state/useCodeEditor'
-import { GitGraphView } from '../components/GitGraphView'
+
+const CodeEditorPanel = lazy(() => import('../components/CodeEditorPanel').then((m) => ({ default: m.CodeEditorPanel })))
+const GitGraphView = lazy(() => import('../components/GitGraphView').then((m) => ({ default: m.GitGraphView })))
 import { gitConflictLabel } from '../components/GitConflicts'
 import { ProjectBar } from '../components/ProjectBar'
 import { GitBranchMenu, GitSyncBar } from '../components/GitBranchMenu'
@@ -394,15 +395,9 @@ export function WorkbenchPage() {
         const activeEl = document.activeElement
         if (activeEl instanceof HTMLElement) {
           const cmHost = activeEl.closest<HTMLElement>('.cm-editor')
-          const view = cmHost ? EditorView.findFromDOM(cmHost) : null
-          if (view) {
-            const sel = view.state.selection.main
-            if (!sel.empty && sel.to - sel.from <= 200) {
-              const selectedText = view.state.sliceDoc(sel.from, sel.to)
-              if (!selectedText.includes('\n') && !selectedText.includes('\r') && selectedText.trim()) {
-                initialQuery = selectedText
-              }
-            }
+          const selectedText = cmHost ? readCodeEditorSelection(cmHost) : null
+          if (selectedText) {
+            initialQuery = selectedText
           }
         }
         codeEditor.setOpen(true)
@@ -1032,11 +1027,11 @@ export function WorkbenchPage() {
                   {!srcOk && !handoffFailed && <span className="block text-[12px] text-warn">{t('wb.srcUnavailable', { name: srcP?.name ?? t('wb.origAccount') })}</span>}
                 </span>
                 {srcOk && !handoffFailed ? (
-                  <button className="h-7 shrink-0 rounded-full bg-accent px-3 font-medium text-white hover:bg-accent/90" onClick={startHandoff}>
+                  <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startHandoff}>
                     {t('wb.letHandoff', { name: srcP!.name })}
                   </button>
                 ) : (
-                  <button disabled={exporting} className="h-7 shrink-0 rounded-full bg-accent px-3 font-medium text-white hover:bg-accent/90 disabled:opacity-60" onClick={() => void doExport(false)}>
+                  <button disabled={exporting} className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={() => void doExport(false)}>
                     {exporting ? t('wb.exporting') : t('wb.exportHandoff')}
                   </button>
                 )}
@@ -1068,7 +1063,7 @@ export function WorkbenchPage() {
                   </span>
                 )}
               </span>
-              <button disabled={compacting} className="h-7 shrink-0 rounded-full bg-accent px-3 font-medium text-white hover:bg-accent/90 disabled:opacity-60" onClick={startCompact} title={t('wb.ctxCompactHint')}>
+              <button disabled={compacting} className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={startCompact} title={t('wb.ctxCompactHint')}>
                 {t('wb.ctxCompact')}
               </button>
               {ctxHandoffSrc && !handoffFailed ? (
@@ -1111,11 +1106,11 @@ export function WorkbenchPage() {
                 )}
               </span>
               {ctxHandoffSrc && !handoffFailed ? (
-                <button className="h-7 shrink-0 rounded-full bg-accent px-3 font-medium text-white hover:bg-accent/90" onClick={startHandoffToNew}>
+                <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startHandoffToNew}>
                   {t('wb.ctxHandoffNew', { name: ctxHandoffSrc.name })}
                 </button>
               ) : (
-                <button disabled={exporting} className="h-7 shrink-0 rounded-full bg-accent px-3 font-medium text-white hover:bg-accent/90 disabled:opacity-60" onClick={() => void doExport(true)}>
+                <button disabled={exporting} className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={() => void doExport(true)}>
                   {exporting ? t('wb.exporting') : t('wb.ctxExportNew')}
                 </button>
               )}
@@ -1146,7 +1141,7 @@ export function WorkbenchPage() {
                 <IconX size={14} />
               </button>
               <span className="min-w-40 flex-1 text-ink-2">{t('wb.ctxCostly', { name: driverP.name, tokens: fmtTokens(contextStats.lastTokens) })}</span>
-              <button className="h-7 shrink-0 rounded-full bg-accent px-3 font-medium text-white hover:bg-accent/90" onClick={startCompact} title={t('wb.ctxCompactHint')}>
+              <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startCompact} title={t('wb.ctxCompactHint')}>
                 {t('wb.ctxCompact')}
               </button>
               <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={dismissCost}>
@@ -1191,6 +1186,7 @@ export function WorkbenchPage() {
         )}
       </div>
       {codeEditor.open && (
+        <Suspense fallback={null}>
         <CodeEditorPanel
           tabs={codeEditor.tabs}
           activeTab={codeEditor.activeTab}
@@ -1248,6 +1244,7 @@ export function WorkbenchPage() {
             setFileRefSeed((prior) => ({ seq: (prior?.seq ?? 0) + 1, path, realPath, lineRange }))
           }}
         />
+        </Suspense>
       )}
       {quickOpen && (
         <QuickOpenModal
@@ -1270,6 +1267,7 @@ export function WorkbenchPage() {
         </Modal>
       )}
       {history && history.dir === ctx.projectDir && (
+        <Suspense fallback={null}>
         <GitGraphView key={history.dir} dir={history.dir} open={history.open} onClose={closeHistory}
           onExited={() => setHistory((current) => current?.open ? current : null)} gitRevision={git.revision}
           remote={showGitTools ? { status: git.status, disabled: git.disabled, pending: git.pending, run: git.run, refresh: git.refresh } : null}
@@ -1279,6 +1277,7 @@ export function WorkbenchPage() {
             if (showGitTools) git.refreshAll()
             else fc.refresh()
           }} />
+        </Suspense>
       )}
       {rewindModal && (
         <RewindDialog
@@ -1413,7 +1412,7 @@ function ParticipantsButton({ participants, driverId, onChange }: { participants
                 className="flex h-10 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left transition-colors enabled:hover:bg-black/[0.04] disabled:cursor-default"
                 title={isDriver ? t('wb.driverAlways') : undefined}
               >
-                <span className={`flex h-[18px] w-[18px] items-center justify-center rounded-[5px] ${on && signedIn ? 'bg-accent text-white' : 'bg-surface shadow-[inset_0_0_0_1.5px_var(--ring)]'} ${!signedIn ? 'opacity-40' : ''}`}>
+                <span className={`flex h-[18px] w-[18px] items-center justify-center rounded-[5px] ${on && signedIn ? 'bg-accent-solid text-white' : 'bg-surface shadow-[inset_0_0_0_1.5px_var(--ring)]'} ${!signedIn ? 'opacity-40' : ''}`}>
                   {on && signedIn && <IconCheck size={12} strokeWidth={3} />}
                 </span>
                 <ProfileAvatar profile={p} size={22} />
@@ -3250,7 +3249,7 @@ function Composer({
               type="button"
               onClick={doSend}
               disabled={!canSend}
-              className={`flex h-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-accent text-white shadow-[0_1px_2px_rgba(0,122,255,0.35)] transition-[background-color,color,transform,box-shadow] hover:bg-accent-hover active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:text-ink-3 disabled:shadow-none ${busy ? 'gap-1.5 px-3 text-[13px] font-medium disabled:bg-fill' : 'w-8 disabled:bg-black/[0.08]'}`}
+              className={`flex h-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-accent-solid text-white shadow-[0_1px_2px_rgba(0,122,255,0.35)] transition-[background-color,color,transform,box-shadow] hover:bg-accent-solid-hover active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:text-ink-3 disabled:shadow-none ${busy ? 'gap-1.5 px-3 text-[13px] font-medium disabled:bg-fill' : 'w-8 disabled:bg-black/[0.08]'}`}
               title={t(busy ? 'wb.queueHint' : 'wb.sendHint', { key: sendKeys(sendKey).send })}
               aria-label={t(busy ? 'wb.queueHint' : 'wb.sendHint', { key: sendKeys(sendKey).send })}
             >

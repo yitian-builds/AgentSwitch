@@ -1908,7 +1908,7 @@ export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | n
                 onSwitch(alt.id)
                 setOpen(false)
               }}
-              className="mt-2.5 flex h-8 w-full items-center justify-center gap-1.5 rounded-full bg-accent font-medium text-white hover:bg-accent/90"
+              className="mt-2.5 flex h-8 w-full items-center justify-center gap-1.5 rounded-full bg-accent-solid font-medium text-white hover:bg-accent-solid-hover"
             >
               {t('usage.switchTo')} <ProfileAvatar profile={alt} size={14} /> {alt.name}
             </button>

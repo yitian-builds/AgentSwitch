@@ -517,7 +517,7 @@ function RuleEditor({
             <button
               onClick={() => void save()}
               disabled={saving || (!dirty && exists)}
-              className="rounded-md bg-accent px-2.5 py-1 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
+              className="rounded-md bg-accent-solid px-2.5 py-1 text-[11.5px] font-medium text-white transition-colors hover:bg-accent-solid-hover disabled:opacity-45"
             >
               {saving ? '…' : t('ext.ruleSave')}
             </button>

@@ -890,7 +890,7 @@ function MenuItem({ onClick, danger = false, children }: { onClick: () => void; 
     <button
       role="menuitem"
       title={labelTitle}
-      className={`flex h-8 w-full min-w-0 items-center rounded-md px-2.5 text-left text-[13px] ${danger ? 'text-danger hover:bg-danger-soft' : 'text-ink hover:bg-accent hover:text-white'}`}
+      className={`flex h-8 w-full min-w-0 items-center rounded-md px-2.5 text-left text-[13px] ${danger ? 'text-danger hover:bg-danger-soft' : 'text-ink hover:bg-accent-solid hover:text-white'}`}
       onClick={() => {
         close()
         onClick()

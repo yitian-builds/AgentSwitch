@@ -4,7 +4,7 @@ import { selectAll } from '@codemirror/commands'
 import { search, searchKeymap } from '@codemirror/search'
 import { drawSelection, EditorView, highlightSpecialChars, keymap, lineNumbers } from '@codemirror/view'
 import { MergeView, unifiedMergeView } from '@codemirror/merge'
-import { resolveCodeMirrorLanguage } from '../lib/codeEditorLanguages'
+import { getCachedCodeMirrorLanguage, loadCodeMirrorLanguage } from '../lib/codeEditorLanguages'
 import { buildEditorThemeExtension } from '../lib/codeEditorTheme'
 import { buildWordWrapExtension, reconfigureWordWrap } from '../lib/editorWordWrap'
 import { useTheme } from '../state/theme'
@@ -38,6 +38,7 @@ export function CodeDiffView({
   const [layout, setLayout] = useState<'unified' | 'split'>('unified')
   const hostRef = useRef<HTMLDivElement>(null)
   const wordWrapCompartment = useRef(new Compartment())
+  const languageCompartment = useRef(new Compartment())
   const viewsRef = useRef<EditorView[]>([])
   const wordWrapRef = useRef(wordWrap)
   wordWrapRef.current = wordWrap
@@ -55,7 +56,7 @@ export function CodeDiffView({
       EditorView.contentAttributes.of({ tabindex: '0' }),
       search({ top: true }),
       keymap.of([{ key: 'Mod-a', run: selectAll, preventDefault: true }, ...searchKeymap]),
-      resolveCodeMirrorLanguage(language),
+      languageCompartment.current.of(getCachedCodeMirrorLanguage(language)),
       buildEditorThemeExtension(dark),
       wordWrapCompartment.current.of(buildWordWrapExtension(wordWrapRef.current))
     ]
@@ -66,6 +67,18 @@ export function CodeDiffView({
         })
       : null
     resizeObserver?.observe(host)
+
+    let cancelled = false
+    const applyLanguage = () => {
+      const cached = getCachedCodeMirrorLanguage(language)
+      if (!Array.isArray(cached) || cached.length > 0) return
+      void loadCodeMirrorLanguage(language).then((ext) => {
+        if (cancelled) return
+        for (const view of viewsRef.current) {
+          view.dispatch({ effects: languageCompartment.current.reconfigure(ext) })
+        }
+      })
+    }
 
     if (layout === 'unified') {
       const view = new EditorView({
@@ -85,7 +98,9 @@ export function CodeDiffView({
         })
       })
       viewsRef.current = [view]
+      applyLanguage()
       return () => {
+        cancelled = true
         resizeObserver?.disconnect()
         viewsRef.current = []
         view.destroy()
@@ -101,7 +116,9 @@ export function CodeDiffView({
       collapseUnchanged: { margin: 3, minSize: 4 }
     })
     viewsRef.current = [merge.a, merge.b]
+    applyLanguage()
     return () => {
+      cancelled = true
       resizeObserver?.disconnect()
       viewsRef.current = []
       merge.destroy()

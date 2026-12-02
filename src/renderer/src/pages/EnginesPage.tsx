@@ -20,7 +20,7 @@ import { DialogHeader } from '../components/PageDialog'
 /** macOS card material: white, hairline border, barely-there shadow. */
 const CARD = 'rounded-xl border border-hairline bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
 const btnSolid =
-  'inline-flex h-7 items-center justify-center gap-1.5 rounded-lg bg-accent px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-40'
+  'inline-flex h-7 items-center justify-center gap-1.5 rounded-lg bg-accent-solid px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-accent-solid-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-40'
 const btnText =
   'inline-flex h-7 items-center rounded-lg px-2.5 text-[12.5px] font-medium text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-40'
 const btnIcon =
@@ -441,7 +441,7 @@ function RowMenu({ items }: { items: { label: string; run: () => void; destructi
                 role="menuitem"
                 title={it.label}
                 disabled={it.disabled}
-                className={`flex h-8 w-full min-w-0 items-center rounded-md px-2.5 text-left text-[13px] disabled:opacity-40 ${it.destructive ? 'text-danger hover:bg-danger-soft' : 'text-ink enabled:hover:bg-accent enabled:hover:text-white'}`}
+                className={`flex h-8 w-full min-w-0 items-center rounded-md px-2.5 text-left text-[13px] disabled:opacity-40 ${it.destructive ? 'text-danger hover:bg-danger-soft' : 'text-ink enabled:hover:bg-accent-solid enabled:hover:text-white'}`}
                 onClick={() => {
                   setOpen(false)
                   it.run()

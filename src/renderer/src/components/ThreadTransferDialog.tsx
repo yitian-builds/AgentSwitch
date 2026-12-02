@@ -169,7 +169,7 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
           <button
             onClick={() => onExport(selected)}
             disabled={!selected.size || busy}
-            className="h-8 rounded-lg bg-accent px-4 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
+            className="h-8 rounded-lg bg-accent-solid px-4 text-[13px] font-medium text-white transition-colors hover:bg-accent-solid-hover disabled:opacity-45"
           >
             {busy ? '…' : t('xfer.exportBtn', { n: selected.size })}
           </button>
@@ -385,7 +385,7 @@ export function ImportThreadsDialog({ preview, onClose, onImport }: {
             <button
               onClick={() => onImport({ filePath, selectedThreadIds: [...selected], projectMap }, conflictMode, selectedEntries.length)}
               disabled={!selectedEntries.length}
-              className="h-8 rounded-lg bg-accent px-4 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-45"
+              className="h-8 rounded-lg bg-accent-solid px-4 text-[13px] font-medium text-white transition-colors hover:bg-accent-solid-hover disabled:opacity-45"
             >
               {t('xfer.importBtn', { n: selectedEntries.length })}
             </button>

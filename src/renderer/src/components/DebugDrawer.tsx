@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { SessionId, SessionInfo } from '@shared/types'
 import { useApp } from '../state/AppContext'
 import { terminals } from '../lib/terminals'
-import { XtermView } from './XtermView'
 import { IconPlus, IconTerminal, IconX } from './icons'
+
+const XtermView = lazy(() => import('./XtermView').then((m) => ({ default: m.XtermView })))
 import { t } from '../state/i18n'
 import { activeThread, useChat } from '../state/chat'
 import { useDraft } from '../state/draft'
@@ -276,7 +277,9 @@ export function DebugDrawer({ visibleHeight }: { visibleHeight: string | number 
             <div className="text-[13px]">{t('dbg.empty')}</div>
           </div>
         ) : (
-          sessions.map((s) => <XtermView key={s.sessionId} sessionId={s.sessionId} visible={drawer.open && s.sessionId === active} />)
+          <Suspense fallback={null}>
+            {sessions.map((s) => <XtermView key={s.sessionId} sessionId={s.sessionId} visible={drawer.open && s.sessionId === active} />)}
+          </Suspense>
         )}
       </div>
     </div>

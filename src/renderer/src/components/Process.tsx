@@ -173,7 +173,7 @@ export function PermissionCard({ permission: p }: { permission: PendingPermissio
             <div key={option.id} className="flex max-w-full flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                className={`${action} ${option.role === 'allow_once' ? 'bg-accent text-white enabled:hover:bg-accent-hover' : 'bg-fill text-ink enabled:hover:bg-fill-hover'}`}
+                className={`${action} ${option.role === 'allow_once' ? 'bg-accent-solid text-white enabled:hover:bg-accent-solid-hover' : 'bg-fill text-ink enabled:hover:bg-fill-hover'}`}
                 aria-label={label}
                 disabled={sending || seconds === 0}
                 onClick={() => void reply(option.id)}
