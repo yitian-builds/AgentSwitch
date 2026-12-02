@@ -1707,5 +1707,16 @@ export const ja: Dict = {
   'usage.kiroResetsOn': "{date} にリセット",
   'usage.kiroSyncedAgo': "クレジット同期 {ago}",
   'usage.kiroFetchFailed': "クレジットを取得できません",
-  'usage.kiroAuthRequired': "Kiro にサインインしていないかセッションが期限切れです。再サインインしてください"
+  'usage.kiroAuthRequired': "Kiro にサインインしていないかセッションが期限切れです。再サインインしてください",
+
+  // ---- conversation turn navigator
+  'turnNav.ariaLabel': '会話ターンナビゲーター',
+  'turnNav.jumpToTurn': '第 {n} ターンへ移動：{title}',
+  'turnNav.previewLabel': '第 {n} ターンのプレビュー',
+  'turnNav.bookmarkAdd': 'このターンをブックマーク',
+  'turnNav.bookmarkRemove': 'ブックマークを解除',
+  'turnNav.imageFallback': '[画像]',
+  'turnNav.attachmentFallback': '[添付ファイル]',
+  'turnNav.streamingFallback': '思考・生成中…',
+  'turnNav.emptyReplyFallback': '返信はまだありません'
 }

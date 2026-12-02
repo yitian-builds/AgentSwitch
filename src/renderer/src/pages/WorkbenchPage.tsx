@@ -59,6 +59,7 @@ import {
 } from '../lib/compactCommand'
 import { useStartThread } from '../state/threads'
 import { Markdown, MarkdownBase, OutputImage } from '../components/Markdown'
+import { TurnNavigator } from '../components/TurnNavigator'
 import { IconAlert, IconArchive, IconArrowRight, IconArrowUp, IconAt, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconEdit, IconFile, IconFolder, IconFolderTree, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconStop, IconTerminal, IconX, Spinner } from '../components/icons'
 import { findModel, getModelList, loadModels, useModels, useModelsVersion } from '../state/models'
 import {
@@ -280,8 +281,29 @@ export function WorkbenchPage() {
     }, 650)
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }, [])
+  const [flashingAnchorId, setFlashingAnchorId] = useState<string | null>(null)
+  const flashTimerRef = useRef<number | null>(null)
+  const jumpToTurn = useCallback((anchorId: string) => {
+    const el = scroller.current
+    if (!el) return
+    const target = el.querySelector<HTMLElement>(`[data-turn-anchor="${CSS.escape(anchorId)}"]`)
+    if (!target) return
+    stick.current = false
+    scrollingToBottom.current = false
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    setFlashingAnchorId(null)
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current)
+    window.requestAnimationFrame(() => {
+      setFlashingAnchorId(anchorId)
+      flashTimerRef.current = window.setTimeout(() => {
+        setFlashingAnchorId(null)
+        flashTimerRef.current = null
+      }, 850)
+    })
+  }, [])
   useEffect(() => () => {
     if (scrollTimer.current) window.clearTimeout(scrollTimer.current)
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current)
   }, [])
   const messages = useMemo(() => threadMessages(thread), [thread])
   const filePaths = useMemo(() => messages.flatMap((msg) => {
@@ -808,6 +830,14 @@ export function WorkbenchPage() {
           </div>
         </div>
 
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <TurnNavigator
+            threadId={thread?.id}
+            messages={messages}
+            scrollerRef={scroller}
+            bottomInset={composerH}
+            onJumpToTurn={jumpToTurn}
+          />
         <div
           ref={scroller}
           data-scroller
@@ -826,7 +856,7 @@ export function WorkbenchPage() {
             setAtBottom(near)
           }}
         >
-          <div className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col px-3.5 pt-2 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ paddingBottom: composerH + 28 }}>
+          <div className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col px-3.5 pt-2 @min-[640px]/chat-pane:px-5 @min-[720px]/chat-pane:pl-9 @min-[1040px]/chat-pane:pr-6 @min-[1160px]/chat-pane:pl-6" style={{ paddingBottom: composerH + 28 }}>
             {projectMissing && (
               <div className="project-missing-banner" role="status">
                 <IconFolder size={16} className="shrink-0" />
@@ -875,14 +905,19 @@ export function WorkbenchPage() {
                       if (m.role === 'user') {
                         const canRewind = !!thread && editableIds.has(m.id) && m.kind !== 'handoff'
                         return (
-                          <UserBubble
+                          <div
                             key={m.id}
-                            msg={m}
-                            fileExists={fileExists}
-                            onQuote={m.kind !== 'handoff' && m.text.trim() ? () => onQuote(m) : undefined}
-                            onRewind={canRewind ? () => void openRewind(m) : undefined}
-                            rewindDisabled={rewindBlocked}
-                          />
+                            data-turn-anchor={m.kind !== 'handoff' ? m.id : undefined}
+                            className={`scroll-mt-4 ${flashingAnchorId === m.id ? 'turn-jump-flash' : ''}`}
+                          >
+                            <UserBubble
+                              msg={m}
+                              fileExists={fileExists}
+                              onQuote={m.kind !== 'handoff' && m.text.trim() ? () => onQuote(m) : undefined}
+                              onRewind={canRewind ? () => void openRewind(m) : undefined}
+                              rewindDisabled={rewindBlocked}
+                            />
+                          </div>
                         )
                       }
                       const checkpoint = checkpointReplies.get(m.id)
@@ -904,6 +939,7 @@ export function WorkbenchPage() {
               </div>
             )}
           </div>
+        </div>
         </div>
 
         <div

@@ -1729,5 +1729,16 @@ export const zhTW: Dict = {
   'usage.kiroResetsOn': "將於 {date} 重置",
   'usage.kiroSyncedAgo': "積分同步 {ago}",
   'usage.kiroFetchFailed': "無法取得積分",
-  'usage.kiroAuthRequired': "Kiro 未登入或工作階段已過期，請重新登入"
+  'usage.kiroAuthRequired': "Kiro 未登入或工作階段已過期，請重新登入",
+
+  // ---- conversation turn navigator
+  'turnNav.ariaLabel': '對話樓層導覽',
+  'turnNav.jumpToTurn': '跳轉至第 {n} 輪：{title}',
+  'turnNav.previewLabel': '第 {n} 輪對話預覽',
+  'turnNav.bookmarkAdd': '收藏此輪對話',
+  'turnNav.bookmarkRemove': '取消收藏',
+  'turnNav.imageFallback': '[圖片]',
+  'turnNav.attachmentFallback': '[附件]',
+  'turnNav.streamingFallback': '正在思考與生成…',
+  'turnNav.emptyReplyFallback': '尚無回覆內容'
 }

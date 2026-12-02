@@ -396,3 +396,8 @@ export const IconGrip = ({ size = 14, ...rest }: P) => (
     <circle cx="15" cy="18" r="1.5" />
   </svg>
 )
+export const IconBookmark = ({ filled, ...p }: P & { filled?: boolean }) => (
+  <svg {...base(p)} fill={filled ? 'currentColor' : 'none'}>
+    <path d="M6.5 4.5h11a1 1 0 0 1 1 1V20l-6.5-4-6.5 4V5.5a1 1 0 0 1 1-1Z" />
+  </svg>
+)

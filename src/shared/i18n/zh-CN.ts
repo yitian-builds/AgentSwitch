@@ -1731,5 +1731,16 @@ export const zhCN = {
   'usage.kiroResetsOn': "将于 {date} 重置",
   'usage.kiroSyncedAgo': "积分同步 {ago}",
   'usage.kiroFetchFailed': "无法获取积分",
-  'usage.kiroAuthRequired': "Kiro 未登录或会话已过期，请重新登录"
+  'usage.kiroAuthRequired': "Kiro 未登录或会话已过期，请重新登录",
+
+  // ---- conversation turn navigator
+  'turnNav.ariaLabel': '对话楼层导航',
+  'turnNav.jumpToTurn': '跳转到第 {n} 轮：{title}',
+  'turnNav.previewLabel': '第 {n} 轮对话预览',
+  'turnNav.bookmarkAdd': '收藏此轮对话',
+  'turnNav.bookmarkRemove': '取消收藏',
+  'turnNav.imageFallback': '[图片]',
+  'turnNav.attachmentFallback': '[附件]',
+  'turnNav.streamingFallback': '正在思考与生成…',
+  'turnNav.emptyReplyFallback': '暂无回复内容'
 } as const

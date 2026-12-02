@@ -1707,5 +1707,16 @@ export const en: Dict = {
   'usage.kiroResetsOn': "Resets on {date}",
   'usage.kiroSyncedAgo': "Credits synced {ago}",
   'usage.kiroFetchFailed': "Unable to fetch credits",
-  'usage.kiroAuthRequired': "Kiro is signed out or session expired. Sign in again."
+  'usage.kiroAuthRequired': "Kiro is signed out or session expired. Sign in again.",
+
+  // ---- conversation turn navigator
+  'turnNav.ariaLabel': 'Conversation turn navigator',
+  'turnNav.jumpToTurn': 'Jump to turn #{n}: {title}',
+  'turnNav.previewLabel': 'Preview of turn #{n}',
+  'turnNav.bookmarkAdd': 'Bookmark this turn',
+  'turnNav.bookmarkRemove': 'Remove bookmark',
+  'turnNav.imageFallback': '[Image]',
+  'turnNav.attachmentFallback': '[Attachment]',
+  'turnNav.streamingFallback': 'Thinking and generating…',
+  'turnNav.emptyReplyFallback': 'No reply yet'
 }

@@ -12,6 +12,7 @@ import { cleanTitle, fallbackTaskSummary, readMarks, stripMarks } from '@shared/
 import { toTranscript } from '@shared/transcript'
 import { addPermission, isPendingPermission, reconcilePermissions, resolvePermission } from './permissionState'
 import { dequeueMessage, enqueueMessage, shouldAutoSendQueued } from './messageQueue'
+import { clearThreadTurnBookmarks } from '../lib/turnNavigator'
 
 /**
  * Threads: one unified multi-model conversation each. Module-level store (survives page
@@ -393,6 +394,7 @@ export async function deleteThread(id: string, purgeCli = false) {
   if (!t) return null
   drafts.delete(id)
   deletedDrafts.add(id)
+  clearThreadTurnBookmarks(id)
   const threads = state.threads.filter((x) => x.id !== id)
   set({ threads, activeId: state.activeId === id ? (threads[0]?.id ?? null) : state.activeId })
   if (t.activeTurn) await window.agentswitch.chat.stop(id)

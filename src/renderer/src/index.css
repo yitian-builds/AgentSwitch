@@ -706,3 +706,33 @@ label {
     transform: translateX(100%);
   }
 }
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes turn-jump-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 14%, transparent);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+.turn-jump-flash {
+  border-radius: 14px;
+  animation: turn-jump-flash 820ms ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn-jump-flash {
+    animation: none;
+    background-color: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+}
