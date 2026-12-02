@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { SessionId, SessionInfo } from '@shared/types'
-import { useApp } from '../state/AppContext'
+import { useAppActions, useAppData, useAppDrawer, useAppLayout } from '../state/AppContext'
 import { terminals } from '../lib/terminals'
 import { IconPlus, IconTerminal, IconX } from './icons'
 
@@ -50,7 +50,10 @@ export function useDrawerLayout(): DrawerLayout {
  * folder (or the system home directory when no project is selected).
  */
 export function DebugDrawer({ visibleHeight }: { visibleHeight: string | number }) {
-  const { drawer, closeDrawer, setDrawerSession, toast, info, page } = useApp()
+  const { drawer } = useAppDrawer()
+  const { closeDrawer, setDrawerSession, toast } = useAppActions()
+  const { info } = useAppData()
+  const { page } = useAppLayout()
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [loaded, setLoaded] = useState(false)
   const known = useRef(new Set<SessionId>())

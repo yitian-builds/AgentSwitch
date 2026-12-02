@@ -10,7 +10,7 @@ import { FileSearchMenu } from '../components/FileSearchMenu'
 import { useOverview, usePins } from '../state/extensions'
 import { useFileSearch, type ComposerFileCandidate } from '../state/useFileSearch'
 import { openOnboarding } from '../state/onboarding'
-import { useApp, useSortedAccounts } from '../state/AppContext'
+import { useAppActions, useAppData, useAppDrawer, useAppLayout, useSortedAccounts } from '../state/AppContext'
 import { applyCapabilityInsert, buildCapabilityInsert, buildQuickCapabilitiesView, cycleQuickCapabilityTab, extensionPinKey, matchSlashTrigger, scanCapabilityReferences, type ExtTabId, type QuickCapabilityItem, type QuickCapabilityTab, type SlashTrigger } from '../lib/slashTrigger'
 import {
   clampFileTreeWidth, clampPanelHeight, clampPanelWidth, defaultPanelWidth, EDITOR_CHAT_MIN_W,
@@ -27,7 +27,7 @@ import { stripMarks } from '@shared/markers'
 import { kiroMentions, maskCode } from '@shared/mentions'
 import { prepareUserMarkdown } from '../lib/userMarkdown'
 import { EffortBar } from '../components/EffortBar'
-import { QuotaDot } from '../components/Usage'
+import { QuotaDot } from '../components/QuotaDot'
 import { estimateMessageCost, fmtTokens, useUsage } from '../state/usage'
 import { ActivityBar, LiveProgress, PermissionCard, ThinkingCard, UsageLine } from '../components/Process'
 import { CHANGES_PANEL_MIN_W, ChangesPanel, Counts, useFileChanges } from '../components/ChangesPanel'
@@ -212,9 +212,33 @@ function contextWindow(kind: ProfileState['kind'], model: string | null): number
   return defaultContextWindowFor(kind, model)
 }
 
-export function WorkbenchPage() {
-  const { byId, profiles, info, confirm, toast, drawer, openDrawer, closeDrawer, sidebarOpen, setSidebarOpen, toggleSidebar,
-    trafficLightOwner, editorLayout: layout, setEditorLayout, setEditorMaximized, setWorkspaceEditorOpen } = useApp()
+function DebugTerminalButton() {
+  const { info } = useAppData()
+  const { drawer } = useAppDrawer()
+  const { openDrawer, closeDrawer } = useAppActions()
+  return (
+    <button
+      onClick={() => (drawer.open ? closeDrawer() : openDrawer())}
+      className={`${desktopToolbarButton} relative w-7 justify-center`}
+      aria-pressed={drawer.open}
+      title={
+        t('nav.debugLog') +
+        (info
+          ? '\n' +
+            (info.shellEnvSource === 'login' ? t('nav.shellLogin') : info.shellEnvSource === 'cache' ? t('nav.shellCache') : t('nav.shellFallback', { error: info.shellEnvError ?? '' }))
+          : '')
+      }
+    >
+      <IconTerminal size={15} className={drawer.open ? 'text-accent' : 'text-cap-agents'} />
+      {info && <span className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${info.shellEnvSource === 'fallback' ? 'bg-orange' : 'bg-green'}`} />}
+    </button>
+  )
+}
+
+export const WorkbenchPage = memo(function WorkbenchPage() {
+  const { byId, profiles, info } = useAppData()
+  const { sidebarOpen, trafficLightOwner, editorLayout: layout } = useAppLayout()
+  const { confirm, toast, setSidebarOpen, toggleSidebar, setEditorLayout, setEditorMaximized, setWorkspaceEditorOpen } = useAppActions()
   const { showDebugTerminal, showGitTools } = useSettings()
   const chat = useChat()
   const thread = activeThread(chat)
@@ -685,21 +709,34 @@ export function WorkbenchPage() {
   const conflictLabel = gitTools ? gitConflictLabel(gitTools.status.inProgress, gitTools.status.conflicts) : null
   const nChanged = (fc.changes?.files.length ?? 0) + (fc.changes?.more ?? 0)
 
+  const threadRef = useRef(thread)
+  threadRef.current = thread
+  const checkpointDepsRef = useRef({ checkpoints, showGitTools, git, fc })
+  checkpointDepsRef.current = { checkpoints, showGitTools, git, fc }
+  const onCheckpointChange = useCallback(() => {
+    const { checkpoints: cp, showGitTools: useGit, git: g, fc: f } = checkpointDepsRef.current
+    cp.refresh()
+    if (useGit) g.refreshAll()
+    else f.refresh()
+  }, [])
+  const editableIds = useMemo(() => new Set(thread?.messages.map((x) => x.id) ?? []), [thread?.messages])
+
   const openRewind = useCallback(
     async (msg: UserMessage) => {
-      if (!thread) return
-      if (isThreadBusy(thread) || thread.pause || (thread.queuedMessages?.length ?? 0) > 0) {
+      const current = threadRef.current
+      if (!current) return
+      if (isThreadBusy(current) || current.pause || (current.queuedMessages?.length ?? 0) > 0) {
         toast({ kind: 'warn', title: t('rewind.busy') })
         return
       }
-      const idx = thread.messages.findIndex((m) => m.id === msg.id)
+      const idx = current.messages.findIndex((m) => m.id === msg.id)
       if (idx < 0) return
-      const affected = thread.messages.slice(idx)
+      const affected = current.messages.slice(idx)
       const turnIds = [...new Set(affected.map((m) => m.turnId).filter(Boolean))]
       const turnsCount = Math.max(1, affected.filter((m) => m.role === 'user' && m.kind !== 'handoff').length)
-      setRewindModal({ threadId: thread.id, message: msg, turnsCount, plan: null, loading: true, error: null })
+      setRewindModal({ threadId: current.id, message: msg, turnsCount, plan: null, loading: true, error: null })
       try {
-        const res = await window.agentswitch.chat.rewindPlan(thread.id, turnIds)
+        const res = await window.agentswitch.chat.rewindPlan(current.id, turnIds)
         if (res.kind === 'ready') {
           setRewindModal((cur) => (cur && cur.message.id === msg.id ? { ...cur, plan: res, loading: false } : cur))
         } else {
@@ -710,7 +747,7 @@ export function WorkbenchPage() {
         setRewindModal((cur) => (cur && cur.message.id === msg.id ? { ...cur, loading: false, error: e instanceof Error ? e.message : String(e) } : cur))
       }
     },
-    [thread, toast]
+    [toast]
   )
 
   const executeRewind = useCallback(
@@ -783,23 +820,7 @@ export function WorkbenchPage() {
               className="flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium whitespace-nowrap text-danger hover:bg-danger-soft"
               title={conflictLabel}><IconAlert size={14} className="shrink-0" /><span className="hidden @min-[520px]:inline">{conflictLabel}</span></button>}
             <ParticipantsButton participants={participants} driverId={driverP?.id ?? null} onChange={(ids) => update({ participants: ids })} />
-            {showDebugTerminal && (
-              <button
-                onClick={() => (drawer.open ? closeDrawer() : openDrawer())}
-                className={`${desktopToolbarButton} relative w-7 justify-center`}
-                aria-pressed={drawer.open}
-                title={
-                  t('nav.debugLog') +
-                  (info
-                    ? '\n' +
-                      (info.shellEnvSource === 'login' ? t('nav.shellLogin') : info.shellEnvSource === 'cache' ? t('nav.shellCache') : t('nav.shellFallback', { error: info.shellEnvError ?? '' }))
-                    : '')
-                }
-              >
-                <IconTerminal size={15} className={drawer.open ? 'text-accent' : 'text-cap-agents'} />
-                {info && <span className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${info.shellEnvSource === 'fallback' ? 'bg-orange' : 'bg-green'}`} />}
-              </button>
-            )}
+            {showDebugTerminal && <DebugTerminalButton />}
             <button
               onClick={toggleChanges}
               aria-pressed={changesOpen}
@@ -893,8 +914,9 @@ export function WorkbenchPage() {
               <div className="space-y-6">
                 <MarkdownBase.Provider value={markdownBase}>
                   {(() => {
-                    const editableIds = new Set(thread?.messages.map((x) => x.id) ?? [])
-                    const rewindBlocked = !thread || isThreadBusy(thread) || !!thread.pause || (thread.queuedMessages?.length ?? 0) > 0
+                    const threadBusy = isThreadBusy(thread)
+                    const rewindBlocked = !thread || threadBusy || !!thread.pause || (thread.queuedMessages?.length ?? 0) > 0
+                    const activeThreadId = thread?.id ?? null
                     return messages.map((m) => {
                       if (m.role === 'system') return <SystemDivider key={m.id} msg={m} />
                       if (m.role === 'user') {
@@ -908,8 +930,8 @@ export function WorkbenchPage() {
                             <UserBubble
                               msg={m}
                               fileExists={fileExists}
-                              onQuote={m.kind !== 'handoff' && m.text.trim() ? () => onQuote(m) : undefined}
-                              onRewind={canRewind ? () => void openRewind(m) : undefined}
+                              onQuote={m.kind !== 'handoff' && m.text.trim() ? onQuote : undefined}
+                              onRewind={canRewind ? openRewind : undefined}
                               rewindDisabled={rewindBlocked}
                             />
                           </div>
@@ -917,16 +939,17 @@ export function WorkbenchPage() {
                       }
                       const checkpoint = checkpointReplies.get(m.id)
                       return (
-                        <AssistantBlock key={m.id} msg={m} fileExists={fileExists} latest={m.id === lastReplyId} onQuote={m.content.trim() ? () => onQuote(m) : undefined}>
-                          {checkpoint && thread && (
-                            <CheckpointUndo threadId={thread.id} turnId={m.turnId} status={checkpoint} busy={isThreadBusy(thread)}
-                              onChange={() => {
-                                checkpoints.refresh()
-                                if (showGitTools) git.refreshAll()
-                                else fc.refresh()
-                              }} />
-                          )}
-                        </AssistantBlock>
+                        <AssistantBlock
+                          key={m.id}
+                          msg={m}
+                          fileExists={fileExists}
+                          latest={m.id === lastReplyId}
+                          onQuote={m.content.trim() ? onQuote : undefined}
+                          checkpoint={checkpoint}
+                          threadId={checkpoint ? activeThreadId : null}
+                          threadBusy={checkpoint ? threadBusy : false}
+                          onCheckpointChange={checkpoint ? onCheckpointChange : undefined}
+                        />
                       )
                     })
                   })()}
@@ -1291,7 +1314,7 @@ export function WorkbenchPage() {
       )}
     </div>
   )
-}
+})
 
 function RewindDialog({
   turnsCount,
@@ -1377,7 +1400,7 @@ function RewindDialog({
 // ---- header: participants ---------------------------------------------------------------
 
 function ParticipantsButton({ participants, driverId, onChange }: { participants: ProfileId[]; driverId: ProfileId | null; onChange: (ids: ProfileId[]) => void }) {
-  const { navigate } = useApp()
+  const { navigate } = useAppActions()
   const accounts = useSortedAccounts()
   const [open, setOpen] = useState(false)
   useEscape(() => setOpen(false), open)
@@ -1438,7 +1461,8 @@ function ParticipantsButton({ participants, driverId, onChange }: { participants
 // ---- empty state -------------------------------------------------------------------------
 
 function EmptyState({ projectDir, onPickProject, participants }: { projectDir: string | null; onPickProject: () => void; participants: ProfileId[] }) {
-  const { navigate, profiles } = useApp()
+  const { navigate } = useAppActions()
+  const { profiles } = useAppData()
   const ready = useSortedAccounts().filter((p) => isSignedIn(p) && participants.includes(p.id))
   return (
     <div className="flex flex-1 flex-col items-center justify-center pb-10 text-center">
@@ -1550,7 +1574,7 @@ function CopyText({ text }: { text: string }) {
   )
 }
 
-function SystemDivider({ msg }: { msg: SystemMessage }) {
+const SystemDivider = memo(function SystemDivider({ msg }: { msg: SystemMessage }) {
   return (
     <div className="flex items-center gap-3 py-1 select-none" role="status">
       <div className="h-px flex-1 bg-hairline" />
@@ -1564,9 +1588,9 @@ function SystemDivider({ msg }: { msg: SystemMessage }) {
       <div className="h-px flex-1 bg-hairline" />
     </div>
   )
-}
+})
 
-function UserBubble({
+const UserBubble = memo(function UserBubble({
   msg,
   fileExists,
   onQuote,
@@ -1575,8 +1599,8 @@ function UserBubble({
 }: {
   msg: UserMessage
   fileExists: PathExistence
-  onQuote?: () => void
-  onRewind?: () => void
+  onQuote?: (msg: UserMessage) => void
+  onRewind?: (msg: UserMessage) => void
   rewindDisabled?: boolean
 }) {
   const [viewingId, setViewing] = useState<string | null>(null)
@@ -1631,7 +1655,7 @@ function UserBubble({
         {msg.text && <CopyText text={msg.text} />}
         {onQuote && (
           <button
-            onClick={onQuote}
+            onClick={() => onQuote(msg)}
             className="-my-0.5 flex h-5 items-center gap-1 rounded-md px-1.5 text-ink-3 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]"
           >
             <IconQuote size={12} /> {t('quote.action')}
@@ -1639,7 +1663,7 @@ function UserBubble({
         )}
         {onRewind && (
           <button
-            onClick={onRewind}
+            onClick={() => void onRewind(msg)}
             disabled={rewindDisabled}
             title={rewindDisabled ? t('rewind.busy') : t('rewind.btnHint')}
             className="-my-0.5 flex h-5 items-center gap-1 rounded-md px-1.5 text-ink-3 transition-colors enabled:hover:bg-black/[0.05] enabled:hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 dark:enabled:hover:bg-white/[0.07]"
@@ -1651,7 +1675,7 @@ function UserBubble({
       </div>
     </div>
   )
-}
+})
 
 function useTicker(active: boolean) {
   const [, setN] = useState(0)
@@ -1707,19 +1731,42 @@ function SpeakerLine({ msg }: { msg: AssistantMessage }) {
 const REPLY_FOLD_AT = 360
 const REPLY_FOLD_PX = 300
 
-function AssistantBlock({ msg, fileExists, latest = false, onQuote, children }: {
+function AssistantUsageLine({ msg }: { msg: AssistantMessage }) {
+  const usageSnap = useUsage()
+  return (
+    <UsageLine
+      usage={msg.usage}
+      reasonix={getProviderCapabilities(msg.agent.kind).showsFineGrainedCost}
+      costUsd={estimateMessageCost(msg.usage, msg.actualModel || msg.agent.model, usageSnap)}
+      ms={msg.startedAt && msg.endedAt ? msg.endedAt - msg.startedAt : null}
+    />
+  )
+}
+
+const AssistantBlock = memo(function AssistantBlock({
+  msg,
+  fileExists,
+  latest = false,
+  onQuote,
+  checkpoint,
+  threadId,
+  threadBusy = false,
+  onCheckpointChange
+}: {
   msg: AssistantMessage
   fileExists: PathExistence
   latest?: boolean
-  onQuote?: () => void
-  children?: ReactNode
+  onQuote?: (msg: AssistantMessage) => void
+  checkpoint?: CheckpointStatus
+  threadId?: string | null
+  threadBusy?: boolean
+  onCheckpointChange?: () => void
 }) {
   const base = useContext(MarkdownBase)
   const { projectDir, sourceProjectDir } = base
   const outputFiles = useMemo(() => outputRefsForMessage(msg, projectDir ?? null, sourceProjectDir),
     [msg.outputs, msg.outputFiles, projectDir, sourceProjectDir])
   const preview = useMemo(() => ({ ...base, outputFiles }), [base, outputFiles])
-  const usageSnap = useUsage()
   const streaming = msg.status === 'streaming'
   useTicker(streaming)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -1811,25 +1858,22 @@ function AssistantBlock({ msg, fileExists, latest = false, onQuote, children }: 
               </button>
             )}
             {onQuote && msg.content && (
-              <button onClick={onQuote} className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-ink-3 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]">
+              <button onClick={() => onQuote(msg)} className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-ink-3 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]">
                 <IconQuote size={14} />
                 {t('quote.action')}
               </button>
             )}
-            <UsageLine
-              usage={msg.usage}
-              reasonix={getProviderCapabilities(msg.agent.kind).showsFineGrainedCost}
-              costUsd={estimateMessageCost(msg.usage, msg.actualModel || msg.agent.model, usageSnap)}
-              ms={msg.startedAt && msg.endedAt ? msg.endedAt - msg.startedAt : null}
-            />
+            <AssistantUsageLine msg={msg} />
           </div>
         )}
-        {children}
+        {checkpoint && threadId && onCheckpointChange && (
+          <CheckpointUndo threadId={threadId} turnId={msg.turnId} status={checkpoint} busy={threadBusy} onChange={onCheckpointChange} />
+        )}
       </div>
     </div>
   )
   return <MarkdownBase.Provider value={preview}>{body}</MarkdownBase.Provider>
-}
+})
 
 const isOutputImage = (file: OutputFileRef): boolean => isPreviewableImagePath(file.path) || isPreviewableImagePath(file.name)
 
@@ -1902,7 +1946,7 @@ function AccountRow({ p, active, selected, trailing, onClick }: { p: ProfileStat
 }
 
 function DriverPicker({ driver, onPick }: { driver: ProfileState | null; onPick: (id: ProfileId) => void }) {
-  const { navigate } = useApp()
+  const { navigate } = useAppActions()
   const accounts = useSortedAccounts()
   const [open, setOpen] = useState(false)
   const ref = useOutside<HTMLDivElement>(open, () => setOpen(false))
@@ -2259,7 +2303,7 @@ function Composer({
   /** Context line under the input card (project folder). */
   footer?: ReactNode
 }) {
-  const { toast, navigate, openSettings } = useApp()
+  const { toast, navigate, openSettings } = useAppActions()
   const { sendKey } = useSettings()
   useModelsVersion()
   const accounts = useSortedAccounts()
@@ -3264,8 +3308,8 @@ function Composer({
 }
 
 /** Avatar for a message's agent/driver ref, using the live account when it still exists. */
-function RefAvatar({ r, size }: { r: { profileId: string | null; kind: ProfileState['kind'] }; size: number }) {
-  const { profiles } = useApp()
+const RefAvatar = memo(function RefAvatar({ r, size }: { r: { profileId: string | null; kind: ProfileState['kind'] }; size: number }) {
+  const { profiles } = useAppData()
   const p = profiles.find((x) => x.id === r.profileId)
   return <ProfileAvatar profile={p ?? { kind: r.kind }} size={size} />
-}
+})

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import { useApp } from '../state/AppContext'
+import { useAppActions, useAppDrawer, useAppLayout } from '../state/AppContext'
 import { t } from '../state/i18n'
 import { useDrawerLayout } from './DebugDrawer'
 import { SheetCloseButton, WorkspaceSheetModal } from './WorkspaceSheetModal'
@@ -13,7 +13,9 @@ const EnginesPage = lazy(() => import('../pages/EnginesPage').then((m) => ({ def
  * it (see DebugDrawer) so it stays usable (install / login), and the sheet centres above it.
  */
 export function PageDialog() {
-  const { page, navigate, drawer } = useApp()
+  const { page } = useAppLayout()
+  const { navigate } = useAppActions()
+  const { drawer } = useAppDrawer()
   const { height: drawerHeight } = useDrawerLayout()
   const open = page !== 'workbench'
   const [shown, setShown] = useState<Exclude<typeof page, 'workbench'> | null>(open ? page : null)

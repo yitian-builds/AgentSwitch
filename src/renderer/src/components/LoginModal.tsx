@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ProfileId, PtyUrlEvent } from '@shared/types'
-import { useApp } from '../state/AppContext'
+import { useAppActions, useAppData, useAppDrawer } from '../state/AppContext'
 import { useLayer } from '../lib/escStack'
 import { dims } from '../lib/terminals'
 import { btnPrimary, btnSecondary, inputCls } from '../lib/ui'
@@ -22,7 +22,9 @@ const KEYS: { label: string; seq: string }[] = [
 ]
 
 export function LoginModal({ profileId }: { profileId: ProfileId }) {
-  const { byId, closeLogin, toast, drawer, openDrawer, refresh } = useApp()
+  const { byId } = useAppData()
+  const { closeLogin, toast, openDrawer, refresh } = useAppActions()
+  const { drawer } = useAppDrawer()
   const { height: drawerHeight } = useDrawerLayout()
   const profile = byId(profileId)
   const [phase, setPhase] = useState<Phase>('starting')

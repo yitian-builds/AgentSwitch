@@ -1,4 +1,4 @@
-import { useApp } from '../state/AppContext'
+import { useAppData } from '../state/AppContext'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { AutoApprove, EnvPreview, ProfileConfig, ProfileKind, ProfileState, PtyMode } from '@shared/types'
 import { canUseOAuthLogin, getProviderCapabilities, resolvePermissionMode } from '@shared/providerCapabilities'
@@ -66,7 +66,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
 }
 
 export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Props) {
-  const { info } = useApp()
+  const { info } = useAppData()
   const { list: models, loading: modelsLoading, refresh: refreshModels } = useModels(profile.id)
   const [form, setForm] = useState<ProfileConfig>(profile)
   const [envText, setEnvText] = useState(envToText(profile.extraEnv))

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { GitMutation, GitMutationResult, GitStatus } from '@shared/types'
-import { useApp } from './AppContext'
+import { useAppActions } from './AppContext'
 import { t } from './i18n'
 import { getSettings } from './settings'
 
@@ -74,7 +74,7 @@ export function gitErrorDetail(result: Extract<GitMutationResult, { ok: false }>
 }
 
 export function useProjectGit(dir: string | null, threadId: string | null, agentRunning: boolean, refreshFiles: () => void) {
-  const { toast } = useApp()
+  const { toast } = useAppActions()
   const [snapshot, setSnapshot] = useState<{ dir: string; status: GitStatus } | null>(null)
   const [pullConflict, setPullConflict] = useState<{ dir: string; files: string[] } | null>(null)
   const [revision, setRevision] = useState(0)

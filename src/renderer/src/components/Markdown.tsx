@@ -1,4 +1,4 @@
-import { Children, createContext, isValidElement, memo, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { Children, createContext, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { useEscape } from '../lib/escStack'
 import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
 import { stripMarks } from '@shared/markers'
@@ -7,11 +7,8 @@ import { deriveRelativePath, findMatchingOutputFile, joinPosixRelative, resolveM
 import { createPortal } from 'react-dom'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
-import rehypeKatex from 'rehype-katex'
-import rehypeHighlight from 'rehype-highlight'
-import 'katex/dist/katex.min.css'
 import { baseName, fileUrl, localPath, upgradeFileUrl } from '../lib/fileUrl'
+import { getCachedHighlightPlugin, getCachedMathPlugins, hasCodeFence, hasMathDelimiter, loadHighlightPlugin, loadMathPlugins, type MarkdownPluginList } from '../lib/markdownPlugins'
 import { remarkSafeHtmlBreaks } from '../lib/markdownSafeBreaks'
 import { MissingFile, useImageCandidate, type ImageCandidate } from './FilePreview'
 import { IconCheck, IconCopy, IconFolder } from './icons'
@@ -402,6 +399,8 @@ function rehypeUserTokens(tokens?: UserTokens) {
 }
 
 const highlight = { detect: false, ignoreMissing: true, plainText: ['mermaid'] }
+const mathOptions = { singleDollarTextMath: true }
+const katexOptions = { throwOnError: false, strict: 'ignore', output: 'htmlAndMathml' }
 
 export const Markdown = memo(function Markdown({ text, readOnly = false, variant = 'assistant', userTokens }: {
   text: string
@@ -409,6 +408,49 @@ export const Markdown = memo(function Markdown({ text, readOnly = false, variant
   variant?: MarkdownVariant
   userTokens?: UserTokens
 }) {
+  const rendered = variant === 'user' || readOnly ? text : visible(text)
+  const needsHighlight = hasCodeFence(rendered)
+  const needsMath = variant !== 'user' && hasMathDelimiter(rendered)
+  const [highlightPlugin, setHighlightPlugin] = useState(() => getCachedHighlightPlugin())
+  const [mathPlugins, setMathPlugins] = useState(() => getCachedMathPlugins())
+
+  useEffect(() => {
+    if (!needsHighlight || highlightPlugin) return
+    let cancelled = false
+    void loadHighlightPlugin().then((plugin) => {
+      if (!cancelled) setHighlightPlugin(() => plugin)
+    })
+    return () => { cancelled = true }
+  }, [needsHighlight, highlightPlugin])
+
+  useEffect(() => {
+    if (!needsMath || mathPlugins) return
+    let cancelled = false
+    void loadMathPlugins().then((plugins) => {
+      if (!cancelled) setMathPlugins(plugins)
+    })
+    return () => { cancelled = true }
+  }, [needsMath, mathPlugins])
+
+  const userRemarkPlugins = useMemo<MarkdownPluginList>(
+    () => [remarkGfm, remarkSafeHtmlBreaks, remarkSoftBreaks, [remarkUserTokenAttributes, userTokens]],
+    [userTokens]
+  )
+  const userRehypePlugins = useMemo<MarkdownPluginList>(
+    () => (needsHighlight && highlightPlugin ? [[rehypeUserTokens, userTokens], [highlightPlugin, highlight]] : [[rehypeUserTokens, userTokens]]),
+    [userTokens, needsHighlight, highlightPlugin]
+  )
+  const assistantRemarkPlugins = useMemo<MarkdownPluginList>(
+    () => (needsMath && mathPlugins ? [remarkGfm, remarkSafeHtmlBreaks, [mathPlugins.remarkMath, mathOptions]] : [remarkGfm, remarkSafeHtmlBreaks]),
+    [needsMath, mathPlugins]
+  )
+  const assistantRehypePlugins = useMemo<MarkdownPluginList>(() => {
+    const plugins: MarkdownPluginList = []
+    if (needsMath && mathPlugins) plugins.push([mathPlugins.rehypeKatex, katexOptions])
+    if (needsHighlight && highlightPlugin) plugins.push([highlightPlugin, highlight])
+    return plugins
+  }, [needsMath, mathPlugins, needsHighlight, highlightPlugin])
+
   if (variant === 'user') {
     const userComponents: Components = {
       ...(readOnly ? readOnlyComponents : components),
@@ -420,10 +462,10 @@ export const Markdown = memo(function Markdown({ text, readOnly = false, variant
     }
     return (
       <div className="md md-user">
-        <ReactMarkdown remarkPlugins={[remarkGfm, remarkSafeHtmlBreaks, remarkSoftBreaks, [remarkUserTokenAttributes, userTokens]]}
-          rehypePlugins={[[rehypeUserTokens, userTokens], [rehypeHighlight, highlight]]}
+        <ReactMarkdown remarkPlugins={userRemarkPlugins}
+          rehypePlugins={userRehypePlugins}
           components={userComponents} urlTransform={urlTransform}>
-          {text}
+          {rendered}
         </ReactMarkdown>
       </div>
     )
@@ -431,15 +473,12 @@ export const Markdown = memo(function Markdown({ text, readOnly = false, variant
   return (
     <div className="md">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkSafeHtmlBreaks, [remarkMath, { singleDollarTextMath: true }]]}
-        rehypePlugins={[
-          [rehypeKatex, { throwOnError: false, strict: 'ignore', output: 'htmlAndMathml' }],
-          [rehypeHighlight, highlight]
-        ]}
+        remarkPlugins={assistantRemarkPlugins}
+        rehypePlugins={assistantRehypePlugins}
         components={readOnly ? readOnlyComponents : components}
         urlTransform={urlTransform}
       >
-        {readOnly ? text : visible(text)}
+        {rendered}
       </ReactMarkdown>
     </div>
   )

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { createPortal } from 'react-dom'
 import { KINDS, installSessionId, type ProfileKind, type ProfileState } from '@shared/types'
 import { canUseOAuthLogin, getProviderCapabilities } from '@shared/providerCapabilities'
-import { useApp } from '../state/AppContext'
+import { useAppActions, useAppData, useAppLayout } from '../state/AppContext'
 import { useLayer } from '../lib/escStack'
 import { clampAnchoredPopoverPosition } from '../lib/floatingPosition'
 import { ENGINE_TONE, KIND_META } from '../lib/ui'
@@ -58,7 +58,8 @@ const alertOf = (s: ProfileState['status'] | 'login'): { label: string; cls: str
   })[s as 'login']
 
 export function EnginesPage({ onClose }: { onClose: () => void }) {
-  const { profiles, loaded, kindState, engineFocus } = useApp()
+  const { profiles, loaded, kindState } = useAppData()
+  const { engineFocus } = useAppLayout()
   const [selected, setSelected] = useState<ProfileKind | null>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const target = engineFocus?.target
@@ -113,7 +114,7 @@ export function EnginesPage({ onClose }: { onClose: () => void }) {
 
 /** Briefly highlights an element when another page navigates here with a focus target. */
 function useFlash(match: (target: string) => boolean): boolean {
-  const { engineFocus } = useApp()
+  const { engineFocus } = useAppLayout()
   const [flashed, setFlashed] = useState<typeof engineFocus>(null)
   useEffect(() => {
     if (!engineFocus || !match(engineFocus.target)) return
@@ -131,7 +132,9 @@ function scrollToEngineTarget(element: HTMLElement | null) {
 }
 
 function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: ProfileState[]; hidden: boolean }) {
-  const { install, refresh, openDrawer, toast, kindState, openCliConfig, openAddAccount, engineFocus, cliVersions } = useApp()
+  const { kindState, cliVersions } = useAppData()
+  const { engineFocus } = useAppLayout()
+  const { install, refresh, openDrawer, toast, openCliConfig, openAddAccount } = useAppActions()
   const meta = KIND_META[kind]
   const ks = kindState(kind)
   const ref = useRef<HTMLElement>(null)
@@ -232,7 +235,8 @@ function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: 
 }
 
 function AccountRow({ account: a, cliReady }: { account: ProfileState; cliReady: boolean }) {
-  const { openLogin, openConfig, openDrawer, removeAccount, toast, engineFocus } = useApp()
+  const { engineFocus } = useAppLayout()
+  const { openLogin, openConfig, openDrawer, removeAccount, toast } = useAppActions()
   useModelsVersion() // model labels resolve once the list is cached
   const flash = useFlash((t) => t === a.id)
   const row = useRef<HTMLDivElement>(null)

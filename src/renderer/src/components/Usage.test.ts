@@ -3,7 +3,15 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { AccountUsage, ProfileState, QuotaGroup } from '@shared/types'
 
-vi.mock('../state/AppContext', () => ({ useApp: () => ({ openLogin: vi.fn() }) }))
+vi.mock('../state/AppContext', () => {
+  const actions = { openLogin: vi.fn(), toast: vi.fn() }
+  const data = { profiles: [] }
+  return {
+    useApp: () => ({ ...actions, ...data }),
+    useAppActions: () => actions,
+    useAppData: () => data
+  }
+})
 vi.mock('../state/settings', () => ({
   getSettings: () => ({ quotaWarn: 80 }),
   useSettings: () => ({ quotaWarn: 80 })

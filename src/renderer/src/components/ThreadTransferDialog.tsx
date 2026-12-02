@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { CommitImportRequest, ImportPreviewResult } from '@shared/transfer'
 import type { ProfileKind } from '@shared/types'
 import { useEscape } from '../lib/escStack'
-import { useApp } from '../state/AppContext'
+import { useAppData } from '../state/AppContext'
 import {
   localProjectsByName,
   useChat,
@@ -47,7 +47,7 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
   onExport: (selected: Set<string>) => void
   busy: boolean
 }) {
-  const { byId } = useApp()
+  const { byId } = useAppData()
   const chat = useChat()
   const close = () => { if (!busy) onClose() }
   useEscape(close)

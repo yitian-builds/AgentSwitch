@@ -1,4 +1,4 @@
-import { AppProvider, useApp } from './state/AppContext'
+import { AppProvider, useAppActions, useAppData, useAppDrawer, useAppLayout, useAppOverlays } from './state/AppContext'
 import { Modal } from './components/common'
 import { EDITOR_CHAT_MIN_H, EDITOR_PANEL_MIN_H, TRAFFIC_LIGHT_SAFE_LEFT_PX } from './lib/editorLayout'
 import { btnPrimary, btnSecondary } from './lib/ui'
@@ -12,7 +12,7 @@ import { AddAccountModal, CliConfigModal, ConfirmDialog } from './components/dia
 import { WorkbenchPage } from './pages/WorkbenchPage'
 import { PageDialog } from './components/PageDialog'
 import { useOnboarding } from './state/onboarding'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 
 const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m) => ({ default: m.SettingsDialog })))
 const OnboardingPage = lazy(() => import('./pages/OnboardingPage').then((m) => ({ default: m.OnboardingPage })))
@@ -22,7 +22,7 @@ import { activeThread, clearUnread, onTurnFinished, resolveUnsavedChatClose, sel
 
 /** Native menu bar → navigation (About / Settings… ⌘, / New Chat ⌘N / Search ⌘K). */
 function MenuBridge({ chatsAvailable }: { chatsAvailable: boolean }) {
-  const { openSettings, toggleSettings, closeSettings, settingsOpen, navigate, toggleSidebar, setSidebarOpen } = useApp()
+  const { openSettings, toggleSettings, closeSettings, navigate, toggleSidebar, setSidebarOpen } = useAppActions()
   const start = useStartThread()
   const chat = useChat()
   useEffect(
@@ -33,7 +33,7 @@ function MenuBridge({ chatsAvailable }: { chatsAvailable: boolean }) {
         else if (cmd === 'toggleSidebar') toggleSidebar()
         else if (chatsAvailable) {
           // chat commands act on the page under the dialog
-          if (settingsOpen) closeSettings()
+          closeSettings()
           navigate('workbench')
           if (cmd === 'newThread') start(activeThread(chat)?.projectDir ?? null)
           else if (cmd === 'search') {
@@ -46,7 +46,7 @@ function MenuBridge({ chatsAvailable }: { chatsAvailable: boolean }) {
           }
         }
       }),
-    [openSettings, toggleSettings, closeSettings, settingsOpen, navigate, toggleSidebar, setSidebarOpen, start, chat, chatsAvailable]
+    [openSettings, toggleSettings, closeSettings, navigate, toggleSidebar, setSidebarOpen, start, chat, chatsAvailable]
   )
   return null
 }
@@ -80,7 +80,7 @@ function playChime(outcome: 'done' | 'error' | 'paused') {
 
 /** Notifies when a turn finishes: in-app toast for background chats, native OS notification when unfocused, and a gentle chime. */
 function TurnNotifier() {
-  const { toast, navigate } = useApp()
+  const { toast, navigate } = useAppActions()
   const chat = useChat()
   const activeId = chat.activeId
 
@@ -136,63 +136,43 @@ function TurnNotifier() {
   return null
 }
 
-function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> }) {
-  const { drawer, loginId, configId, byId, info, openConfig, cliConfigKind, addRequest, confirmState, removeAccount, kindState, page, sidebarOpen, toggleSidebar, editorMaximized, trafficLightOwner, workspaceEditorOpen, editorLayout, settingsOpen } = useApp()
+function DrawerMainArea({ bottomEditor, children }: { bottomEditor: boolean; children: ReactNode }) {
+  const { drawer } = useAppDrawer()
   const { height: drawerHeight } = useDrawerLayout()
+  const visibleDrawerHeight = bottomEditor
+    ? `min(${drawerHeight}px, max(0px, calc(100cqh - ${EDITOR_CHAT_MIN_H + EDITOR_PANEL_MIN_H}px)))`
+    : drawerHeight
+  return (
+    <main className="relative flex min-w-0 flex-1 flex-col overflow-clip bg-chat-canvas"
+      style={bottomEditor ? { containerType: 'size' } : undefined}>
+      <div
+        className="min-h-0 flex-1 overflow-clip"
+        style={{ paddingBottom: drawer.open ? visibleDrawerHeight : 0 }}
+      >
+        {children}
+      </div>
+      <DebugDrawer visibleHeight={visibleDrawerHeight} />
+    </main>
+  )
+}
+
+function AppModals({ onboarding }: { onboarding: boolean }) {
+  const { loginId, configId, cliConfigKind, addRequest, confirmState, settingsOpen } = useAppOverlays()
+  const { byId, info, kindState } = useAppData()
+  const { openConfig, removeAccount } = useAppActions()
   const [settingsMounted, setSettingsMounted] = useState(settingsOpen)
   useEffect(() => {
     if (settingsOpen) setSettingsMounted(true)
   }, [settingsOpen])
   const configProfile = configId ? byId(configId) : undefined
-  const onboarding = useOnboarding()
-  const chatsAvailable = chatStatus === 'ready' || chatStatus === 'saveFailed'
-  const bottomEditor = page === 'workbench' && workspaceEditorOpen && editorLayout.dockPosition === 'bottom'
-  const visibleDrawerHeight = bottomEditor
-    ? `min(${drawerHeight}px, max(0px, calc(100cqh - ${EDITOR_CHAT_MIN_H + EDITOR_PANEL_MIN_H}px)))`
-    : drawerHeight
 
   return (
-    <div className="flex h-full">
-      {onboarding ? (
+    <>
+      {!onboarding && settingsMounted && (
         <Suspense fallback={null}>
-          <OnboardingPage />
+          <SettingsDialog />
         </Suspense>
-      ) : (
-        <>
-          <NavRail chatsAvailable={chatsAvailable} hiddenByMaximize={editorMaximized}
-            needsTrafficLightSafeArea={trafficLightOwner === 'sidebar'} />
-          <main className="relative flex min-w-0 flex-1 flex-col overflow-clip bg-chat-canvas"
-            style={bottomEditor ? { containerType: 'size' } : undefined}>
-            <div
-              className="min-h-0 flex-1 overflow-clip"
-              style={{ paddingBottom: drawer.open ? visibleDrawerHeight : 0 }}
-            >
-              {chatsAvailable ? <WorkbenchPage /> : (
-                <div className="grid h-full place-items-center px-8 text-center text-sm text-ink-2">
-                  {!sidebarOpen && (
-                    <div className="drag absolute inset-x-0 top-0 flex h-[52px] items-center pl-3"
-                      style={trafficLightOwner === 'chat' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
-                      <button className="no-drag rounded-lg p-1.5 hover:bg-surface-2" onClick={toggleSidebar}
-                        aria-label={t('nav.showSidebar')}>
-                        <IconSidebar size={16} />
-                      </button>
-                    </div>
-                  )}
-                  {chatStatus === 'loading' ? <p role="status">{t('chat.loading')}</p> : <p role="alert">{t('chat.loadFailed')}</p>}
-                </div>
-              )}
-            </div>
-            <DebugDrawer visibleHeight={visibleDrawerHeight} />
-          </main>
-          <PageDialog />
-          {settingsMounted && (
-            <Suspense fallback={null}>
-              <SettingsDialog />
-            </Suspense>
-          )}
-        </>
       )}
-
       {loginId && byId(loginId) && <LoginModal key={loginId} profileId={loginId} />}
       {configProfile && info && (
         <ProfileConfigModal
@@ -206,6 +186,48 @@ function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> })
       {cliConfigKind && kindState(cliConfigKind) && <CliConfigModal key={cliConfigKind} kind={cliConfigKind} />}
       {addRequest && <AddAccountModal key={addRequest.kind} />}
       {confirmState && <ConfirmDialog />}
+    </>
+  )
+}
+
+function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> }) {
+  const { page, sidebarOpen, editorMaximized, trafficLightOwner, workspaceEditorOpen, editorLayout } = useAppLayout()
+  const { toggleSidebar } = useAppActions()
+  const onboarding = useOnboarding()
+  const chatsAvailable = chatStatus === 'ready' || chatStatus === 'saveFailed'
+  const bottomEditor = page === 'workbench' && workspaceEditorOpen && editorLayout.dockPosition === 'bottom'
+
+  return (
+    <div className="flex h-full">
+      {onboarding ? (
+        <Suspense fallback={null}>
+          <OnboardingPage />
+        </Suspense>
+      ) : (
+        <>
+          <NavRail chatsAvailable={chatsAvailable} hiddenByMaximize={editorMaximized}
+            needsTrafficLightSafeArea={trafficLightOwner === 'sidebar'} />
+          <DrawerMainArea bottomEditor={bottomEditor}>
+            {chatsAvailable ? <WorkbenchPage /> : (
+              <div className="grid h-full place-items-center px-8 text-center text-sm text-ink-2">
+                {!sidebarOpen && (
+                  <div className="drag absolute inset-x-0 top-0 flex h-[52px] items-center pl-3"
+                    style={trafficLightOwner === 'chat' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
+                    <button className="no-drag rounded-lg p-1.5 hover:bg-surface-2" onClick={toggleSidebar}
+                      aria-label={t('nav.showSidebar')}>
+                      <IconSidebar size={16} />
+                    </button>
+                  </div>
+                )}
+                {chatStatus === 'loading' ? <p role="status">{t('chat.loading')}</p> : <p role="alert">{t('chat.loadFailed')}</p>}
+              </div>
+            )}
+          </DrawerMainArea>
+          <PageDialog />
+        </>
+      )}
+
+      <AppModals onboarding={onboarding} />
       <Toasts />
       <TurnNotifier />
       <MenuBridge chatsAvailable={chatsAvailable} />
@@ -230,7 +252,7 @@ function UnsavedChatDialog() {
 }
 
 function ChatShell({ locale }: { locale: string }) {
-  const { trafficLightOwner } = useApp()
+  const { trafficLightOwner } = useAppLayout()
   const status = useChatStatus()
   const confirmClose = useUnsavedChatClose()
   return (

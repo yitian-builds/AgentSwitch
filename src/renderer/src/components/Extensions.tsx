@@ -2,7 +2,7 @@ import { BrandIcon } from './brandIcons'
 import { useEffect, useRef, useState } from 'react'
 import { useEscape } from '../lib/escStack'
 import { EXT_CAPABILITY_TONE, isSignedIn } from '../lib/ui'
-import { useApp, useSortedAccounts } from '../state/AppContext'
+import { useAppActions, useSortedAccounts } from '../state/AppContext'
 import { activeThread, useChat } from '../state/chat'
 import { pickDriver, useDraft } from '../state/draft'
 import {
@@ -131,7 +131,7 @@ function DetailFile({ path }: { path: string }) {
 }
 
 function useDetailActions() {
-  const { toast } = useApp()
+  const { toast } = useAppActions()
   const copy = async (text: string) => {
     try {
       await window.agentswitch.sys.copy(text)
@@ -288,7 +288,7 @@ function ExtensionWorkspace({ account, data, tab, projectDir, revision, onReload
   revision: number
   onReload: () => void
 }) {
-  const { toast } = useApp()
+  const { toast } = useAppActions()
   const original = useShowOriginalDesc()
   const pins = usePins(account.kind)
   const { locale } = useI18n()
@@ -818,7 +818,7 @@ export function QuickSkillsPopover({
 }
 
 export function ExtensionsSettingsView() {
-  const { toast } = useApp()
+  const { toast } = useAppActions()
   const { locale } = useI18n()
   const chat = useChat()
   const draft = useDraft()

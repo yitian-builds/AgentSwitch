@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { OnboardingState } from '@shared/types'
-import { useApp } from './AppContext'
+import { useAppData } from './AppContext'
 import { isSignedIn } from '../lib/ui'
 
 /**
@@ -34,7 +34,7 @@ export async function finishOnboarding(): Promise<void> {
 }
 
 export function useOnboarding(): boolean {
-  const { loaded, profiles } = useApp()
+  const { loaded, profiles } = useAppData()
   const [, force] = useState(0)
   useEffect(() => {
     const f = () => force((n) => n + 1)

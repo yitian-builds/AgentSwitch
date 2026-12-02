@@ -13,7 +13,7 @@ import {
   GIT_INSPECTOR_FILES_WIDTH_KEY
 } from '../lib/gitWorkbenchLayout'
 import { gitFileStatusTone } from '../lib/ui'
-import { useApp } from '../state/AppContext'
+import { useAppActions, useAppOverlays } from '../state/AppContext'
 import { currentLocale, fmtAgo, t } from '../state/i18n'
 import { gitErrorDetail, gitErrorTitle, type ProjectGitTools, type RunGit } from '../state/useProjectGit'
 import { Counts } from './ChangesPanel'
@@ -84,7 +84,8 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   remote: RemoteControls | null
   gitRevision: number
 }) {
-  const { toast, confirmState } = useApp()
+  const { toast } = useAppActions()
+  const { confirmState } = useAppOverlays()
   const overlay = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const sentinel = useRef<HTMLDivElement>(null)

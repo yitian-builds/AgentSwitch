@@ -7,7 +7,7 @@ import { useEscape } from '../lib/escStack'
 import { clampMenuPosition } from '../lib/floatingPosition'
 import { gitFileStatusTone } from '../lib/ui'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
-import { useApp } from '../state/AppContext'
+import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import { EDITOR_TREE_MIN_W, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorFileTreePosition } from '../lib/editorLayout'
 import { EditorResizeHandle } from './EditorResizeHandle'
@@ -83,7 +83,7 @@ export function EditorFileTree({
   onOpenFile,
   onOpenSearchMatch
 }: EditorFileTreeProps) {
-  const { toast } = useApp()
+  const { toast } = useAppActions()
   const [entriesByDir, setEntriesByDir] = useState<Map<string, EditorDirEntry[]>>(() => new Map())
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set())

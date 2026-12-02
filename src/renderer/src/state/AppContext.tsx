@@ -42,7 +42,7 @@ interface AddAccountRequest {
   onCreated?: (id: ProfileId) => void
 }
 
-interface AppState {
+export interface AppDataState {
   info: AppInfo | null
   loaded: boolean
   profiles: ProfileState[]
@@ -50,62 +50,68 @@ interface AppState {
   cliVersions: Partial<Record<ProfileKind, string | null>>
   byId: (id: ProfileId) => ProfileState | undefined
   kindState: (k: ProfileKind) => KindState | undefined
-  refresh: () => Promise<Snapshot>
+}
 
+export interface AppLayoutState {
   page: Page
-  navigate: (page: Page, focus?: ProfileId | ProfileKind) => void
   engineFocus: { target: ProfileId | ProfileKind; at: number } | null
   sidebarOpen: boolean
-  setSidebarOpen: (open: boolean) => void
-  toggleSidebar: () => void
   platform: string
   isFullScreen: boolean
   trafficLightOwner: TrafficLightOwner
   editorLayout: EditorLayoutPrefs
-  setEditorLayout: (update: (prefs: EditorLayoutPrefs) => EditorLayoutPrefs) => void
   editorMaximized: boolean
-  setEditorMaximized: (maximized: boolean) => void
   workspaceEditorOpen: boolean
-  setWorkspaceEditorOpen: (open: boolean) => void
+}
+
+export interface AppDrawerState {
+  drawer: { open: boolean; session: SessionId | null }
+}
+
+export interface AppOverlaysState {
   settingsSection: SettingsSection
   /** Settings is a dialog over the current page (which keeps its state). */
   settingsOpen: boolean
   /** Monotonic counter incremented when Settings -> About is opened with autoDownloadUpdate. */
   settingsAutoDownloadSeq: number
+  loginId: ProfileId | null
+  configId: ProfileId | null
+  cliConfigKind: ProfileKind | null
+  addRequest: AddAccountRequest | null
+  confirmState: (ConfirmOptions & { resolve: (ok: boolean) => void }) | null
+}
+
+export interface AppActions {
+  refresh: () => Promise<Snapshot>
+  navigate: (page: Page, focus?: ProfileId | ProfileKind) => void
+  setSidebarOpen: (open: boolean) => void
+  toggleSidebar: () => void
+  setEditorLayout: (update: (prefs: EditorLayoutPrefs) => EditorLayoutPrefs) => void
+  setEditorMaximized: (maximized: boolean) => void
+  setWorkspaceEditorOpen: (open: boolean) => void
   consumeSettingsAutoDownload: (seq: number) => void
   openSettings: (section?: SettingsSection, options?: { autoDownloadUpdate?: boolean }) => void
   closeSettings: () => void
   /** ⌘, : opens, or closes when already open. */
   toggleSettings: () => void
-
-  drawer: { open: boolean; session: SessionId | null }
   openDrawer: (session?: SessionId) => void
   closeDrawer: () => void
   setDrawerSession: (session: SessionId | null) => void
-
-  loginId: ProfileId | null
   openLogin: (id: ProfileId) => void
   closeLogin: () => void
-
-  configId: ProfileId | null
   openConfig: (id: ProfileId | null) => void
-  cliConfigKind: ProfileKind | null
   openCliConfig: (k: ProfileKind | null) => void
-
-  addRequest: AddAccountRequest | null
   openAddAccount: (kind: ProfileKind, onCreated?: (id: ProfileId) => void) => void
   closeAddAccount: () => void
-
-  confirmState: (ConfirmOptions & { resolve: (ok: boolean) => void }) | null
   confirm: (o: ConfirmOptions) => Promise<boolean>
-
   removeAccount: (id: ProfileId) => Promise<void>
-
-  toasts: Toast[]
   toast: (t: Omit<Toast, 'id'>) => void
   dismissToast: (id: number) => void
-
   install: (kind: ProfileKind, update?: boolean) => Promise<InstallResult>
+}
+
+interface AppState extends AppDataState, AppLayoutState, AppDrawerState, AppOverlaysState, AppActions {
+  toasts: Toast[]
 }
 
 /** ok: the CLI is on PATH afterwards. error: why it could not start / failed (for inline help). */
@@ -118,13 +124,64 @@ export interface InstallResult {
 /** `Error invoking remote method 'x': Error: msg` → `msg` */
 export const ipcError = (e: unknown): string => String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '')
 
-const Ctx = createContext<AppState | null>(null)
+const DataCtx = createContext<AppDataState | null>(null)
+const LayoutCtx = createContext<AppLayoutState | null>(null)
+const DrawerCtx = createContext<AppDrawerState | null>(null)
+const OverlaysCtx = createContext<AppOverlaysState | null>(null)
+const ToastsCtx = createContext<Toast[] | null>(null)
+const ActionsCtx = createContext<AppActions | null>(null)
 
-export const useApp = (): AppState => {
-  const v = useContext(Ctx)
-  if (!v) throw new Error('useApp outside provider')
+export const useAppData = (): AppDataState => {
+  const v = useContext(DataCtx)
+  if (!v) throw new Error('useAppData outside provider')
   return v
 }
+
+export const useAppLayout = (): AppLayoutState => {
+  const v = useContext(LayoutCtx)
+  if (!v) throw new Error('useAppLayout outside provider')
+  return v
+}
+
+export const useAppDrawer = (): AppDrawerState => {
+  const v = useContext(DrawerCtx)
+  if (!v) throw new Error('useAppDrawer outside provider')
+  return v
+}
+
+export const useAppOverlays = (): AppOverlaysState => {
+  const v = useContext(OverlaysCtx)
+  if (!v) throw new Error('useAppOverlays outside provider')
+  return v
+}
+
+export const useToasts = (): Toast[] => {
+  const v = useContext(ToastsCtx)
+  if (!v) throw new Error('useToasts outside provider')
+  return v
+}
+
+export const useAppActions = (): AppActions => {
+  const v = useContext(ActionsCtx)
+  if (!v) throw new Error('useAppActions outside provider')
+  return v
+}
+
+export const useApp = (): AppState => {
+  const data = useAppData()
+  const layout = useAppLayout()
+  const drawer = useAppDrawer()
+  const overlays = useAppOverlays()
+  const toasts = useToasts()
+  const actions = useAppActions()
+  return useMemo<AppState>(
+    () => ({ ...data, ...layout, ...drawer, ...overlays, toasts, ...actions }),
+    [data, layout, drawer, overlays, toasts, actions]
+  )
+}
+
+const EMPTY_PROFILES: ProfileState[] = []
+const EMPTY_KINDS: KindState[] = []
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [info, setInfo] = useState<AppInfo | null>(null)
@@ -139,6 +196,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [editorLayout, setEditorLayout] = useState(() => loadEditorLayoutPrefs())
   const [workspaceEditorOpen, setWorkspaceEditorOpen] = useState(false)
   const editorMaximized = workspaceEditorOpen && editorLayout.dockPosition === 'maximized'
+  const editorMaximizedRef = useRef(editorMaximized)
+  editorMaximizedRef.current = editorMaximized
   const trafficLightOwner = resolveTrafficLightOwner({
     platform, isFullScreen, sidebarOpen, editorOpen: workspaceEditorOpen, dockPosition: editorLayout.dockPosition
   })
@@ -155,19 +214,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsAutoDownloadSeq, setSettingsAutoDownloadSeq] = useState(0)
   const autoDownloadSeqRef = useRef(0)
-  const [drawer, setDrawer] = useState<AppState['drawer']>({ open: false, session: null })
+  const [drawer, setDrawer] = useState<AppDrawerState['drawer']>({ open: false, session: null })
   const [loginId, setLoginId] = useState<ProfileId | null>(null)
   const [configId, setConfigId] = useState<ProfileId | null>(null)
   const [cliConfigKind, setCliConfigKind] = useState<ProfileKind | null>(null)
   const [addRequest, setAddRequest] = useState<AddAccountRequest | null>(null)
-  const [confirmState, setConfirmState] = useState<AppState['confirmState']>(null)
+  const [confirmState, setConfirmState] = useState<AppOverlaysState['confirmState']>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
   const toastSeq = useRef(0)
 
-  const profiles = snap?.profiles ?? []
-  const kinds = snap?.kinds ?? []
+  const profiles = snap?.profiles ?? EMPTY_PROFILES
+  const kinds = snap?.kinds ?? EMPTY_KINDS
   const profilesRef = useRef(profiles)
   profilesRef.current = profiles
+  const loginIdRef = useRef(loginId)
+  loginIdRef.current = loginId
+  const configIdRef = useRef(configId)
+  configIdRef.current = configId
 
   const refresh = useCallback(async () => {
     const s = await window.agentswitch.state.get()
@@ -264,12 +327,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (focus) setEngineFocus({ target: focus, at: Date.now() })
   }, [])
   const setSidebarOpen = useCallback((open: boolean) => {
-    if (open && editorMaximized) setEditorMaximized(false)
+    if (open && editorMaximizedRef.current) setEditorMaximized(false)
     localStorage.setItem('agentswitch.sidebar.open', open ? '1' : '0')
     setSidebarOpenState(open)
-  }, [editorMaximized, setEditorMaximized])
+  }, [setEditorMaximized])
   const toggleSidebar = useCallback(() => {
-    if (editorMaximized) {
+    if (editorMaximizedRef.current) {
       setSidebarOpen(true)
       return
     }
@@ -278,7 +341,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       localStorage.setItem('agentswitch.sidebar.open', next ? '1' : '0')
       return next
     })
-  }, [editorMaximized, setSidebarOpen])
+  }, [setSidebarOpen])
   const openSettings = useCallback((section?: SettingsSection, options?: { autoDownloadUpdate?: boolean }) => {
     if (section) setSettingsSection(section)
     if (options?.autoDownloadUpdate) {
@@ -303,11 +366,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setDrawerSession = useCallback((session: SessionId | null) => setDrawer((d) => ({ ...d, session })), [])
 
   // ---- accounts ---------------------------------------------------------------------
+  const closeLogin = useCallback(() => setLoginId(null), [])
   const openAddAccount = useCallback((kind: ProfileKind, onCreated?: (id: ProfileId) => void) => setAddRequest({ kind, onCreated }), [])
+  const closeAddAccount = useCallback(() => setAddRequest(null), [])
 
   const removeAccount = useCallback(
     async (id: ProfileId) => {
-      const p = profiles.find((x) => x.id === id)
+      const p = profilesRef.current.find((x) => x.id === id)
       if (!p) return
       const ok = await confirm({
         title: t('acct.removeTitle', { name: p.name }),
@@ -318,8 +383,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         destructive: true
       })
       if (!ok) return
-      if (loginId === id) setLoginId(null)
-      if (configId === id) setConfigId(null)
+      if (loginIdRef.current === id) setLoginId(null)
+      if (configIdRef.current === id) setConfigId(null)
       await window.agentswitch.profiles.remove(id)
       forgetAccountModels(id)
       toast({
@@ -328,7 +393,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         desc: canUseOAuthLogin(p.kind) && !p.isManagedDir ? t('acct.removedGlobalHint') : undefined
       })
     },
-    [profiles, confirm, toast, loginId, configId]
+    [confirm, toast]
   )
 
   // ---- silent install ---------------------------------------------------------------
@@ -369,7 +434,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [refresh, toast, openDrawer]
   )
 
-  const value = useMemo<AppState>(
+  const dataValue = useMemo<AppDataState>(
     () => ({
       info,
       loaded: snap !== null,
@@ -377,61 +442,96 @@ export function AppProvider({ children }: { children: ReactNode }) {
       kinds,
       cliVersions,
       byId,
-      kindState,
-      refresh,
+      kindState
+    }),
+    [info, snap, profiles, kinds, cliVersions, byId, kindState]
+  )
+
+  const layoutValue = useMemo<AppLayoutState>(
+    () => ({
       page,
-      navigate,
       engineFocus,
       sidebarOpen,
-      setSidebarOpen,
-      toggleSidebar,
       platform,
       isFullScreen,
       trafficLightOwner,
       editorLayout,
-      setEditorLayout,
       editorMaximized,
-      setEditorMaximized,
-      workspaceEditorOpen,
-      setWorkspaceEditorOpen,
+      workspaceEditorOpen
+    }),
+    [page, engineFocus, sidebarOpen, platform, isFullScreen, trafficLightOwner, editorLayout, editorMaximized, workspaceEditorOpen]
+  )
+
+  const drawerValue = useMemo<AppDrawerState>(() => ({ drawer }), [drawer])
+
+  const overlaysValue = useMemo<AppOverlaysState>(
+    () => ({
       settingsSection,
       settingsOpen,
       settingsAutoDownloadSeq,
+      loginId,
+      configId,
+      cliConfigKind,
+      addRequest,
+      confirmState
+    }),
+    [settingsSection, settingsOpen, settingsAutoDownloadSeq, loginId, configId, cliConfigKind, addRequest, confirmState]
+  )
+
+  const actionsValue = useMemo<AppActions>(
+    () => ({
+      refresh,
+      navigate,
+      setSidebarOpen,
+      toggleSidebar,
+      setEditorLayout,
+      setEditorMaximized,
+      setWorkspaceEditorOpen,
       consumeSettingsAutoDownload,
       openSettings,
       closeSettings,
       toggleSettings,
-      drawer,
       openDrawer,
       closeDrawer,
       setDrawerSession,
-      loginId,
       openLogin: setLoginId,
-      closeLogin: () => setLoginId(null),
-      configId,
+      closeLogin,
       openConfig: setConfigId,
-      cliConfigKind,
       openCliConfig: setCliConfigKind,
-      addRequest,
       openAddAccount,
-      closeAddAccount: () => setAddRequest(null),
-      confirmState,
+      closeAddAccount,
       confirm,
       removeAccount,
-      toasts,
       toast,
       dismissToast,
       install
     }),
-    [info, snap, profiles, kinds, cliVersions, byId, kindState, refresh, page, navigate, engineFocus, sidebarOpen, setSidebarOpen, toggleSidebar, platform, isFullScreen, trafficLightOwner, editorLayout, editorMaximized, setEditorMaximized, workspaceEditorOpen, settingsSection, settingsOpen, settingsAutoDownloadSeq, consumeSettingsAutoDownload, openSettings, closeSettings, toggleSettings, drawer, openDrawer, closeDrawer, setDrawerSession, loginId, configId, cliConfigKind, addRequest, openAddAccount, confirmState, confirm, removeAccount, toasts, toast, dismissToast, install]
+    [
+      refresh, navigate, setSidebarOpen, toggleSidebar, setEditorMaximized,
+      consumeSettingsAutoDownload, openSettings, closeSettings, toggleSettings,
+      openDrawer, closeDrawer, setDrawerSession, closeLogin, openAddAccount,
+      closeAddAccount, confirm, removeAccount, toast, dismissToast, install
+    ]
   )
 
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
+  return (
+    <ActionsCtx.Provider value={actionsValue}>
+      <DataCtx.Provider value={dataValue}>
+        <LayoutCtx.Provider value={layoutValue}>
+          <DrawerCtx.Provider value={drawerValue}>
+            <OverlaysCtx.Provider value={overlaysValue}>
+              <ToastsCtx.Provider value={toasts}>{children}</ToastsCtx.Provider>
+            </OverlaysCtx.Provider>
+          </DrawerCtx.Provider>
+        </LayoutCtx.Provider>
+      </DataCtx.Provider>
+    </ActionsCtx.Provider>
+  )
 }
 
 /** Accounts sorted: ready first, then kind order, then creation. */
 export function useSortedAccounts(): ProfileState[] {
-  const { profiles } = useApp()
+  const { profiles } = useAppData()
   return useMemo(() => {
     const order = { claude: 0, codex: 1, gemini: 2, reasonix: 3, kiro: 4 } as const
     return [...profiles].sort(

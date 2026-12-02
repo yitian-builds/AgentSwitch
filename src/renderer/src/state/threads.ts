@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { useApp } from './AppContext'
+import { useAppActions, useAppData } from './AppContext'
 import { activeThread, newThread, useChat } from './chat'
 import { getSettings } from './settings'
 import { isReady, isSignedIn } from '../lib/ui'
@@ -9,7 +9,8 @@ import { isReady, isSignedIn } from '../lib/ui'
  * else it carries over from the current thread.
  */
 export function useStartThread() {
-  const { profiles, navigate } = useApp()
+  const { profiles } = useAppData()
+  const { navigate } = useAppActions()
   const chat = useChat()
   return useCallback(
     (projectDir: string | null) => {

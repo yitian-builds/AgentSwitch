@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { API_KEY_PAGES, REASONIX_MODELS, type ReasonixModel, type ApiKeyConfig, type ProfileKind, type ProfileState } from '@shared/types'
 import { canUseOAuthLogin, getProviderCapabilities } from '@shared/providerCapabilities'
-import { ipcError, useApp } from '../state/AppContext'
+import { ipcError, useAppActions, useAppData, useAppOverlays } from '../state/AppContext'
 import { KIND_META, btnGhost, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
 import { KindAvatar, Modal, ProfileAvatar } from './common'
 import { IconX } from './icons'
@@ -32,13 +32,15 @@ const connLabel = (kind: StandardKind, c: Conn): string =>
 
 /** Create a new isolated account; optionally go straight into login. */
 export function AddAccountModal() {
-  const { addRequest } = useApp()
+  const { addRequest } = useAppOverlays()
   if (!addRequest) return null
   return !canUseOAuthLogin(addRequest.kind) ? <ReasonixAccountModal /> : <StandardAccountModal kind={addRequest.kind as StandardKind} />
 }
 
 function StandardAccountModal({ kind }: { kind: StandardKind }) {
-  const { addRequest, closeAddAccount, profiles, kindState, openLogin, toast } = useApp()
+  const { addRequest } = useAppOverlays()
+  const { profiles, kindState } = useAppData()
+  const { closeAddAccount, openLogin, toast } = useAppActions()
   const meta = KIND_META[kind]
   const used = profiles.map((p) => p.name)
   const [name, setName] = useState(() => suggestName(kind, used))
@@ -209,7 +211,9 @@ function StandardAccountModal({ kind }: { kind: StandardKind }) {
 }
 
 function ReasonixAccountModal() {
-  const { addRequest, closeAddAccount, profiles, kindState, toast } = useApp()
+  const { addRequest } = useAppOverlays()
+  const { profiles, kindState } = useAppData()
+  const { closeAddAccount, toast } = useAppActions()
   const [name, setName] = useState(() => suggestName('reasonix', profiles.map((p) => p.name)))
   const [choice, setChoice] = useState<'import' | 'managed' | null>(null)
   const [canImport, setCanImport] = useState<boolean | null>(null)
@@ -343,7 +347,7 @@ export const keyPageOf = (p: Pick<ProfileState, 'kind' | 'apiKey'>): string | nu
 
 /** Replace an API-key account's key. The old key is never shown. */
 export function ChangeKeyModal({ profile, onClose }: { profile: ProfileState; onClose: () => void }) {
-  const { toast } = useApp()
+  const { toast } = useAppActions()
   const [key, setKey] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -412,7 +416,7 @@ export function ChangeKeyModal({ profile, onClose }: { profile: ProfileState; on
 }
 
 export function ConfirmDialog() {
-  const { confirmState: c } = useApp()
+  const { confirmState: c } = useAppOverlays()
   const okRef = useRef<HTMLButtonElement>(null)
   const [checked, setChecked] = useState(false)
   useEffect(() => {
@@ -460,7 +464,8 @@ export function ConfirmDialog() {
 
 /** Per-CLI settings: executable name and install command. */
 export function CliConfigModal({ kind }: { kind: ProfileKind }) {
-  const { kindState, openCliConfig, toast } = useApp()
+  const { kindState } = useAppData()
+  const { openCliConfig, toast } = useAppActions()
   const k = kindState(kind)!
   const [binary, setBinary] = useState(k.binary)
   const [installCommand, setInstallCommand] = useState(k.installCommand)

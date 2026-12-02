@@ -8,7 +8,7 @@ import { clampMenuPosition } from '../lib/floatingPosition'
 import { EDITOR_CHAT_MIN_W } from '../lib/editorLayout'
 import type { Thread } from '../state/chat'
 import { fmtAgo, t } from '../state/i18n'
-import { useApp } from '../state/AppContext'
+import { useAppActions } from '../state/AppContext'
 import type { ProjectGitTools, RunGit } from '../state/useProjectGit'
 import { gitBranchLabel, gitInput } from './GitBranchMenu'
 import { GitCommandLogDrawer } from './GitCommandLogDrawer'
@@ -75,7 +75,7 @@ function fromActivity(thread: Thread | null, dir: string | null): FileChanges {
  * focus, the folder changes, or on demand.
  */
 export function useFileChanges(thread: Thread | null, dir: string | null, busy: boolean, split: boolean) {
-  const { toast } = useApp()
+  const { toast } = useAppActions()
   const [snapshot, setSnapshot] = useState<{ dir: string; changes: FileChanges } | null>(null)
   const [loading, setLoading] = useState(false)
   const [failedDir, setFailedDir] = useState<string | null>(null)
@@ -317,7 +317,7 @@ function ChangeGroup({ name, group, viewMode, tools, onEditFile }: {
   tools: GitTools
   onEditFile?: (absPath: string) => void
 }) {
-  const { confirm } = useApp()
+  const { confirm } = useAppActions()
   const { run, disabled } = tools
   const [expanded, setExpanded] = useState(true)
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set())
@@ -559,7 +559,7 @@ function FileContextMenu({ actions, point, close }: {
 }
 
 function StashPanel({ dir, tools }: { dir: string; tools: GitTools }) {
-  const { toast, confirm } = useApp()
+  const { toast, confirm } = useAppActions()
   const { status, disabled, run } = tools
   const [stashes, setStashes] = useState<GitStashEntry[] | null>(null)
   const [failed, setFailed] = useState(false)
@@ -625,7 +625,7 @@ function StashPanel({ dir, tools }: { dir: string; tools: GitTools }) {
 }
 
 function StashRow({ dir, entry, tools }: { dir: string; entry: GitStashEntry; tools: GitTools }) {
-  const { confirm, toast } = useApp()
+  const { confirm, toast } = useAppActions()
   const { disabled, run } = tools
   const [open, setOpen] = useState(false)
   const [detail, setDetail] = useState<GitStashDetail | null>(null)

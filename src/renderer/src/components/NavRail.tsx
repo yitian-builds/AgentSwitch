@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { HistoryEntry, HistoryThread, ProfileKind } from '@shared/types'
-import { useApp } from '../state/AppContext'
+import { useAppActions, useAppData, useAppLayout, useAppOverlays } from '../state/AppContext'
 import { activeThread, archiveThread, chatMarkdown, clearUnread, deleteThread, importedThreadOf, isThreadBusy, openHistory, renameThread, selectThread, stop, togglePin, unarchiveThread, useChat, type Thread } from '../state/chat'
 import { TRAFFIC_LIGHT_SAFE_LEFT_PX } from '../lib/editorLayout'
 import { useEscape } from '../lib/escStack'
@@ -77,7 +77,10 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
   hiddenByMaximize?: boolean
   needsTrafficLightSafeArea: boolean
 }) {
-  const { info, page, navigate, profiles, confirm, toast, openSettings, settingsOpen, sidebarOpen, toggleSidebar, trafficLightOwner } = useApp()
+  const { info, profiles } = useAppData()
+  const { page, sidebarOpen, trafficLightOwner } = useAppLayout()
+  const { settingsOpen } = useAppOverlays()
+  const { navigate, confirm, toast, openSettings, toggleSidebar } = useAppActions()
   const visible = sidebarOpen && !hiddenByMaximize
   const version = info?.version ? `v${info.version.replace(/^v/i, '')}` : null
   const appUpdate = useAppUpdate()
@@ -380,7 +383,8 @@ function historyMarkdown(title: string, h: HistoryThread, agentName: string): st
 const errText = (err: unknown) => String(err instanceof Error ? err.message : err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 function HistoryList({ query }: { query: string }) {
-  const { profiles, byId, navigate, toast, confirm } = useApp()
+  const { profiles, byId } = useAppData()
+  const { navigate, toast, confirm } = useAppActions()
   const chat = useChat()
   const start = useStartThread()
   const current = activeThread(chat)
@@ -551,7 +555,8 @@ function HistoryRow(props: {
   onDelete: () => void
 }) {
   const { e, title, pinned, active, opening } = props
-  const { byId, toast } = useApp()
+  const { byId } = useAppData()
+  const { toast } = useAppActions()
   const p = byId(e.profileId)!
   const linked = importedThreadOf(e.key)
   const busy = !!linked && isThreadBusy(linked)
@@ -675,7 +680,8 @@ function MoreButton({ open, onToggle }: { open: boolean; onToggle: (at: MenuAt |
 }
 
 function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: { t: Thread; active: boolean; onOpen: () => void; onDelete: () => void; onNewHere: () => void }) {
-  const { byId, toast } = useApp()
+  const { byId } = useAppData()
+  const { toast } = useAppActions()
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(th.title)
   /** Open menu: under the ··· button, or at the cursor for a right-click. */
@@ -1002,7 +1008,7 @@ function SidebarVersionBadge({
 
 /** "今日 61M" beside 用量限额, plus a dot when the current driver is near its limit. */
 function UsageSummary() {
-  const { profiles } = useApp()
+  const { profiles } = useAppData()
   const snap = useUsage()
   const chat = useChat()
   const draft = useDraft()

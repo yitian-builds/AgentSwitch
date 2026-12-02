@@ -4,7 +4,7 @@ import type { GitBranch, GitMutation, GitPullStrategy, GitStatus } from '@shared
 import { useEscape } from '../lib/escStack'
 import { clampAnchoredPopoverPosition } from '../lib/floatingPosition'
 import { desktopToolbarButton } from '../lib/ui'
-import { useApp } from '../state/AppContext'
+import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import { setSetting, useSettings } from '../state/settings'
 import type { RunGit } from '../state/useProjectGit'
@@ -42,7 +42,7 @@ export function GitSyncBar({
   compact = false,
   showOptions = true
 }: GitSyncProps & { compact?: boolean; showOptions?: boolean }) {
-  const { confirm } = useApp()
+  const { confirm } = useAppActions()
   const { gitPullStrategy, gitFetchPrune } = useSettings()
   const [options, setOptions] = useState(false)
   useEscape(() => setOptions(false), options)
@@ -136,7 +136,7 @@ export function GitBranchMenu({
   onViewChanges: () => void
   onViewHistory: () => void
 }) {
-  const { confirm } = useApp()
+  const { confirm } = useAppActions()
   const operationReason = gitOperationReason(status.inProgress)
   const branchDisabled = disabled || !!operationReason
   const [open, setOpen] = useState(false)

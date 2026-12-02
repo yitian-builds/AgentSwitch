@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ProfileKind, RequestLogEntry, RequestLogPage, RequestLogQuery, RequestLogStatusFilter } from '@shared/types'
 import { useLayer } from '../lib/escStack'
 import { KIND_META } from '../lib/ui'
-import { useApp } from '../state/AppContext'
+import { useAppActions } from '../state/AppContext'
 import { selectThread, useChat } from '../state/chat'
 import { t } from '../state/i18n'
 import { KindAvatar } from './common'
@@ -456,7 +456,7 @@ export function RequestLogView({
   onCountsChange?: (counts: RequestLogPage['counts']) => void
   refreshToken?: number
 }) {
-  const { navigate } = useApp()
+  const { navigate } = useAppActions()
   const [statusFilter, setStatusFilter] = useState<RequestLogStatusFilter>('all')
   const [engineFilter, setEngineFilter] = useState<ProfileKind | ''>('')
   const [modelFilter, setModelFilter] = useState<string>('')

@@ -4,7 +4,7 @@ import type { GitGraphCommit, GitResetMode } from '@shared/types'
 import { useLayer } from '../lib/escStack'
 import { clampMenuPosition } from '../lib/floatingPosition'
 import { btnPrimary, btnSecondary } from '../lib/ui'
-import { useApp } from '../state/AppContext'
+import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import type { ProjectGitTools, RunGit } from '../state/useProjectGit'
 import { Modal } from './common'
@@ -24,7 +24,7 @@ export function GitCommitMenu({ dir, tools, selection, host, onClose, onBranchFo
   onTagForm: () => void
   onCopyHash: (hash: string) => void
 }) {
-  const { confirm, toast } = useApp()
+  const { confirm, toast } = useAppActions()
   const menu = useRef<HTMLDivElement>(null)
   const { commit, x, y, trigger } = selection
   const close = () => { onClose(); trigger.focus({ preventScroll: true }) }

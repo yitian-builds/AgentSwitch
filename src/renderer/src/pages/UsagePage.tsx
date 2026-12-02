@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useApp } from '../state/AppContext'
+import { useAppData } from '../state/AppContext'
 import { t } from '../state/i18n'
 import { RefreshUsage, UsageView } from '../components/Usage'
 import { DialogHeader } from '../components/PageDialog'
@@ -10,7 +10,7 @@ const AUTO_REFRESH_MS = 45_000
 
 /** 用量限额: overview, per-account quota windows and a per-account usage table. */
 export function UsagePage({ onClose }: { onClose: () => void }) {
-  const { loaded } = useApp()
+  const { loaded } = useAppData()
   const [refreshToken, setRefreshToken] = useState(0)
   const handleRefreshed = useCallback(() => setRefreshToken((n) => n + 1), [])
   useEffect(() => {

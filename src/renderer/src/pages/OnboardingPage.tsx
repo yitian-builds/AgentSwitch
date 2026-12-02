@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { KINDS, type ProfileKind, type ProfileState } from '@shared/types'
 import { canUseOAuthLogin, getProviderCapabilities } from '@shared/providerCapabilities'
-import { useApp } from '../state/AppContext'
+import { useAppActions, useAppData, useAppOverlays } from '../state/AppContext'
 import { KIND_META, isSignedIn } from '../lib/ui'
 import { BrandMark, KindAvatar, ProfileAvatar } from '../components/common'
 import { IconCheck, IconCopy, IconDownload, Spinner } from '../components/icons'
@@ -26,7 +26,7 @@ const DEFAULT_DIR: Record<Exclude<ProfileKind, 'reasonix'>, string> = { claude: 
 type Stage = 'uninstalled' | 'installed' | 'ready'
 
 export function OnboardingPage() {
-  const { profiles, loaded } = useApp()
+  const { profiles, loaded } = useAppData()
   const ready = profiles.filter(isSignedIn)
   const [step, setStep] = useState<1 | 2>(1)
 
@@ -86,8 +86,7 @@ function StageTag({ stage }: { stage: Stage }) {
 
 /** Step 1: what is on this Mac. Existing users get a summary and a one-click start. */
 function Detect({ ready, onNext }: { ready: ProfileState[]; onNext: () => void }) {
-  const { kinds, profiles } = useApp()
-  const { cliVersions: versions } = useApp()
+  const { kinds, profiles, cliVersions: versions } = useAppData()
   return (
     <div className="space-y-4">
       <div className={CARD + ' divide-y divide-hairline'}>
@@ -160,7 +159,9 @@ function Engines() {
 }
 
 function EngineCard({ kind }: { kind: ProfileKind }) {
-  const { kinds, profiles, install, openLogin, openAddAccount, loginId, refresh, info, toast } = useApp()
+  const { kinds, profiles, info } = useAppData()
+  const { loginId } = useAppOverlays()
+  const { install, openLogin, openAddAccount, refresh, toast } = useAppActions()
   const ks = kinds.find((x) => x.kind === kind)
   const accounts = profiles.filter((p) => p.kind === kind)
   const stage = stageOf(kind, !!ks?.binaryPath, profiles)

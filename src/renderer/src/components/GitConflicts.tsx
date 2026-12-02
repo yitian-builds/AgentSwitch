@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FileChange, GitConflictChoice, GitConflictFile, GitInProgressOp, GitResult } from '@shared/types'
 import { btnSecondary } from '../lib/ui'
-import { useApp } from '../state/AppContext'
+import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import type { ProjectGitTools, RunGit } from '../state/useProjectGit'
 import { Modal } from './common'
@@ -22,7 +22,7 @@ export function gitConflictLabel(operation: GitInProgressOp | null, count: numbe
 }
 
 export function GitConflictBar({ tools }: { tools: ProjectGitTools }) {
-  const { confirm } = useApp()
+  const { confirm } = useAppActions()
   const { status: { inProgress, conflicts }, disabled, run } = tools
   if (!inProgress && !conflicts) return null
   const changeOperation = async (kind: 'abortOperation' | 'skipOperation') => {
@@ -94,7 +94,7 @@ function ConflictSide({ title, label, content }: { title: string; label?: string
 export function GitConflictModal({ dir, path, run, disabled, onClose }: {
   dir: string; path: string; run: RunGit; disabled: boolean; onClose: () => void
 }) {
-  const { confirm, toast } = useApp()
+  const { confirm, toast } = useAppActions()
   const [result, setResult] = useState<GitResult<{ file: GitConflictFile }> | null>(null)
   const [request, setRequest] = useState(0)
   const [checking, setChecking] = useState(false)

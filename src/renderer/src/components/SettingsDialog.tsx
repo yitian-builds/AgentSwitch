@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { KINDS, type HistoryEntry, type ProfileKind, type ThemeMode } from '@shared/types'
 import { LOCALES, LOCALE_NAMES, translate, type LanguagePref, type MsgKey } from '@shared/i18n'
-import { useApp, type SettingsSection } from '../state/AppContext'
+import { useAppActions, useAppData, useAppDrawer, useAppOverlays, type SettingsSection } from '../state/AppContext'
 import { setLanguage, t, useI18n } from '../state/i18n'
 import { setThemeMode, useTheme } from '../state/theme'
 import { openOnboarding } from '../state/onboarding'
@@ -293,7 +293,8 @@ function highlight(text: string, q: string): ReactNode {
  * drafts). Opens with ⌘, / the sidebar / the app menu; closes with ×, Esc or a click outside.
  */
 export function SettingsDialog() {
-  const { settingsOpen, settingsSection: section, openSettings, closeSettings, confirmState } = useApp()
+  const { settingsOpen, settingsSection: section, confirmState } = useAppOverlays()
+  const { openSettings, closeSettings } = useAppActions()
   const [q, setQ] = useState('')
   const input = useRef<HTMLInputElement>(null)
   const query = q.trim()
@@ -549,7 +550,7 @@ function SendKeyRow({ title }: { title: ReactNode }) {
 
 function DefaultDriverRow({ title }: { title: ReactNode }) {
   const { defaultDriver } = useSettings()
-  const { profiles } = useApp()
+  const { profiles } = useAppData()
   return (
     <Row label={title} hint={t('set.defaultDriverHint')}>
       <Select<string>
@@ -562,7 +563,7 @@ function DefaultDriverRow({ title }: { title: ReactNode }) {
 }
 
 function OnboardingRow({ title }: { title: ReactNode }) {
-  const { closeSettings } = useApp()
+  const { closeSettings } = useAppActions()
   return (
     <Row label={title} hint={t('set.onboardingHint')}>
       <button
@@ -632,7 +633,8 @@ function ProbeRow({ title }: { title: ReactNode }) {
 
 function DebugTerminalRow({ title }: { title: ReactNode }) {
   const { showDebugTerminal } = useSettings()
-  const { drawer, closeDrawer } = useApp()
+  const { drawer } = useAppDrawer()
+  const { closeDrawer } = useAppActions()
   return (
     <Row label={title} hint={t('set.debugTerminalHint')}>
       <Toggle
@@ -694,7 +696,7 @@ const transferError = (error: unknown) =>
   (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
 
 function SettingsTransfer({ children }: { children: ReactNode }) {
-  const { profiles } = useApp()
+  const { profiles } = useAppData()
   const [exportOpen, setExportOpen] = useState(false)
   const [preview, setPreview] = useState<ImportPreviewResult | null>(null)
   const [progress, setProgress] = useState<TransferProgressEvent | null>(null)
@@ -805,7 +807,7 @@ function SettingsTransfer({ children }: { children: ReactNode }) {
 }
 
 function DataDirBlock({ title }: { title: ReactNode }) {
-  const { info } = useApp()
+  const { info } = useAppData()
   return (
     <>
       <Row label={title} hint={t('set.dataDirHint')}>
@@ -821,7 +823,7 @@ function DataDirBlock({ title }: { title: ReactNode }) {
 }
 
 function HistoryBlock({ title }: { title: ReactNode }) {
-  const { toast } = useApp()
+  const { toast } = useAppActions()
   const [items, setItems] = useState<HistoryEntry[] | null>(null)
   const [scanning, setScanning] = useState(false)
   useEffect(() => {
@@ -901,7 +903,8 @@ function ComposeShortcuts() {
 
 /** Search hit for the About page: version, and a way there. */
 function AboutRow({ title }: { title: ReactNode }) {
-  const { info, openSettings } = useApp()
+  const { info } = useAppData()
+  const { openSettings } = useAppActions()
   return (
     <Row label={title} hint={info ? `AgentSwitch · ${t('about.version', { v: info.version })}` : undefined}>
       <button className={btn} onClick={() => openSettings('about')}>
@@ -915,7 +918,9 @@ const primaryUpdateBtn =
   'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent-solid px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-accent-solid-hover disabled:opacity-60'
 
 function AppUpdateCard() {
-  const { info, settingsOpen, settingsSection, settingsAutoDownloadSeq, consumeSettingsAutoDownload, toast } = useApp()
+  const { info } = useAppData()
+  const { settingsOpen, settingsSection, settingsAutoDownloadSeq } = useAppOverlays()
+  const { consumeSettingsAutoDownload, toast } = useAppActions()
   const update = useAppUpdate()
   const [notesOpen, setNotesOpen] = useState(false)
   const [installing, setInstalling] = useState(false)
@@ -1140,7 +1145,8 @@ function AppUpdateCard() {
 }
 
 function About() {
-  const { info, cliVersions: versions, toast } = useApp()
+  const { info, cliVersions: versions } = useAppData()
+  const { toast } = useAppActions()
   const [copied, setCopied] = useState(false)
   const cliText = (k: ProfileKind) => (versions[k] === undefined ? t('about.checking') : versions[k] ? `v${versions[k]!.replace(/^v/, '')}` : t('about.notInstalled'))
   const nodeRuntimeText = info

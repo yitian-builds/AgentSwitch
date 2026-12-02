@@ -1,7 +1,8 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { AgentRef, Attachment } from '@shared/chat'
+import { preloadMarkdownEnhancers } from '../lib/markdownPlugins'
 import { prepareUserMarkdown } from '../lib/userMarkdown'
 import { Markdown } from './Markdown'
 
@@ -13,6 +14,9 @@ const agent: AgentRef = { profileId: 'codex', kind: 'codex', name: 'Codex', mode
 const user = (text: string) => renderToStaticMarkup(createElement(Markdown, { text, variant: 'user' }))
 
 describe('user message Markdown', () => {
+  beforeAll(async () => {
+    await preloadMarkdownEnhancers()
+  })
   it('renders headings, formatting, lists, task items, code, dividers, quotes, tables and links', () => {
     const html = user([
       '# Title', '## Section', '### Details', '- **bold** and *italic* with `inline()`', '- [x] done',

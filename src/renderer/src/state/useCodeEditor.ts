@@ -15,7 +15,7 @@ import {
   saveWorkspaceEditorState
 } from '../lib/editorPersistence'
 import { t } from '../state/i18n'
-import { useApp } from './AppContext'
+import { useAppActions } from './AppContext'
 
 export type EditorViewMode = 'source' | 'preview'
 
@@ -86,7 +86,7 @@ function makeLoadingTab(path: string, workspaceDir: string | null): EditorTab {
 }
 
 export function useCodeEditor(projectDir: string | null) {
-  const { toast } = useApp()
+  const { toast } = useAppActions()
   const [tabs, setTabs] = useState<EditorTab[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [open, setOpen] = useState(false)

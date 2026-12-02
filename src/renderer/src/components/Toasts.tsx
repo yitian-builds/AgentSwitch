@@ -1,4 +1,4 @@
-import { useApp } from '../state/AppContext'
+import { useAppActions, useToasts } from '../state/AppContext'
 import { t } from '../state/i18n'
 import { IconAlert, IconCheck, IconX } from './icons'
 
@@ -26,7 +26,8 @@ const ICON = {
 }
 
 export function Toasts() {
-  const { toasts, dismissToast } = useApp()
+  const toasts = useToasts()
+  const { dismissToast } = useAppActions()
   return (
     <div
       role="region"

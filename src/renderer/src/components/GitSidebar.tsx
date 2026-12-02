@@ -20,7 +20,7 @@ import {
   loadGitSidebarWidth,
   saveGitSidebarWidth
 } from '../lib/gitWorkbenchLayout'
-import { useApp } from '../state/AppContext'
+import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import type { ProjectGitTools } from '../state/useProjectGit'
 import { EditorResizeHandle } from './EditorResizeHandle'
@@ -96,7 +96,7 @@ export function GitSidebar({
   fallbackBranches,
   containerWidth
 }: GitSidebarProps) {
-  const { confirm, toast } = useApp()
+  const { confirm, toast } = useAppActions()
   const [width, setWidth] = useState(() => loadGitSidebarWidth())
   const [query, setQuery] = useState('')
   const [viewMode, setViewMode] = useState<BranchViewMode>(readSidebarView)

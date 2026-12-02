@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CheckpointChoice, CheckpointPlan, CheckpointStatus, TurnCheckpoint } from '@shared/checkpoints'
 import { btnPrimary, btnSecondary } from '../lib/ui'
-import { useApp } from '../state/AppContext'
+import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import { Modal } from './common'
 import { IconCheck, IconFile, IconUndo, Spinner } from './icons'
@@ -35,7 +35,7 @@ export function CheckpointUndo({ threadId, turnId, status, busy, onChange }: {
   busy: boolean
   onChange: () => void
 }) {
-  const { toast } = useApp()
+  const { toast } = useAppActions()
   const [plan, setPlan] = useState<CheckpointPlan | null>(null)
   const [pending, setPending] = useState(false)
   const [expanded, setExpanded] = useState(false)

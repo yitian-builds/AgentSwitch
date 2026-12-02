@@ -10,7 +10,7 @@ import {
   GIT_WORKING_LIST_WIDTH_KEY
 } from '../lib/gitWorkbenchLayout'
 import { btnPrimary, gitFileStatusTone } from '../lib/ui'
-import { useApp } from '../state/AppContext'
+import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import type { ProjectGitTools } from '../state/useProjectGit'
 import { EditorResizeHandle } from './EditorResizeHandle'
@@ -49,7 +49,7 @@ export interface GitWorkingCopyViewProps {
 }
 
 export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0 }: GitWorkingCopyViewProps) {
-  const { confirm } = useApp()
+  const { confirm } = useAppActions()
   const { run, disabled, status } = tools
   const [changes, setChanges] = useState<FileChanges | null>(null)
   const [loading, setLoading] = useState(true)
