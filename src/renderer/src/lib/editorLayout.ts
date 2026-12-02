@@ -17,14 +17,16 @@ export interface EditorLayoutPrefs {
 
 export const EDITOR_LAYOUT_STORAGE_KEY = 'agentswitch.editorLayout.v1'
 export const EDITOR_PANEL_MIN_W = 300
-export const EDITOR_PANEL_DEFAULT_W = 640
-export const EDITOR_PANEL_DEFAULT_RATIO = 0.5
-export const EDITOR_PANEL_RESET_RATIO = 0.55
+export const EDITOR_PANEL_DEFAULT_W = 680
+export const EDITOR_PANEL_DEFAULT_RATIO = 0.56
+export const EDITOR_PANEL_RESET_RATIO = 0.56
 export const EDITOR_PANEL_MIN_H = 200
 export const EDITOR_PANEL_DEFAULT_H = 340
 export const EDITOR_PANEL_MAX_H = 900
-export const EDITOR_CHAT_MIN_W = 480
+export const EDITOR_CHAT_MIN_W = 380
 export const EDITOR_CHAT_MIN_H = 220
+/** When opening a side-docked editor with less than this workspace width, auto-collapse the project sidebar. */
+export const EDITOR_SIDEBAR_AUTOCOLLAPSE_THRESHOLD = 900
 export const EDITOR_TREE_MIN_W = 160
 export const EDITOR_TREE_DEFAULT_W = 204
 export const EDITOR_TREE_MAX_W = 360
@@ -56,6 +58,17 @@ export function resolveEditorSafeAreaTarget({
 }): EditorSafeAreaTarget {
   if (!needsTrafficLightSafeArea) return 'none'
   return treeOpen && fileTreePosition === 'left' ? 'tree' : 'editor'
+}
+
+export function shouldAutoCollapseSidebar({
+  layoutWidth, sidebarOpen, dockPosition
+}: {
+  layoutWidth: number | undefined
+  sidebarOpen: boolean
+  dockPosition: EditorDockPosition
+}): boolean {
+  if (!sidebarOpen || (dockPosition !== 'right' && dockPosition !== 'left')) return false
+  return layoutWidth !== undefined && Number.isFinite(layoutWidth) && layoutWidth < EDITOR_SIDEBAR_AUTOCOLLAPSE_THRESHOLD
 }
 
 function clampSize(raw: number, min: number, max: number, fallback: number, total: number | undefined, reserve: number): number {

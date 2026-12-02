@@ -90,7 +90,7 @@ export function CollapsibleBody({
         )}
       </div>
       {active && (
-        <div className={tone === 'bubble' ? 'px-4 pb-2.5' : 'mt-1.5'}>
+        <div className={tone === 'bubble' ? 'px-4 pb-2.5' : 'mt-2.5 mb-1'}>
           <button onClick={toggle} aria-expanded={open} className={`text-[13px] font-medium transition-colors hover:underline ${link}`}>
             {open ? t('wb.collapse') : t('wb.expandAll')}
           </button>

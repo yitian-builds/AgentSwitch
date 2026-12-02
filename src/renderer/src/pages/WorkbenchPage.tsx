@@ -2,7 +2,7 @@ import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMe
 import { EditorView } from '@codemirror/view'
 import type { CheckpointStatus, RewindPlan } from '@shared/checkpoints'
 import type { OutputFileRef } from '@shared/chat'
-import { deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile, isPreviewableImagePath, joinPosixRelative, outputRefsForMessage, resolveOutputFileCandidates } from '@shared/fileResolve'
+import { deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile, isPreviewableImagePath, joinPosixRelative, outputRefsForMessage, prepareOutputFilePills, resolveOutputFileCandidates } from '@shared/fileResolve'
 import { defaultContextWindowFor, getProviderCapabilities } from '@shared/providerCapabilities'
 import type { ModelOption, ProfileId, ProfileState } from '@shared/types'
 import { QuickSkillsButton, QuickSkillsPopover } from '../components/Extensions'
@@ -15,7 +15,7 @@ import { applyCapabilityInsert, buildCapabilityInsert, buildQuickCapabilitiesVie
 import {
   clampFileTreeWidth, clampPanelHeight, clampPanelWidth, defaultPanelWidth, EDITOR_CHAT_MIN_W,
   EDITOR_PANEL_DEFAULT_H, EDITOR_PANEL_RESET_RATIO, EDITOR_TREE_DEFAULT_W, setEditorDockPosition,
-  TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorDockPosition, type EditorFileTreePosition
+  shouldAutoCollapseSidebar, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorDockPosition, type EditorFileTreePosition
 } from '../lib/editorLayout'
 import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, accountBadge, btnPrimary, btnSecondary, desktopToolbarButton, isReady, isSignedIn, popover } from '../lib/ui'
 import { defaultHint, effectiveModel, modelLabel, resolveSpec, withEffort } from '../lib/models'
@@ -211,7 +211,7 @@ function contextWindow(kind: ProfileState['kind'], model: string | null): number
 }
 
 export function WorkbenchPage() {
-  const { byId, profiles, info, confirm, toast, drawer, openDrawer, closeDrawer, sidebarOpen, toggleSidebar,
+  const { byId, profiles, info, confirm, toast, drawer, openDrawer, closeDrawer, sidebarOpen, setSidebarOpen, toggleSidebar,
     trafficLightOwner, editorLayout: layout, setEditorLayout, setEditorMaximized, setWorkspaceEditorOpen } = useApp()
   const { showDebugTerminal, showGitTools } = useSettings()
   const chat = useChat()
@@ -287,9 +287,11 @@ export function WorkbenchPage() {
   const filePaths = useMemo(() => messages.flatMap((msg) => {
     if (msg.role === 'user') return msg.attachments.flatMap((a) => attachmentPaths(a, projectDir))
     if (msg.role !== 'assistant') return []
-    return outputRefsForMessage(msg, projectDir, sourceProjectDir)
-      .filter((file) => !file.inlineOnly && !isOutputImage(file)).slice(0, 12)
-      .flatMap((file) => resolveOutputFileCandidates(file, projectDir))
+    const rawFiles = outputRefsForMessage(msg, projectDir, sourceProjectDir)
+      .filter((file) => !file.inlineOnly && !isOutputImage(file))
+    return prepareOutputFilePills(rawFiles, projectDir)
+      .slice(0, 12)
+      .flatMap(({ file }) => resolveOutputFileCandidates(file, projectDir))
   }), [messages, projectDir, sourceProjectDir])
   const codeEditor = useCodeEditor(projectDir)
   const layoutRef = useRef<HTMLDivElement>(null)
@@ -309,6 +311,19 @@ export function WorkbenchPage() {
   const treeWidth = clampFileTreeWidth(layout.fileTreeWidth, treeContainerWidth)
   const changesOverlay = layoutSize !== undefined
     && layoutSize.width - (effectiveEditorOnSide ? panelWidth : 0) < EDITOR_CHAT_MIN_W + CHANGES_PANEL_MIN_W
+
+  const prevEditorOpenRef = useRef(codeEditor.open)
+  useEffect(() => {
+    const wasOpen = prevEditorOpenRef.current
+    prevEditorOpenRef.current = codeEditor.open
+    if (!wasOpen && codeEditor.open && shouldAutoCollapseSidebar({
+      layoutWidth: layoutSize?.width,
+      sidebarOpen,
+      dockPosition
+    })) {
+      setSidebarOpen(false)
+    }
+  }, [codeEditor.open, layoutSize?.width, sidebarOpen, dockPosition, setSidebarOpen])
 
   useLayoutEffect(() => {
     setWorkspaceEditorOpen(codeEditor.open)
@@ -718,7 +733,7 @@ export function WorkbenchPage() {
   )
 
   const chatPanel = (
-      <div className="@container relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
+      <div className="@container/chat-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
         <div className="drag relative z-30 flex h-[var(--workbench-header-height)] shrink-0 items-center gap-1 border-b border-editor-hairline bg-sidebar px-3 @min-[520px]:gap-2.5"
           style={trafficLightOwner === 'chat' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
           {!sidebarOpen && !editorOnLeft && (
@@ -811,7 +826,7 @@ export function WorkbenchPage() {
             setAtBottom(near)
           }}
         >
-          <div className="mx-auto flex min-h-full max-w-[820px] flex-col px-8 pt-2" style={{ paddingBottom: composerH + 28 }}>
+          <div className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col px-3.5 pt-2 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ paddingBottom: composerH + 28 }}>
             {projectMissing && (
               <div className="project-missing-banner" role="status">
                 <IconFolder size={16} className="shrink-0" />
@@ -954,9 +969,9 @@ export function WorkbenchPage() {
           }
         />
         {!thread?.pause && (handoffNeeded || handoffReady) && driverP && (
-          <div className="pointer-events-none absolute inset-x-0 z-20 px-8" style={{ bottom: composerH - 8 }}>
+          <div className="pointer-events-none absolute inset-x-0 z-20 px-3.5 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ bottom: composerH - 8 }}>
             {handoffReady ? (
-              <div className="pointer-events-auto mx-auto flex max-w-[820px] items-center gap-2.5 rounded-xl bg-info-soft px-4 py-2.5 text-[13px] text-info shadow-[0_0_0_1px_rgba(0,102,214,0.22),0_8px_24px_rgba(0,0,0,0.06)]">
+              <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] items-center gap-2.5 rounded-xl bg-info-soft px-4 py-2.5 text-[13px] text-info shadow-[0_0_0_1px_rgba(0,102,214,0.22),0_8px_24px_rgba(0,0,0,0.06)]">
                 <IconCheck size={15} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate">
                   {tNode('wb.handoffReady', { name: <span className="font-semibold">{driverP.name}</span> })}
@@ -966,7 +981,7 @@ export function WorkbenchPage() {
                 </button>
               </div>
             ) : (
-              <div className="pointer-events-auto mx-auto flex max-w-[820px] items-center gap-2.5 rounded-xl border border-editor-hairline bg-elevated px-4 py-2.5 text-[13px] text-ink shadow-[0_8px_24px_rgba(0,0,0,0.08)]">
+              <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] items-center gap-2.5 rounded-xl border border-editor-hairline bg-elevated px-4 py-2.5 text-[13px] text-ink shadow-[0_8px_24px_rgba(0,0,0,0.08)]">
                 <button
                   onClick={() => skipHandoff(thread!.id, driverP.id)}
                   className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
@@ -997,8 +1012,8 @@ export function WorkbenchPage() {
           </div>
         )}
         {contextCold && thread && driverP && (
-          <div className="pointer-events-none absolute inset-x-0 z-20 px-8" style={{ bottom: composerH - 8 }}>
-            <div className="pointer-events-auto mx-auto flex max-w-[820px] flex-wrap items-center gap-2.5 rounded-xl bg-warn-soft px-4 py-2.5 text-[13px] text-ink shadow-[0_0_0_1px_rgba(255,159,10,0.35),0_8px_24px_rgba(0,0,0,0.08)]">
+          <div className="pointer-events-none absolute inset-x-0 z-20 px-3.5 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ bottom: composerH - 8 }}>
+            <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-wrap items-center gap-2.5 rounded-xl bg-warn-soft px-4 py-2.5 text-[13px] text-ink shadow-[0_0_0_1px_rgba(255,159,10,0.35),0_8px_24px_rgba(0,0,0,0.08)]">
               <button
                 onClick={dismissCold}
                 className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
@@ -1036,8 +1051,8 @@ export function WorkbenchPage() {
           </div>
         )}
         {contextLong && thread && driverP && (
-          <div className="pointer-events-none absolute inset-x-0 z-20 px-8" style={{ bottom: composerH - 8 }}>
-            <div className="pointer-events-auto mx-auto flex max-w-[820px] flex-wrap items-center gap-2.5 rounded-xl border border-editor-hairline bg-elevated px-4 py-2.5 text-[13px] text-ink shadow-[0_8px_24px_rgba(0,0,0,0.08)]">
+          <div className="pointer-events-none absolute inset-x-0 z-20 px-3.5 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ bottom: composerH - 8 }}>
+            <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-wrap items-center gap-2.5 rounded-xl border border-editor-hairline bg-elevated px-4 py-2.5 text-[13px] text-ink shadow-[0_8px_24px_rgba(0,0,0,0.08)]">
               <button
                 onClick={dismissWarn}
                 className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
@@ -1084,8 +1099,8 @@ export function WorkbenchPage() {
           </div>
         )}
         {contextCostly && thread && driverP && (
-          <div className="pointer-events-none absolute inset-x-0 z-20 px-8" style={{ bottom: composerH - 8 }}>
-            <div className="pointer-events-auto mx-auto flex max-w-[820px] flex-wrap items-center gap-2.5 rounded-xl bg-surface px-4 py-2 text-[13px] text-ink shadow-[0_0_0_1px_var(--ring),0_8px_24px_rgba(0,0,0,0.08)]">
+          <div className="pointer-events-none absolute inset-x-0 z-20 px-3.5 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ bottom: composerH - 8 }}>
+            <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-wrap items-center gap-2.5 rounded-xl bg-surface px-4 py-2 text-[13px] text-ink shadow-[0_0_0_1px_var(--ring),0_8px_24px_rgba(0,0,0,0.08)]">
               <button
                 onClick={dismissCost}
                 className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
@@ -1105,8 +1120,8 @@ export function WorkbenchPage() {
           </div>
         )}
         {thread?.pause && (
-          <div className="pointer-events-none absolute inset-x-0 z-20 px-8" style={{ bottom: composerH - 8 }}>
-            <div className="pointer-events-auto mx-auto flex max-w-[820px] items-center gap-3 rounded-xl bg-warn-soft px-4 py-3 text-[13px] text-warn shadow-[0_0_0_1px_rgba(255,159,10,0.35),0_8px_24px_rgba(0,0,0,0.08)]">
+          <div className="pointer-events-none absolute inset-x-0 z-20 px-3.5 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ bottom: composerH - 8 }}>
+            <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] items-center gap-3 rounded-xl bg-warn-soft px-4 py-3 text-[13px] text-warn shadow-[0_0_0_1px_rgba(255,159,10,0.35),0_8px_24px_rgba(0,0,0,0.08)]">
               <IconAlert size={16} className="shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className="font-semibold">{t('wb.needHuman')}</span> · {thread.pause.reason}
@@ -1128,7 +1143,7 @@ export function WorkbenchPage() {
 
   return (
     <div ref={layoutRef} className={`relative flex h-full min-h-0 min-w-0 ${editorOnBottom ? 'flex-col' : ''}`}>
-      <div className={`relative min-h-0 flex-1 ${effectiveEditorOnSide ? 'min-w-[480px]' : 'min-w-0'} ${editorMaximized ? 'hidden' : 'flex'} ${editorOnLeft ? 'order-1' : ''}`}>
+      <div className={`relative min-h-0 flex-1 ${effectiveEditorOnSide ? 'min-w-[380px]' : 'min-w-0'} ${editorMaximized ? 'hidden' : 'flex'} ${editorOnLeft ? 'order-1' : ''}`}>
         {chatPanel}
         {changesOpen && !editorMaximized && (
           <ChangesPanel key={ctx.projectDir} changes={fc.changes} loading={fc.loading} readFailed={fc.readFailed} dir={ctx.projectDir}
@@ -1549,7 +1564,7 @@ function UserBubble({
   }, [fileExists, onOpenEditorFile, projectDir])
   const openAttachment = useCallback((a: Attachment) => openAttachmentRef.current(a), [])
   return (
-    <div className="flex min-w-0 flex-col items-end gap-1.5 pl-24">
+    <div className="flex min-w-0 flex-col items-end gap-1.5 pl-6 @min-[640px]/chat-pane:pl-14 @min-[1040px]/chat-pane:pl-24">
       {viewing && <AttachmentViewer a={viewing} projectDir={projectDir} onRebindProject={rebindFor(viewing)} revision={revision} onClose={() => setViewing(null)} />}
       <AttachmentBar items={msg.attachments} projectDir={projectDir} revision={revision} fileExists={fileExists}
         alignEnd onRebindProject={onRebindProject} onOpen={openAttachment} />
@@ -1699,7 +1714,7 @@ function AssistantBlock({ msg, fileExists, latest = false, onQuote, children }: 
     )
 
   const body = (
-    <div ref={rootRef} className="flex gap-3 pr-10">
+    <div ref={rootRef} className="flex min-w-0 gap-3 pr-1 @min-[640px]/chat-pane:pr-5 @min-[1040px]/chat-pane:pr-10">
       <div className="pt-0.5">
         <RefAvatar r={msg.agent} size={28} />
       </div>
@@ -1790,10 +1805,11 @@ function Outputs({ msg, fileExists }: { msg: AssistantMessage; fileExists: PathE
   const inline = new Set(extractMarkdownImageTargets(msg.content).map((src) =>
     findMatchingOutputFile(src, baseDir, home, outputFiles, sourceProjectDir)))
   const images = outputFiles.filter((file) => !file.inlineOnly && isOutputImage(file) && !inline.has(file))
-  const files = outputFiles.filter((file) => !file.inlineOnly && !isOutputImage(file))
-  if (!images.length && !files.length) return null
+  const rawFiles = outputFiles.filter((file) => !file.inlineOnly && !isOutputImage(file))
+  const pills = prepareOutputFilePills(rawFiles, projectDir)
+  if (!images.length && !pills.length) return null
   return (
-    <div className="mt-3">
+    <div className="mt-3.5">
       {images.length > 0 && (
         <div className="md">
           {images.map((file) => (
@@ -1801,30 +1817,31 @@ function Outputs({ msg, fileExists }: { msg: AssistantMessage; fileExists: PathE
           ))}
         </div>
       )}
-      {files.length > 0 && (
+      {pills.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {files.slice(0, 12).map((file) => {
+          {pills.slice(0, 12).map((pill) => {
+            const { file } = pill
             const paths = resolveOutputFileCandidates(file, projectDir)
             if (paths.every((path) => fileExists[path] === false)) {
-              return <MissingFile key={file.path} name={file.name} relativePath={file.relativePath} path={file.path || file.sourcePath}
+              return <MissingFile key={pill.key} name={pill.label} relativePath={file.relativePath} path={file.path || file.sourcePath}
                 skippedReason={file.skippedReason} onRebindProject={file.source === 'workspace-file' ? onRebindProject : undefined} />
             }
             const existing = paths.find((path) => fileExists[path] === true)
             return (
               <button
-                key={file.path}
+                key={pill.key}
                 type="button"
                 disabled={!existing}
                 onClick={() => { if (existing) void window.agentswitch.sys.showInFolder(existing) }}
-                className="flex h-7 max-w-[260px] items-center gap-1.5 rounded-lg bg-black/[0.04] px-2.5 text-[12px] text-ink-2 enabled:hover:bg-black/[0.07] enabled:hover:text-ink"
-                title={existing ? existing + '\n' + t('common.showInFinder') : file.path}
+                className="flex h-7 max-w-[280px] items-center gap-1.5 rounded-lg bg-black/[0.04] px-2.5 text-[12px] text-ink-2 enabled:hover:bg-black/[0.07] enabled:hover:text-ink"
+                title={existing ? pill.tooltipPath + '\n' + t('common.showInFinder') : pill.tooltipPath}
               >
                 <IconFile size={13} className="shrink-0" />
-                <span className="truncate">{file.name}</span>
+                <span className="truncate">{pill.label}</span>
               </button>
             )
           })}
-          {files.length > 12 && <span className="px-1 text-[12px] leading-7 text-ink-3">{t('wb.moreFiles', { n: files.length })}</span>}
+          {pills.length > 12 && <span className="px-1 text-[12px] leading-7 text-ink-3 tabular-nums">{t('wb.moreFiles', { n: pills.length })}</span>}
         </div>
       )}
     </div>
@@ -1865,7 +1882,7 @@ function DriverPicker({ driver, onPick }: { driver: ProfileState | null; onPick:
         <span className="shrink-0">
           {driver ? <ProfileAvatar profile={driver} size={22} /> : <span className="block h-[22px] w-[22px] rounded-[6px] border border-dashed border-black/20 dark:border-white/25" />}
         </span>
-        <span className="min-w-0 max-w-[110px] truncate @min-[620px]:max-w-[150px]">{driver?.name ?? t('wb.pickModel')}</span>
+        <span className="min-w-0 max-w-[78px] truncate @min-[560px]/chat-pane:max-w-[120px] @min-[720px]/chat-pane:max-w-[150px]">{driver?.name ?? t('wb.pickModel')}</span>
         <IconChevronDown size={13} className="shrink-0 text-ink-3" />
       </button>
       {open && (
@@ -1950,7 +1967,7 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
         className={`flex h-7 max-w-full min-w-0 items-center gap-1 rounded-full pr-2 pl-2.5 text-[12px] font-medium whitespace-nowrap transition-colors hover:text-ink ${ENGINE_TONE[account.kind].soft} ${ENGINE_TONE[account.kind].text} ${open ? 'ring-1 ring-current' : ''}`}
         title={model || defaultModel || t('wb.subModelHint')}
       >
-        <span className="min-w-0 max-w-[120px] truncate @min-[620px]:max-w-[200px] @min-[720px]:max-w-[260px]">{model ? modelLabel(model, account.id) : defaultModel ? t('wb.defaultResolved', { model: modelLabel(defaultModel, account.id) }) : t('common.default')}</span>
+        <span className="min-w-0 max-w-[84px] truncate @min-[560px]/chat-pane:max-w-[160px] @min-[720px]/chat-pane:max-w-[260px]">{model ? modelLabel(model, account.id) : defaultModel ? t('wb.defaultResolved', { model: modelLabel(defaultModel, account.id) }) : t('common.default')}</span>
         <IconChevronDown size={12} className="shrink-0 text-ink-3" />
       </button>
       {open && (
@@ -2881,10 +2898,10 @@ function Composer({
 
   const completionPopover = `absolute bottom-full left-0 z-30 mb-2 ${expanded ? '[&>div]:max-h-[min(380px,calc(50dvh-4.5rem))]' : ''}`
   return (
-    <div ref={wrap} className={`pointer-events-none absolute inset-x-0 bottom-0 flex flex-col px-4 pt-8 pb-6 [interpolate-size:allow-keywords] transition-[height] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @min-[540px]:px-6 @min-[680px]:px-8 ${
+    <div ref={wrap} className={`pointer-events-none absolute inset-x-0 bottom-0 flex flex-col px-3.5 pt-8 pb-6 [interpolate-size:allow-keywords] transition-[height] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6 ${
       expanded ? 'z-30 h-[clamp(260px,50%,calc(100%-3.5rem))] bg-[linear-gradient(to_bottom,transparent,var(--chat-canvas)_48px)]' : 'h-auto bg-[linear-gradient(to_bottom,transparent,var(--chat-canvas)_42%)]'
     }`}>
-      <div className="@container pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[820px] flex-1 flex-col">
+      <div className="@container pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[var(--chat-content-max-width)] flex-1 flex-col">
         {notice}
         {queue}
         {slash && slashGroups && (
@@ -3129,7 +3146,7 @@ function Composer({
             />
           </div>
 
-          <div className="flex min-w-0 shrink-0 items-center gap-1 px-3 pt-1 pb-3">
+          <div className="flex min-w-0 shrink-0 items-center gap-0.5 px-2.5 pt-1 pb-3 @min-[560px]/chat-pane:gap-1 @min-[560px]/chat-pane:px-3">
             <DriverPicker driver={driver} onPick={(id) => onDriver(id, null)} />
             <QuotaDot driver={driver} model={driverModel} onSwitch={(id) => onDriver(id, null)} />
             {driver && <ModelCapsule account={driver} model={driverModel} onPick={(m) => onDriver(driver.id, m)} />}
@@ -3146,7 +3163,7 @@ function Composer({
                 setSlash({ mode: 'picker', query: '', tab: lastPickerTab, tabLocked: false, index: 0 })
               }}
             />
-            <div className="mx-1 h-4 w-px shrink-0 bg-black/[0.08] dark:bg-white/[0.10] @min-[540px]:mx-1.5" />
+            <div className="mx-0.5 h-4 w-px shrink-0 bg-black/[0.08] dark:bg-white/[0.10] @min-[560px]/chat-pane:mx-1.5" />
             <button
               onClick={() => fileInput.current?.click()}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap text-ink-2 transition-colors hover:bg-fill hover:text-ink"
@@ -3170,7 +3187,7 @@ function Composer({
               onClick={runCompact}
               disabled={!canCompact || compacting}
               aria-label={t('wb.compactBtn')}
-              className="flex h-7 shrink-0 items-center justify-center gap-1 rounded-full bg-black/[0.045] px-2 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors enabled:hover:bg-black/[0.07] enabled:hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 dark:bg-white/[0.06] dark:enabled:hover:bg-white/[0.10] @min-[540px]:px-2.5"
+              className="flex h-7 shrink-0 items-center justify-center gap-1 rounded-full bg-black/[0.045] px-2 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors enabled:hover:bg-black/[0.07] enabled:hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 dark:bg-white/[0.06] dark:enabled:hover:bg-white/[0.10] @min-[560px]/chat-pane:px-2.5"
               title={
                 busy
                   ? t('wb.compactBusy')
@@ -3180,10 +3197,10 @@ function Composer({
               }
             >
               <IconCompact size={13} className="shrink-0 text-ink-3" />
-              <span className="hidden @min-[540px]:inline">{t('wb.compactBtn')}</span>
+              <span className="hidden @min-[560px]/chat-pane:inline">{t('wb.compactBtn')}</span>
               {canCompact && contextTokens > 0 && (
                 <span className="text-ink-3 tabular-nums">
-                  <span className="hidden @min-[540px]:inline">· </span>
+                  <span className="hidden @min-[560px]/chat-pane:inline">· </span>
                   {fmtTokens(contextTokens)}
                 </span>
               )}

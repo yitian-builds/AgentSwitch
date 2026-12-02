@@ -198,3 +198,96 @@ export function findMatchingOutputFile(
   const relatives = absolute ? [deriveRelativePath(absolute, baseDir), deriveRelativePath(absolute, sourceProjectDir)] : [relative]
   return outputFiles.find((file) => file.relativePath && relatives.includes(toPosixPath(file.relativePath)))
 }
+
+export interface OutputFilePill {
+  file: OutputFileRef
+  key: string
+  label: string
+  tooltipPath: string
+}
+
+/**
+ * Deduplicate message output file pills by normalized full path and disambiguate
+ * colliding basenames using the shortest distinguishing parent directory prefix.
+ */
+export function prepareOutputFilePills(
+  files: readonly OutputFileRef[],
+  projectDir: string | null | undefined
+): OutputFilePill[] {
+  const seen = new Set<string>()
+  const unique: Array<{
+    file: OutputFileRef
+    key: string
+    name: string
+    tooltipPath: string
+    segments: string[]
+  }> = []
+
+  for (const file of files) {
+    const candidates = resolveOutputFileCandidates(file, projectDir)
+    const canonical = candidates[0] ?? file.path ?? file.sourcePath ?? file.relativePath ?? file.name
+    if (!canonical) continue
+    const key = normalizedFilePathKey(canonical)
+    if (seen.has(key)) continue
+    seen.add(key)
+
+    const rel = file.relativePath
+      ? toPosixPath(file.relativePath)
+      : (deriveRelativePath(canonical, projectDir) ?? toPosixPath(canonical))
+    const segments = rel.split('/').filter(Boolean)
+    const name = file.name || segments[segments.length - 1] || rel
+    unique.push({
+      file,
+      key,
+      name,
+      tooltipPath: rel,
+      segments: segments.length ? segments : [name]
+    })
+  }
+
+  const byName = new Map<string, number[]>()
+  unique.forEach((item, index) => {
+    const list = byName.get(item.name)
+    if (list) list.push(index)
+    else byName.set(item.name, [index])
+  })
+
+  const labels = unique.map((item) => item.name)
+  for (const indices of byName.values()) {
+    if (indices.length <= 1) continue
+    const maxDepth = Math.max(...indices.map((i) => unique[i].segments.length))
+    for (let depth = 2; depth <= maxDepth; depth++) {
+      const counts = new Map<string, number>()
+      const candidates = indices.map((i) => {
+        const segs = unique[i].segments
+        const label = segs.slice(-Math.min(depth, segs.length)).join('/')
+        counts.set(label, (counts.get(label) ?? 0) + 1)
+        return label
+      })
+      let allUnique = true
+      for (let k = 0; k < indices.length; k++) {
+        const label = candidates[k]
+        if ((counts.get(label) ?? 0) === 1) {
+          labels[indices[k]] = label
+        } else {
+          allUnique = false
+        }
+      }
+      if (allUnique) break
+    }
+    const finalCounts = new Map<string, number>()
+    for (const i of indices) finalCounts.set(labels[i], (finalCounts.get(labels[i]) ?? 0) + 1)
+    for (const i of indices) {
+      if ((finalCounts.get(labels[i]) ?? 0) > 1) {
+        labels[i] = unique[i].tooltipPath
+      }
+    }
+  }
+
+  return unique.map((item, index) => ({
+    file: item.file,
+    key: item.key,
+    label: labels[index],
+    tooltipPath: item.tooltipPath
+  }))
+}

@@ -11,6 +11,7 @@ import rehypeKatex from 'rehype-katex'
 import rehypeHighlight from 'rehype-highlight'
 import 'katex/dist/katex.min.css'
 import { baseName, fileUrl, localPath, upgradeFileUrl } from '../lib/fileUrl'
+import { remarkSafeHtmlBreaks } from '../lib/markdownSafeBreaks'
 import { MissingFile, useImageCandidate, type ImageCandidate } from './FilePreview'
 import { IconCheck, IconCopy, IconFolder } from './icons'
 import { useTheme } from '../state/theme'
@@ -407,7 +408,7 @@ export const Markdown = memo(function Markdown({ text, readOnly = false, variant
     }
     return (
       <div className="md md-user">
-        <ReactMarkdown remarkPlugins={[remarkGfm, remarkSoftBreaks, [remarkUserTokenAttributes, userTokens]]}
+        <ReactMarkdown remarkPlugins={[remarkGfm, remarkSafeHtmlBreaks, remarkSoftBreaks, [remarkUserTokenAttributes, userTokens]]}
           rehypePlugins={[[rehypeUserTokens, userTokens], [rehypeHighlight, highlight]]}
           components={userComponents} urlTransform={urlTransform}>
           {text}
@@ -418,7 +419,7 @@ export const Markdown = memo(function Markdown({ text, readOnly = false, variant
   return (
     <div className="md">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }]]}
+        remarkPlugins={[remarkGfm, remarkSafeHtmlBreaks, [remarkMath, { singleDollarTextMath: true }]]}
         rehypePlugins={[
           [rehypeKatex, { throwOnError: false, strict: 'ignore', output: 'htmlAndMathml' }],
           [rehypeHighlight, highlight]

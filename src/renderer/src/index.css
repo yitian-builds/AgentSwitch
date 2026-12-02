@@ -99,6 +99,7 @@
   --scrollbar-thumb: rgba(0, 0, 0, 0.22);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.36);
   --workbench-header-height: 52px;
+  --chat-content-max-width: 1040px;
 }
 
 .dark {
@@ -346,6 +347,7 @@ label {
 
 /* ---- markdown (assistant replies) ----------------------------------------------- */
 .md {
+  min-width: 0;
   font-size: 15px;
   line-height: 1.65;
   color: var(--ink);
@@ -355,7 +357,7 @@ label {
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md p { margin: 0 0 12px; }
-.md h1, .md h2, .md h3, .md h4 { font-weight: 600; letter-spacing: -0.01em; margin: 22px 0 8px; line-height: 1.35; }
+.md h1, .md h2, .md h3, .md h4 { font-weight: 600; letter-spacing: -0.01em; margin: 24px 0 8px; line-height: 1.35; }
 .md h1 { font-size: 22px; }
 .md h2 { font-size: 18px; }
 .md h3 { font-size: 16px; }
@@ -363,7 +365,7 @@ label {
 .md ul, .md ol { margin: 0 0 12px; padding-left: 22px; }
 .md ul { list-style: disc; }
 .md ol { list-style: decimal; }
-.md li { margin: 3px 0; }
+.md li { margin: 4px 0; }
 .md li::marker { color: var(--ink-3); }
 .md li > p { margin: 0; }
 .md ul.contains-task-list { list-style: none; padding-left: 4px; }
@@ -374,8 +376,10 @@ label {
 .md hr { border: 0; height: 1px; background: var(--hairline); margin: 18px 0; }
 .md blockquote {
   margin: 0 0 12px;
-  padding: 2px 0 2px 14px;
-  border-left: 3px solid color-mix(in srgb, var(--tint) 12%, transparent);
+  padding: 8px 14px;
+  border-left: 3px solid color-mix(in srgb, var(--tint) 16%, transparent);
+  border-radius: 0 8px 8px 0;
+  background: var(--surface-2);
   color: var(--ink-2);
 }
 .md :not(pre) > code {
@@ -479,9 +483,11 @@ label {
 .md-caption { font-size: 12px; color: var(--ink-2); }
 .md-code {
   margin: 0 0 14px;
-  border-radius: 14px;
+  max-width: 100%;
+  min-width: 0;
+  border-radius: 12px;
   background: var(--code-bg);
-  box-shadow: 0 0 0 1px var(--ring);
+  border: 1px solid var(--editor-hairline);
   overflow: hidden;
 }
 .md-code pre {
@@ -494,10 +500,38 @@ label {
   line-height: 1.6;
   color: var(--code-ink);
 }
-.md-table { margin: 0 0 14px; overflow-x: auto; overflow-y: hidden; border-radius: 12px; box-shadow: 0 0 0 1px var(--ring); }
-.md table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
-.md th { text-align: left; font-weight: 600; background: var(--code-bg); }
-.md th, .md td { padding: 8px 12px; border-bottom: 1px solid var(--hairline); }
+.md-table {
+  margin: 0 0 14px;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--editor-hairline);
+  background: var(--editor-canvas);
+}
+.md table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.md th {
+  text-align: left;
+  font-weight: 600;
+  background: var(--editor-chrome);
+  min-width: 5.5em;
+  word-break: keep-all;
+  overflow-wrap: normal;
+}
+.md th, .md td {
+  padding: 9px 13px;
+  border-bottom: 1px solid var(--editor-hairline);
+  vertical-align: top;
+}
+.md td {
+  overflow-wrap: break-word;
+}
 .md tr:last-child td { border-bottom: 0; }
 
 /* Xcode-like light syntax colors (highlight.js classes) */
@@ -527,7 +561,7 @@ label {
 /* nested lists, math, mermaid */
 .md ul ul { list-style: circle; }
 .md ul ul ul { list-style: square; }
-.md li > ul, .md li > ol { margin: 2px 0 4px; }
+.md li > ul, .md li > ol { margin: 4px 0 6px; padding-left: 20px; }
 .md .katex { font-size: 1.06em; color: inherit; }
 .md .katex-display { margin: 10px 0 14px; padding: 4px 0; overflow-x: auto; overflow-y: hidden; }
 .md-mermaid { display: flex; justify-content: center; padding: 8px 14px 14px; overflow-x: auto; overflow-y: hidden; }
@@ -557,6 +591,8 @@ label {
 .md-user blockquote {
   padding: 1px 0 1px 11px;
   border-left: 2px solid rgb(255 255 255 / 40%);
+  border-radius: 0;
+  background: transparent;
   color: rgb(255 255 255 / 85%);
 }
 .md-user a { color: #fff; text-decoration: underline; text-underline-offset: 2px; }
@@ -576,10 +612,11 @@ label {
   max-width: 100%;
   border: 1px solid rgb(255 255 255 / 20%);
   border-radius: 8px;
+  background: transparent;
   box-shadow: none;
 }
 .md-user table { width: max-content; min-width: 100%; font-size: 13px; }
-.md-user th { background: rgb(255 255 255 / 12%); }
+.md-user th { background: rgb(255 255 255 / 12%); min-width: 4.5em; }
 .md-user th, .md-user td { padding: 5px 9px; border-color: rgb(255 255 255 / 20%); }
 .md-user .md-caption { color: rgb(255 255 255 / 85%); }
 .md-user > :first-child { margin-top: 0; }

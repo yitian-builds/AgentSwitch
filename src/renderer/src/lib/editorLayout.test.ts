@@ -6,9 +6,11 @@ import {
   defaultPanelWidth,
   EDITOR_CHAT_MIN_W,
   EDITOR_LAYOUT_STORAGE_KEY,
+  EDITOR_PANEL_DEFAULT_RATIO,
   EDITOR_PANEL_DEFAULT_W,
   EDITOR_PANEL_MIN_W,
   EDITOR_PANEL_RESET_RATIO,
+  EDITOR_SIDEBAR_AUTOCOLLAPSE_THRESHOLD,
   EDITOR_TREE_DEFAULT_W,
   loadEditorLayoutPrefs,
   maxPanelWidth,
@@ -16,6 +18,7 @@ import {
   resolveTrafficLightOwner,
   saveEditorLayoutPrefs,
   setEditorDockPosition,
+  shouldAutoCollapseSidebar,
   toggleEditorMaximized,
   type EditorDockPosition,
   type EditorFileTreePosition,
@@ -75,19 +78,30 @@ describe('workspace split sizes', () => {
   })
 
   it.each([
-    { containerWidth: 1280, expectedDefault: 640, expectedReset: 704, expectedMax: 1280 - EDITOR_CHAT_MIN_W },
-    { containerWidth: 1440, expectedDefault: 720, expectedReset: 792, expectedMax: 1440 - EDITOR_CHAT_MIN_W },
-    { containerWidth: 1920, expectedDefault: 960, expectedReset: 1056, expectedMax: 1920 - EDITOR_CHAT_MIN_W }
-  ])('keeps chat >= EDITOR_CHAT_MIN_W when dragging editor to ceiling at $containerWidth px', ({
+    { containerWidth: 1280, expectedDefault: Math.round(1280 * EDITOR_PANEL_DEFAULT_RATIO), expectedReset: Math.round(1280 * EDITOR_PANEL_RESET_RATIO), expectedMax: 1280 - EDITOR_CHAT_MIN_W },
+    { containerWidth: 1440, expectedDefault: Math.round(1440 * EDITOR_PANEL_DEFAULT_RATIO), expectedReset: Math.round(1440 * EDITOR_PANEL_RESET_RATIO), expectedMax: 1440 - EDITOR_CHAT_MIN_W },
+    { containerWidth: 1920, expectedDefault: Math.round(1920 * EDITOR_PANEL_DEFAULT_RATIO), expectedReset: Math.round(1920 * EDITOR_PANEL_RESET_RATIO), expectedMax: 1920 - EDITOR_CHAT_MIN_W }
+  ])('uses 55%–60% default split and keeps chat >= 380px guardrail at $containerWidth px', ({
     containerWidth, expectedDefault, expectedReset, expectedMax
   }) => {
-    expect(EDITOR_CHAT_MIN_W).toBeGreaterThanOrEqual(460)
+    expect(EDITOR_CHAT_MIN_W).toBe(380)
+    expect(EDITOR_PANEL_DEFAULT_RATIO).toBeGreaterThanOrEqual(0.55)
+    expect(EDITOR_PANEL_DEFAULT_RATIO).toBeLessThanOrEqual(0.6)
     expect(defaultPanelWidth(containerWidth)).toBe(expectedDefault)
     expect(defaultPanelWidth(containerWidth, EDITOR_PANEL_RESET_RATIO)).toBe(expectedReset)
     expect(maxPanelWidth(containerWidth)).toBe(expectedMax)
     const draggedMax = clampPanelWidth(3000, containerWidth)
     expect(draggedMax).toBe(expectedMax)
     expect(containerWidth - draggedMax).toBeGreaterThanOrEqual(EDITOR_CHAT_MIN_W)
+  })
+
+  it('auto-collapses project sidebar only when opening side-docked editor on narrow workspaces', () => {
+    expect(shouldAutoCollapseSidebar({ layoutWidth: EDITOR_SIDEBAR_AUTOCOLLAPSE_THRESHOLD - 1, sidebarOpen: true, dockPosition: 'right' })).toBe(true)
+    expect(shouldAutoCollapseSidebar({ layoutWidth: EDITOR_SIDEBAR_AUTOCOLLAPSE_THRESHOLD - 1, sidebarOpen: true, dockPosition: 'left' })).toBe(true)
+    expect(shouldAutoCollapseSidebar({ layoutWidth: EDITOR_SIDEBAR_AUTOCOLLAPSE_THRESHOLD, sidebarOpen: true, dockPosition: 'right' })).toBe(false)
+    expect(shouldAutoCollapseSidebar({ layoutWidth: 700, sidebarOpen: false, dockPosition: 'right' })).toBe(false)
+    expect(shouldAutoCollapseSidebar({ layoutWidth: 700, sidebarOpen: true, dockPosition: 'bottom' })).toBe(false)
+    expect(shouldAutoCollapseSidebar({ layoutWidth: 700, sidebarOpen: true, dockPosition: 'maximized' })).toBe(false)
   })
 
   it('clamps panelWidth safely when window shrinks or inputs are invalid', () => {
