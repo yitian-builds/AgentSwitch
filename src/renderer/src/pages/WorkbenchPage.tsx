@@ -59,6 +59,7 @@ import {
   type ContextNoticeDismissal
 } from '../lib/compactCommand'
 import { useStartThread } from '../state/threads'
+import { CacheColdBanner } from '../components/CacheColdBanner'
 import { Markdown, MarkdownBase, OutputImage } from '../components/Markdown'
 import { TurnNavigator } from '../components/TurnNavigator'
 import { IconAlert, IconArchive, IconArrowRight, IconArrowUp, IconAt, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconEdit, IconFile, IconFolder, IconFolderTree, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconStop, IconTerminal, IconX, Spinner } from '../components/icons'
@@ -964,7 +965,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center transition-[transform,opacity] duration-200 ease-out ${
             !atBottom && messages.length > 0 ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-90 opacity-0'
           }`}
-          style={{ bottom: composerH + (thread?.pause || (!!driverP && (handoffNeeded || handoffReady || contextLong || contextCostly || contextCold)) ? 54 : 8) }}
+          style={{ bottom: composerH + (thread?.pause || (!!driverP && (handoffNeeded || handoffReady || contextLong || contextCostly)) ? 54 : 8) }}
         >
           <button
             type="button"
@@ -999,7 +1000,34 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           contextTokens={contextStats.hasActiveSession ? contextStats.lastTokens : 0}
           contextWindow={contextStats.window}
           onCompact={startCompact}
-          notice={<TaskSummaryBar thread={thread} />}
+          notice={
+            <>
+              {contextCold && thread && driverP && (
+                <CacheColdBanner
+                  accountName={driverP.name}
+                  ago={fmtAgo(contextStats.lastEndedAt)}
+                  fullTokens={fmtTokens(contextStats.lastTokens)}
+                  compacting={compacting}
+                  exporting={exporting}
+                  canAiHandoff={!!ctxHandoffSrc && !handoffFailed}
+                  aiHandoffSourceName={ctxHandoffSrc?.name}
+                  handoffFailedMessage={
+                    handoffFailed
+                      ? t('wb.handoffFailed', {
+                          name: ctxHandoffSrc?.name ?? t('wb.origAccount'),
+                          suffix: thread.handoffFailed!.error === 'rate_limited' ? t('wb.rateLimitedSuffix') : ''
+                        })
+                      : null
+                  }
+                  onQuickHandoff={startCompact}
+                  onAiHandoff={startHandoffToNew}
+                  onExportHandoff={() => void doExport(true)}
+                  onContinue={dismissCold}
+                />
+              )}
+              <TaskSummaryBar thread={thread} />
+            </>
+          }
           queue={thread?.queuedMessages?.length ? <QueuedMessages key={thread.id} thread={thread} confirmBusy={confirmExternalBusy} /> : null}
           suggestion={thread && !isThreadBusy(thread) ? thread.suggestedInput : null}
           history={inputHistory}
@@ -1063,45 +1091,6 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                 </button>
               </div>
             )}
-          </div>
-        )}
-        {contextCold && thread && driverP && (
-          <div className="pointer-events-none absolute inset-x-0 z-20 px-3.5 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ bottom: composerH - 8 }}>
-            <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-wrap items-center gap-2.5 rounded-xl bg-warn-soft px-4 py-2.5 text-[13px] text-ink shadow-[0_0_0_1px_rgba(255,159,10,0.35),0_8px_24px_rgba(0,0,0,0.08)]">
-              <button
-                onClick={dismissCold}
-                className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
-                title={t('common.close')}
-                aria-label={t('common.close')}
-              >
-                <IconX size={14} />
-              </button>
-              <IconClock size={15} className="shrink-0 text-warn" />
-              <span className="min-w-40 flex-1">
-                {t('wb.ctxCold', { name: driverP.name, ago: fmtAgo(contextStats.lastEndedAt), tokens: fmtTokens(contextStats.lastTokens) })}
-                <span className="block text-[12px] text-ink-2">{t('wb.ctxColdHint')}</span>
-                {handoffFailed && (
-                  <span className="block text-[12px] text-warn">
-                    {t('wb.handoffFailed', { name: ctxHandoffSrc?.name ?? t('wb.origAccount'), suffix: thread.handoffFailed!.error === 'rate_limited' ? t('wb.rateLimitedSuffix') : '' })}
-                  </span>
-                )}
-              </span>
-              <button disabled={compacting} className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={startCompact} title={t('wb.ctxCompactHint')}>
-                {t('wb.ctxCompact')}
-              </button>
-              {ctxHandoffSrc && !handoffFailed ? (
-                <button className="h-7 shrink-0 rounded-full border border-accent/30 px-3 font-medium text-accent hover:bg-accent/10" onClick={startHandoffToNew}>
-                  {t('wb.ctxHandoffNew', { name: ctxHandoffSrc.name })}
-                </button>
-              ) : (
-                <button disabled={exporting} className="h-7 shrink-0 rounded-full border border-accent/30 px-3 font-medium text-accent hover:bg-accent/10 disabled:opacity-60" onClick={() => void doExport(true)}>
-                  {exporting ? t('wb.exporting') : t('wb.ctxExportNew')}
-                </button>
-              )}
-              <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={dismissCold}>
-                {t('wb.ctxColdContinue')}
-              </button>
-            </div>
           </div>
         )}
         {contextLong && thread && driverP && (
