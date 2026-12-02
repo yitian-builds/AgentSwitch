@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { openSearchPanel } from '@codemirror/search'
 import { EditorView } from '@codemirror/view'
+import { normalizedFilePathKey } from '@shared/fileResolve'
 import type { FileChange, GitFileBaselineResult } from '@shared/types'
 import { detectIndentInfo } from '../lib/codeEditorTheme'
 import { computeGitDiff, findAdjacentHunk, type GitDiffSummary } from '../lib/editorGitDiff'
@@ -128,6 +129,7 @@ export interface CodeEditorPanelProps {
   onResizeTreeWidth: (width: number) => void
   onResetTreeWidth: () => void
   focusToken: number
+  searchFocusRequest?: { seq: number; initialQuery?: string } | null
   pendingClose: PendingClosePrompt | null
   changedFiles: readonly FileChange[]
   onRefreshChangedFiles: () => void
@@ -179,6 +181,7 @@ export function CodeEditorPanel({
   onResizeTreeWidth,
   onResetTreeWidth,
   focusToken,
+  searchFocusRequest = null,
   pendingClose,
   changedFiles,
   onRefreshChangedFiles,
@@ -207,13 +210,14 @@ export function CodeEditorPanel({
   const safeAreaTarget = resolveEditorSafeAreaTarget({ needsTrafficLightSafeArea, treeOpen, fileTreePosition })
   const sidebarToggleInTree = showSidebarToggle && treeOpen && fileTreePosition === 'left'
   const editorOwnsSafeArea = safeAreaTarget === 'editor'
-  const toolbarHeight = needsTrafficLightSafeArea ? 'h-[44px]' : 'h-[38px]'
+  const toolbarHeight = 'h-[var(--workbench-header-height)]'
   const [wordWrap, setWordWrap] = useState<boolean>(() => loadEditorWordWrap())
   const [minimap, setMinimap] = useState<boolean>(() => loadEditorMinimap())
   const [cursor, setCursor] = useState<EditorCursorStatus>({ line: 1, col: 1, selectedLines: 0, selectedChars: 0 })
   const [gitBaseline, setGitBaseline] = useState<{ tabId: string; result: GitFileBaselineResult }>({ tabId: '', result: EMPTY_BASELINE })
   const [gitDiff, setGitDiff] = useState<GitDiffSummary>(EMPTY_GIT_DIFF)
-  const [jumpToLineRequest, setJumpToLineRequest] = useState<{ line: number; seq: number } | null>(null)
+  const [jumpToLineRequest, setJumpToLineRequest] = useState<{ line: number; column?: number; length?: number; seq: number } | null>(null)
+  const pendingSearchJumpRef = useRef<{ path: string; line: number; column: number; length: number } | null>(null)
 
   const toggleWordWrap = useCallback(() => {
     setWordWrap((prev) => {
@@ -234,11 +238,57 @@ export function CodeEditorPanel({
   const cursorLineRef = useRef(1)
   cursorLineRef.current = cursor.line
 
-  // Reset cursor readout when switching tabs.
+  // Reset cursor readout when switching tabs (preserve pending search jump target).
   useEffect(() => {
     setCursor({ line: 1, col: 1, selectedLines: 0, selectedChars: 0 })
-    setJumpToLineRequest(null)
+    if (!pendingSearchJumpRef.current) {
+      setJumpToLineRequest(null)
+    }
   }, [activeTab?.id])
+
+  // Complete a deferred jump once a newly opened search-result file finishes loading.
+  useEffect(() => {
+    const pending = pendingSearchJumpRef.current
+    if (!pending || !activeTab || activeTab.status !== 'ready') return
+    const targetKey = normalizedFilePathKey(pending.path)
+    const matchesTab = normalizedFilePathKey(activeTab.path) === targetKey ||
+      (activeTab.realPath ? normalizedFilePathKey(activeTab.realPath) === targetKey : false)
+    if (!matchesTab) return
+    pendingSearchJumpRef.current = null
+    if (activeTab.viewMode === 'preview') onSetTabViewMode(activeTab.id, 'source')
+    if (activeTab.diffMode !== 'none') onExitDiff(activeTab.id)
+    const raf = requestAnimationFrame(() => {
+      setJumpToLineRequest((prev) => ({
+        line: pending.line,
+        column: pending.column,
+        length: pending.length,
+        seq: (prev?.seq ?? 0) + 1
+      }))
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [activeTab?.id, activeTab?.path, activeTab?.realPath, activeTab?.status, activeTab?.viewMode, activeTab?.diffMode, onSetTabViewMode, onExitDiff])
+
+  const handleOpenSearchMatch = useCallback((payload: { path: string; line: number; column: number; length: number }) => {
+    const targetKey = normalizedFilePathKey(payload.path)
+    const alreadyActive = activeTab && activeTab.status === 'ready' && (
+      normalizedFilePathKey(activeTab.path) === targetKey ||
+      (activeTab.realPath ? normalizedFilePathKey(activeTab.realPath) === targetKey : false)
+    )
+    if (alreadyActive && activeTab) {
+      pendingSearchJumpRef.current = null
+      if (activeTab.viewMode === 'preview') onSetTabViewMode(activeTab.id, 'source')
+      if (activeTab.diffMode !== 'none') onExitDiff(activeTab.id)
+      setJumpToLineRequest((prev) => ({
+        line: payload.line,
+        column: payload.column,
+        length: payload.length,
+        seq: (prev?.seq ?? 0) + 1
+      }))
+      return
+    }
+    pendingSearchJumpRef.current = payload
+    onOpenFile(payload.path)
+  }, [activeTab, onOpenFile, onSetTabViewMode, onExitDiff])
 
   // Fetch HEAD baseline for the active file on open, save, external reload, or Git refresh.
   const activeWorkspace = activeTab?.workspaceDir ?? projectDir
@@ -491,6 +541,8 @@ export function CodeEditorPanel({
             onResizeWidth={onResizeTreeWidth}
             onResetWidth={onResetTreeWidth}
             onOpenFile={onOpenFile}
+            onOpenSearchMatch={handleOpenSearchMatch}
+            searchFocusRequest={searchFocusRequest}
             toolbarHeight={toolbarHeight}
             draggableToolbar={!dockedBottom}
             needsTrafficLightSafeArea={safeAreaTarget === 'tree'}
@@ -503,7 +555,7 @@ export function CodeEditorPanel({
           />
         )}
         <div className="@container flex min-h-0 min-w-0 flex-1 flex-col bg-editor-canvas">
-          <div data-editor-toolbar className={`relative grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center bg-editor-chrome shadow-[inset_0_-1px_var(--editor-hairline)] ${toolbarHeight} ${dockedBottom ? '' : 'drag'} ${editorOwnsSafeArea && tabs.length > 0 ? '@max-[260px]:h-auto @max-[260px]:grid-rows-[44px_36px]' : ''}`}>
+          <div data-editor-toolbar className={`relative grid shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center border-b border-editor-hairline bg-editor-chrome ${toolbarHeight} ${dockedBottom ? '' : 'drag'} ${editorOwnsSafeArea && tabs.length > 0 ? '@max-[260px]:h-auto @max-[260px]:grid-rows-[var(--workbench-header-height)_36px]' : ''}`}>
             <div className="col-start-1 row-start-1 flex items-center gap-0.5"
               style={editorOwnsSafeArea ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
               {showSidebarToggle && !sidebarToggleInTree && (
@@ -537,7 +589,7 @@ export function CodeEditorPanel({
                             onCloseTab(tab.id)
                           }
                         }}
-                        className={`group flex h-full max-w-[180px] shrink-0 items-center gap-1.5 border-r border-editor-hairline pr-1 pl-2 text-[12px] ${
+                        className={`group flex h-full max-w-[180px] shrink-0 items-center gap-1.5 border-r border-editor-hairline pr-1 pl-2 text-[12.5px] ${
                           selected
                             ? 'bg-editor-canvas font-medium text-ink'
                             : 'text-ink-2 transition-colors hover:bg-black/[0.04] hover:text-ink dark:hover:bg-white/[0.06]'

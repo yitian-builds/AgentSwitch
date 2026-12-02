@@ -53,7 +53,7 @@ export interface CodeEditorProps {
   addToChatLabel?: string
   gitHunks?: readonly GitDiffHunk[]
   gitGutterLabels?: GitGutterLabels
-  jumpToLineRequest?: { line: number; seq: number } | null
+  jumpToLineRequest?: { line: number; column?: number; length?: number; seq: number } | null
   onNavigateHunk?: (direction: 'prev' | 'next') => void
 }
 
@@ -397,16 +397,20 @@ export function CodeEditor({
     view.dispatch({ effects: setGitDiffHunksEffect.of(gitHunks) })
   }, [fileKey, gitHunks])
 
-  // Jump smoothly to a target hunk line when requested by the toolbar.
+  // Jump smoothly to a target line/column (from hunk nav or global search) and select match range.
   useEffect(() => {
     if (!jumpToLineRequest) return
     const view = viewRef.current
     if (!view) return
     const clamped = Math.max(1, Math.min(jumpToLineRequest.line, view.state.doc.lines))
     const line = view.state.doc.line(clamped)
+    const colOffset = Math.max(0, (jumpToLineRequest.column ?? 1) - 1)
+    const anchor = Math.min(line.to, line.from + colOffset)
+    const len = jumpToLineRequest.length && jumpToLineRequest.length > 0 ? jumpToLineRequest.length : 0
+    const head = Math.min(line.to, anchor + len)
     view.dispatch({
-      selection: { anchor: line.from },
-      effects: EditorView.scrollIntoView(line.from, { y: 'center' })
+      selection: head > anchor ? { anchor, head } : { anchor },
+      effects: EditorView.scrollIntoView(anchor, { y: 'center' })
     })
     view.focus()
   }, [jumpToLineRequest])

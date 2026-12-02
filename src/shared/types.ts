@@ -783,6 +783,8 @@ export const IPC = {
   editorRevealInFinder: 'editor:revealInFinder',
   editorOpenExternal: 'editor:openExternal',
   editorListDir: 'editor:listDir',
+  editorSearchText: 'editor:searchText',
+  editorCancelSearchText: 'editor:cancelSearchText',
   gitChanges: 'git:changes',
   gitStatus: 'git:status',
   gitLog: 'git:log',

@@ -167,7 +167,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
         <div className="ml-auto h-full w-px bg-transparent transition-colors duration-150 group-hover:bg-accent/50 group-active:bg-accent" />
       </div>
       {/* traffic-light zone + native macOS sidebar toggle */}
-      <div className="flex h-[52px] shrink-0 items-center justify-end px-3"
+      <div className="flex h-[var(--workbench-header-height)] shrink-0 items-center justify-end px-3"
         style={needsTrafficLightSafeArea ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
         <button
           onClick={toggleSidebar}

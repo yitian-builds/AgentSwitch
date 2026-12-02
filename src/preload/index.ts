@@ -1,7 +1,7 @@
 import type { CheckpointChoice, CheckpointResult, RewindCheckResult, RewindExecuteResult, TurnCheckpoint } from '@shared/checkpoints'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { ChatChanges, OpenChats } from '@shared/chat'
-import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorWatchRequest } from '@shared/editor'
+import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorWatchRequest, WorkspaceSearchRequest, WorkspaceSearchResult } from '@shared/editor'
 import type { CommitImportRequest, CommitImportResult, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
 import {
@@ -239,7 +239,9 @@ const api = {
     onFileChanged: (cb: (event: EditorFileChangedEvent) => void) => subscribe(IPC.editorFileChanged, cb),
     revealInFinder: (req: EditorWatchRequest): Promise<EditorActionResult> => ipcRenderer.invoke(IPC.editorRevealInFinder, req),
     openExternal: (req: EditorWatchRequest): Promise<EditorActionResult> => ipcRenderer.invoke(IPC.editorOpenExternal, req),
-    listDir: (req: EditorListDirRequest): Promise<EditorListDirResult> => ipcRenderer.invoke(IPC.editorListDir, req)
+    listDir: (req: EditorListDirRequest): Promise<EditorListDirResult> => ipcRenderer.invoke(IPC.editorListDir, req),
+    searchText: (req: WorkspaceSearchRequest): Promise<WorkspaceSearchResult> => ipcRenderer.invoke(IPC.editorSearchText, req),
+    cancelSearchText: (): Promise<void> => ipcRenderer.invoke(IPC.editorCancelSearchText)
   },
   git: {
     /** Changed files of a project folder (read-only git status / diff). */

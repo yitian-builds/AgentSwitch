@@ -57,6 +57,59 @@ export type EditorFileChangedEvent = {
   deleted?: boolean
 }
 
+export interface WorkspaceSearchRequest {
+  requestId: number
+  workspaceDir: string
+  query: string
+  caseSensitive?: boolean
+  wholeWord?: boolean
+  regex?: boolean
+  useDefaultExcludes?: boolean
+  includeGlobs?: string
+  excludeGlobs?: string
+  maxResults?: number
+  maxMatchesPerFile?: number
+}
+
+export interface WorkspaceSearchMatch {
+  line: number
+  /** 1-based UTF-16 column in the original file line. */
+  column: number
+  /** Match length in UTF-16 code units. */
+  length: number
+  /** Safe truncated single-line preview text (<= 200 chars). */
+  preview: string
+  /** 0-based start offset of the match within `preview`. */
+  matchStart: number
+  /** 0-based end offset of the match within `preview`. */
+  matchEnd: number
+}
+
+export interface WorkspaceSearchFileGroup {
+  /** Absolute path on disk. */
+  path: string
+  /** Workspace-relative path with forward slashes. */
+  relPath: string
+  name: string
+  dir: string
+  matches: WorkspaceSearchMatch[]
+}
+
+export interface WorkspaceSearchResponse {
+  ok: true
+  requestId: number
+  engine: 'ripgrep' | 'system-rg' | 'git-grep' | 'node'
+  files: WorkspaceSearchFileGroup[]
+  totalMatches: number
+  totalFiles: number
+  truncated: boolean
+  cancelled?: boolean
+}
+
+export type WorkspaceSearchResult =
+  | WorkspaceSearchResponse
+  | { ok: false; requestId: number; error: string }
+
 export const EDITOR_MAX_BYTES = 2 * 1024 * 1024
 
 const LANGUAGES_BY_EXTENSION: Readonly<Record<string, string>> = {

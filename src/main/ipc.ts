@@ -109,7 +109,8 @@ import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gi
 import { invalidateFileIndex, searchProjectFiles } from './fileSearch'
 import { allowFile, allowRoot, attachmentsDir, fileAccessSnapshot, isAllowedEditorAttachment, isAllowedEditorWorkspace, isAllowedPath } from './fileProtocol'
 import { EditorFileWatcher, listEditorDir, readEditorFile, resolveAuthorizedEditorPath, saveEditorFile } from './editorFiles'
-import type { EditorActionResult, EditorListDirRequest, EditorReadRequest, EditorSaveRequest, EditorWatchRequest } from '@shared/editor'
+import { WorkspaceTextSearcher } from './workspaceSearch'
+import type { EditorActionResult, EditorListDirRequest, EditorReadRequest, EditorSaveRequest, EditorWatchRequest, WorkspaceSearchRequest, WorkspaceSearchResult } from '@shared/editor'
 import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { basename, isAbsolute, join, sep } from 'node:path'
@@ -549,6 +550,30 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     return error ? { ok: false, code: 'IO_ERROR', message: error } : { ok: true }
   })
   ipcMain.handle(IPC.editorListDir, (_e, req: EditorListDirRequest) => listEditorDir(req, editorOptions))
+  const workspaceSearcher = new WorkspaceTextSearcher()
+  ipcMain.handle(IPC.editorSearchText, async (_e, req: WorkspaceSearchRequest): Promise<WorkspaceSearchResult> => {
+    const requestId = typeof req?.requestId === 'number' ? req.requestId : 0
+    const workspaceDir = typeof req?.workspaceDir === 'string' ? req.workspaceDir.trim() : ''
+    if (!workspaceDir || !isAbsolute(workspaceDir)) {
+      return { ok: false, requestId, error: 'Invalid workspace directory' }
+    }
+    let realWorkspace: string
+    try {
+      realWorkspace = realpathSync(workspaceDir)
+      if (!statSync(realWorkspace).isDirectory()) {
+        return { ok: false, requestId, error: 'Workspace directory not found' }
+      }
+    } catch {
+      return { ok: false, requestId, error: 'Workspace directory not found' }
+    }
+    if (!isAllowedEditorWorkspace(realWorkspace) && !isAllowedEditorWorkspace(workspaceDir)) {
+      return { ok: false, requestId, error: 'Workspace directory is not authorized' }
+    }
+    return workspaceSearcher.search({ ...req, requestId, workspaceDir: realWorkspace })
+  })
+  ipcMain.handle(IPC.editorCancelSearchText, () => {
+    workspaceSearcher.cancel()
+  })
   ipcMain.handle(IPC.gitChanges, (_e, dir: unknown, split: unknown) => gitChanges(dir, split === true))
   ipcMain.handle(IPC.gitStatus, (_e, dir: unknown) => gitStatus(dir))
   ipcMain.handle(IPC.gitLog, (_e, dir: unknown, limit?: unknown) => gitLog(dir, limit))

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { EditorDirEntry } from '@shared/editor'
+import type { EditorDirEntry, WorkspaceSearchFileGroup, WorkspaceSearchMatch, WorkspaceSearchResponse } from '@shared/editor'
 import type { FileChange } from '@shared/types'
 import { normalizedFilePathKey } from '@shared/fileResolve'
 import { useEscape } from '../lib/escStack'
@@ -22,23 +22,46 @@ export interface EditorFileTreeProps {
   changedFiles: readonly FileChange[]
   width: number
   position: EditorFileTreePosition
-  toolbarHeight: 'h-[38px]' | 'h-[44px]'
+  toolbarHeight: string
   draggableToolbar: boolean
   needsTrafficLightSafeArea: boolean
+  searchFocusRequest?: { seq: number; initialQuery?: string } | null
   onShowSidebar?: () => void
   onHideTree: () => void
   onRefreshChangedFiles: () => void
   onResetWidth: () => void
   onResizeWidth: (width: number) => void
   onOpenFile: (absPath: string) => void
+  onOpenSearchMatch?: (payload: { path: string; line: number; column: number; length: number }) => void
 }
 
 type TreeMenu = { entry: EditorDirEntry; x: number; y: number; trigger: HTMLElement }
+type TreeMode = 'all' | 'modified' | 'search'
+
+const MAX_SEARCH_RESULTS = 2000
+const SEARCH_DEBOUNCE_MS = 150
+
 const rowClass = 'no-drag flex h-[27px] min-w-0 flex-1 items-center gap-1.5 rounded-md pr-1 text-left text-[12.5px]'
 const rowGroup = 'group relative mx-1.5 flex items-center rounded-md'
 const rowHover = 'text-ink-2 transition-colors hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
-const toolbarButton = 'no-drag grid size-[22px] shrink-0 place-items-center rounded-md text-ink-2 hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]'
+const toolbarButton = 'no-drag grid size-[24px] shrink-0 place-items-center rounded-md text-ink-2 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]'
 const menuItem = 'flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[12px] text-ink hover:bg-fill focus:bg-fill focus:outline-none'
+const modeToggleBtn =
+  'no-drag grid h-[20px] min-w-[20px] shrink-0 place-items-center rounded px-1 font-mono text-[10.5px] font-medium transition-colors'
+
+function renderHighlightedPreview(match: WorkspaceSearchMatch): ReactNode {
+  const { preview, matchStart, matchEnd } = match
+  if (matchEnd <= matchStart || matchStart < 0 || matchEnd > preview.length) {
+    return preview
+  }
+  return (
+    <>
+      {preview.slice(0, matchStart)}
+      <mark className="rounded-[2px] bg-accent/20 px-px font-medium text-ink">{preview.slice(matchStart, matchEnd)}</mark>
+      {preview.slice(matchEnd)}
+    </>
+  )
+}
 
 export function EditorFileTree({
   projectDir,
@@ -51,12 +74,14 @@ export function EditorFileTree({
   toolbarHeight,
   draggableToolbar,
   needsTrafficLightSafeArea,
+  searchFocusRequest = null,
   onShowSidebar,
   onHideTree,
   onRefreshChangedFiles,
   onResetWidth,
   onResizeWidth,
-  onOpenFile
+  onOpenFile,
+  onOpenSearchMatch
 }: EditorFileTreeProps) {
   const { toast } = useApp()
   const [entriesByDir, setEntriesByDir] = useState<Map<string, EditorDirEntry[]>>(() => new Map())
@@ -65,12 +90,29 @@ export function EditorFileTree({
   const [rootRealDir, setRootRealDir] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
-  const [mode, setMode] = useState<'all' | 'modified'>('all')
+  const [mode, setMode] = useState<TreeMode>('all')
   const [menu, setMenu] = useState<TreeMenu | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const seqRef = useRef(0)
   const expandedRef = useRef(expandedDirs)
   expandedRef.current = expandedDirs
+
+  // Global text search state
+  const [searchQuery, setSearchQuery] = useState('')
+  const [caseSensitive, setCaseSensitive] = useState(false)
+  const [wholeWord, setWholeWord] = useState(false)
+  const [regex, setRegex] = useState(false)
+  const [useDefaultExcludes, setUseDefaultExcludes] = useState(true)
+  const [includeGlobs, setIncludeGlobs] = useState('')
+  const [excludeGlobs, setExcludeGlobs] = useState('')
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [searchLoading, setSearchLoading] = useState(false)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const [searchResult, setSearchResult] = useState<WorkspaceSearchResponse | null>(null)
+  const [collapsedSearchFiles, setCollapsedSearchFiles] = useState<Set<string>>(() => new Set())
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const searchReqIdRef = useRef(0)
+  const lastSearchFocusSeqRef = useRef(0)
 
   const closeMenu = useCallback((restoreFocus = true) => {
     if (restoreFocus) menu?.trigger.focus({ preventScroll: true })
@@ -110,6 +152,105 @@ export function EditorFileTree({
       window.removeEventListener('blur', off)
     }
   }, [menu, closeMenu])
+
+  // Respond to Cmd+Shift+F / Ctrl+Shift+F from WorkbenchPage.
+  useEffect(() => {
+    if (!searchFocusRequest || searchFocusRequest.seq === lastSearchFocusSeqRef.current) return
+    lastSearchFocusSeqRef.current = searchFocusRequest.seq
+    setMode('search')
+    if (searchFocusRequest.initialQuery) {
+      setSearchQuery(searchFocusRequest.initialQuery)
+    }
+    const raf = requestAnimationFrame(() => {
+      const input = searchInputRef.current
+      if (!input) return
+      input.focus()
+      input.select()
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [searchFocusRequest])
+
+  // Focus search input when user clicks the "搜索" tab directly.
+  const selectMode = useCallback((nextMode: TreeMode) => {
+    setMode(nextMode)
+    if (nextMode === 'search') {
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus()
+      })
+    }
+  }, [])
+
+  // Debounced workspace text search with stale-request protection.
+  const triggerSearch = useCallback(
+    (immediate = false) => {
+      if (!projectDir) return
+      const q = searchQuery
+      if (!q.length) {
+        searchReqIdRef.current += 1
+        void window.agentswitch.editor.cancelSearchText().catch(() => {})
+        setSearchLoading(false)
+        setSearchError(null)
+        setSearchResult(null)
+        return
+      }
+      const run = () => {
+        const reqId = ++searchReqIdRef.current
+        setSearchLoading(true)
+        setSearchError(null)
+        void window.agentswitch.editor
+          .searchText({
+            requestId: reqId,
+            workspaceDir: projectDir,
+            query: q,
+            caseSensitive,
+            wholeWord,
+            regex,
+            useDefaultExcludes,
+            includeGlobs,
+            excludeGlobs,
+            maxResults: MAX_SEARCH_RESULTS
+          })
+          .then((res) => {
+            if (searchReqIdRef.current !== reqId) return
+            if (!res.ok) {
+              setSearchLoading(false)
+              setSearchError(res.error)
+              return
+            }
+            if (res.cancelled) return
+            setSearchLoading(false)
+            setSearchError(null)
+            setSearchResult(res)
+            setCollapsedSearchFiles(new Set())
+          })
+          .catch((err: unknown) => {
+            if (searchReqIdRef.current !== reqId) return
+            setSearchLoading(false)
+            setSearchError(err instanceof Error ? err.message : String(err))
+          })
+      }
+      if (immediate) {
+        run()
+        return undefined
+      }
+      const timer = window.setTimeout(run, SEARCH_DEBOUNCE_MS)
+      return () => window.clearTimeout(timer)
+    },
+    [projectDir, searchQuery, caseSensitive, wholeWord, regex, useDefaultExcludes, includeGlobs, excludeGlobs]
+  )
+
+  useEffect(() => {
+    if (mode !== 'search') return
+    return triggerSearch(false)
+  }, [mode, triggerSearch])
+
+  // Cancel any in-flight search on unmount or workspace switch.
+  useEffect(() => {
+    return () => {
+      searchReqIdRef.current += 1
+      void window.agentswitch.editor.cancelSearchText?.().catch(() => {})
+    }
+  }, [projectDir])
 
   const runMenuAction = async (action: 'copy' | 'revealInFinder' | 'openExternal') => {
     if (!menu || !projectDir) return
@@ -205,6 +346,11 @@ export function EditorFileTree({
     setRootRealDir(null)
     setError(null)
     setFilter('')
+    setSearchQuery('')
+    setSearchResult(null)
+    setSearchError(null)
+    setSearchLoading(false)
+    setCollapsedSearchFiles(new Set())
     setMode('all')
     setMenu(null)
     if (!projectDir) return
@@ -231,6 +377,15 @@ export function EditorFileTree({
     setExpandedDirs(next)
   }, [entriesByDir, loadingDirs, loadDir])
 
+  const toggleSearchFile = useCallback((relPath: string) => {
+    setCollapsedSearchFiles((prev) => {
+      const next = new Set(prev)
+      if (next.has(relPath)) next.delete(relPath)
+      else next.add(relPath)
+      return next
+    })
+  }, [])
+
   const rootKey = rootRealDir ?? projectDir ?? ''
   const rootEntries = rootKey ? (entriesByDir.get(rootKey) ?? []) : []
   const query = filter.trim().toLowerCase()
@@ -243,7 +398,6 @@ export function EditorFileTree({
   }, [dirtyPaths])
 
   const gitStatusByRelPath = useMemo(() => new Map(changedFiles.map((file) => [file.path, file.status])), [changedFiles])
-  // Aggregate git change indicators onto parent directories for quick scanning.
   const dirHasGitChange = useMemo(() => {
     const set = new Set<string>()
     for (const rel of gitStatusByRelPath.keys()) {
@@ -340,16 +494,76 @@ export function EditorFileTree({
     })
   }
 
+  const renderSearchGroup = (group: WorkspaceSearchFileGroup) => {
+    const collapsed = collapsedSearchFiles.has(group.relPath)
+    const meta = resolveFileTypeMeta(group.name)
+    return (
+      <div key={group.relPath} className="mb-1">
+        <button
+          type="button"
+          onClick={() => toggleSearchFile(group.relPath)}
+          aria-expanded={!collapsed}
+          title={group.relPath}
+          className="no-drag mx-1.5 flex h-[26px] w-[calc(100%-12px)] items-center gap-1.5 rounded-md px-1.5 text-left text-[12px] text-ink transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+        >
+          <IconChevronRight
+            size={11}
+            className={`shrink-0 text-ink-3 transition-transform duration-100 ${collapsed ? '' : 'rotate-90'}`}
+          />
+          <FileTypeIcon meta={meta} size={13} />
+          <span className="shrink-0 truncate font-medium text-ink">{group.name}</span>
+          {group.dir && <span className="min-w-0 flex-1 truncate text-[10.5px] text-ink-3">{group.dir}</span>}
+          {!group.dir && <span className="flex-1" />}
+          <span className="shrink-0 rounded-full bg-black/[0.06] px-1.5 py-px text-[10.5px] font-medium text-ink-2 tabular-nums dark:bg-white/[0.08]">
+            {group.matches.length}
+          </span>
+        </button>
+        {!collapsed && (
+          <div className="mt-0.5 space-y-px">
+            {group.matches.map((match, idx) => (
+              <button
+                key={`${match.line}:${match.column}:${idx}`}
+                type="button"
+                title={`${group.relPath}:${match.line}:${match.column}\n${match.preview}`}
+                onClick={() => {
+                  if (onOpenSearchMatch) {
+                    onOpenSearchMatch({
+                      path: group.path,
+                      line: match.line,
+                      column: match.column,
+                      length: match.length
+                    })
+                  } else {
+                    onOpenFile(group.path)
+                  }
+                }}
+                className="no-drag mx-1.5 flex h-[24px] w-[calc(100%-12px)] items-center gap-2 rounded-md pr-2 pl-5 text-left transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.07]"
+              >
+                <span className="w-7 shrink-0 text-right font-mono text-[10.5px] text-ink-3 tabular-nums">
+                  {match.line}
+                </span>
+                <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink-2">
+                  {renderHighlightedPreview(match)}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  }
+
   const rootLoading = !!projectDir && loadingDirs.has(projectDir) && rootEntries.length === 0
   const modifiedFiles = mode === 'modified' ? changedFiles.filter((file) => file.path.toLowerCase().includes(query)) : []
+  const hasCustomFilters = !useDefaultExcludes || includeGlobs.trim().length > 0 || excludeGlobs.trim().length > 0
 
-  // The chat can constrain the tree below its preferred 160px minimum.
   const compact = width < EDITOR_TREE_MIN_W
   const toolbarActions = (
-    <div className="flex shrink-0 items-center">
+    <div className="flex shrink-0 items-center gap-0.5">
       <button type="button" className={toolbarButton} title={t('editor.treeRefresh')} aria-label={t('editor.treeRefresh')}
         onClick={() => {
-          if (mode === 'all') refreshTree()
+          if (mode === 'search') triggerSearch(true)
+          else if (mode === 'all') refreshTree()
           onRefreshChangedFiles()
         }}>
         <IconRefresh size={13} />
@@ -360,17 +574,30 @@ export function EditorFileTree({
       </button>
     </div>
   )
+
   const tabs = (
-    <div className="flex h-full min-w-0 flex-1 items-stretch gap-2">
-      {(['all', 'modified'] as const).map((item) => {
-        const label = t(item === 'all' ? 'editor.treeAll' : 'editor.treeModified')
+    <div className="flex h-full min-w-0 flex-1 items-stretch gap-2.5">
+      {(['all', 'modified', 'search'] as const).map((item) => {
+        const label = t(
+          item === 'all' ? 'editor.treeAll' : item === 'modified' ? 'editor.treeModified' : 'editor.treeSearch'
+        )
+        const active = mode === item
         return (
-          <button key={item} type="button" onClick={() => setMode(item)} title={label} aria-pressed={mode === item}
-            className={`no-drag flex min-w-0 items-center gap-1 border-b-[1.5px] text-[11.5px] ${mode === item
-              ? 'border-ink-2 font-medium text-ink' : 'border-transparent text-ink-2 hover:text-ink'}`}>
+          <button
+            key={item}
+            type="button"
+            onClick={() => selectMode(item)}
+            title={item === 'search' ? `${label} (${window.agentswitch.sys.platform === 'darwin' ? '⌘⇧F' : 'Ctrl+Shift+F'})` : label}
+            aria-pressed={active}
+            className={`no-drag relative -mb-px flex min-w-0 items-center gap-1 border-b-[2px] text-[13px] font-medium leading-none transition-colors ${
+              active
+                ? 'border-ink-2 text-ink'
+                : 'border-transparent text-ink-2 hover:text-ink'
+            }`}
+          >
             <span className="truncate">{label}</span>
             {item === 'modified' && changedFiles.length > 0 && (
-              <span className="shrink-0 text-[11px] font-normal text-ink-2 tabular-nums">{changedFiles.length}</span>
+              <span className="shrink-0 text-[11.5px] font-normal text-ink-2 tabular-nums">{changedFiles.length}</span>
             )}
           </button>
         )
@@ -384,7 +611,7 @@ export function EditorFileTree({
       className={`relative flex min-w-0 shrink-0 flex-col border-editor-hairline bg-editor-chrome select-none ${position === 'left' ? 'border-r' : 'order-1 border-l'}`}
       style={{ width }}
     >
-      <div data-editor-tree-toolbar className={`flex shrink-0 items-center justify-between gap-1 border-b border-editor-hairline px-2 ${toolbarHeight} ${draggableToolbar ? 'drag' : ''}`}
+      <div data-editor-tree-toolbar className={`flex shrink-0 items-center justify-between gap-1 border-b border-editor-hairline px-2.5 ${toolbarHeight} ${draggableToolbar ? 'drag' : ''}`}
         style={needsTrafficLightSafeArea ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX, paddingRight: 4 } : undefined}>
         {onShowSidebar && (
           <button type="button" className={toolbarButton} title={t('nav.showSidebar')} aria-label={t('nav.showSidebar')}
@@ -395,33 +622,197 @@ export function EditorFileTree({
         {!needsTrafficLightSafeArea && tabs}
         {!compact && toolbarActions}
       </div>
-      {needsTrafficLightSafeArea && <div className="flex h-[32px] shrink-0 border-b border-editor-hairline px-2">{tabs}</div>}
-      <div className="flex shrink-0 items-center gap-1 px-2 py-1.5">
-        <div className="no-drag flex h-[28px] min-w-0 flex-1 items-center gap-1.5 rounded-md bg-black/[0.04] px-2 focus-within:ring-1 focus-within:ring-accent/45 dark:bg-white/[0.05]">
-          <IconSearch size={12} className="shrink-0 text-ink-2" />
-          <input
-            type="text"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder={t('editor.treeFilterPlaceholder')}
-            aria-label={t('editor.treeFilterPlaceholder')}
-            className="min-w-0 flex-1 bg-transparent text-[11.5px] text-ink outline-none placeholder:text-ink-2"
-          />
-          {filter && (
-            <button type="button" onClick={() => setFilter('')}
-              className="no-drag grid size-[16px] shrink-0 place-items-center rounded text-ink-2 hover:text-ink"
-              aria-label={t('common.close')}>
-              <IconX size={10} />
+      {needsTrafficLightSafeArea && <div className="flex h-[34px] shrink-0 border-b border-editor-hairline px-2.5">{tabs}</div>}
+
+      {mode === 'search' ? (
+        <div className="flex shrink-0 flex-col gap-1.5 border-b border-editor-hairline px-2 py-2">
+          <div className="flex items-center gap-1">
+            <div className="no-drag flex h-[28px] min-w-0 flex-1 items-center gap-1 rounded-md bg-black/[0.04] pr-1 pl-2 focus-within:ring-1 focus-within:ring-accent/45 dark:bg-white/[0.05]">
+              <IconSearch size={12} className="shrink-0 text-ink-2" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    triggerSearch(true)
+                  } else if (e.key === 'Escape' && searchQuery) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    setSearchQuery('')
+                  }
+                }}
+                placeholder={t('editor.searchPlaceholder')}
+                aria-label={t('editor.searchPlaceholder')}
+                className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-ink-3"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('')
+                    searchInputRef.current?.focus()
+                  }}
+                  className="no-drag grid size-[16px] shrink-0 place-items-center rounded text-ink-3 hover:text-ink"
+                  aria-label={t('common.clear')}
+                >
+                  <IconX size={10} />
+                </button>
+              )}
+              <button
+                type="button"
+                aria-pressed={caseSensitive}
+                title={t('editor.searchCaseSensitive')}
+                aria-label={t('editor.searchCaseSensitive')}
+                onClick={() => setCaseSensitive((v) => !v)}
+                className={`${modeToggleBtn} ${caseSensitive ? 'bg-accent/15 text-accent' : 'text-ink-3 hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]'}`}
+              >
+                Aa
+              </button>
+              <button
+                type="button"
+                aria-pressed={wholeWord}
+                title={t('editor.searchWholeWord')}
+                aria-label={t('editor.searchWholeWord')}
+                onClick={() => setWholeWord((v) => !v)}
+                className={`${modeToggleBtn} ${wholeWord ? 'bg-accent/15 text-accent' : 'text-ink-3 hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]'}`}
+              >
+                ab
+              </button>
+              <button
+                type="button"
+                aria-pressed={regex}
+                title={t('editor.searchRegex')}
+                aria-label={t('editor.searchRegex')}
+                onClick={() => setRegex((v) => !v)}
+                className={`${modeToggleBtn} ${regex ? 'bg-accent/15 text-accent' : 'text-ink-3 hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]'}`}
+              >
+                .*
+              </button>
+            </div>
+            <button
+              type="button"
+              aria-expanded={filtersOpen}
+              title={t('editor.searchToggleFilters')}
+              aria-label={t('editor.searchToggleFilters')}
+              onClick={() => setFiltersOpen((v) => !v)}
+              className={`no-drag relative grid size-[26px] shrink-0 place-items-center rounded-md text-[12px] transition-colors ${
+                filtersOpen
+                  ? 'bg-accent/12 text-accent'
+                  : 'text-ink-2 hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]'
+              }`}
+            >
+              <span aria-hidden="true">⋯</span>
+              {hasCustomFilters && <span className="absolute top-1 right-1 size-[5px] rounded-full bg-accent" />}
             </button>
+          </div>
+
+          {filtersOpen && (
+            <div className="no-drag space-y-1.5 rounded-md border border-editor-hairline bg-editor-canvas p-2 text-[11.5px]">
+              <label className="flex cursor-pointer items-start gap-1.5 text-ink">
+                <input
+                  type="checkbox"
+                  checked={useDefaultExcludes}
+                  onChange={(e) => setUseDefaultExcludes(e.target.checked)}
+                  className="mt-0.5 size-3.5 shrink-0 accent-[var(--accent)]"
+                />
+                <span className="min-w-0 leading-tight">
+                  <span className="block font-medium">{t('editor.searchUseDefaultExcludes')}</span>
+                  <span className="mt-0.5 block text-[10.5px] leading-snug text-ink-3">
+                    {t('editor.searchDefaultExcludesHint')}
+                  </span>
+                </span>
+              </label>
+              <input
+                type="text"
+                value={includeGlobs}
+                onChange={(e) => setIncludeGlobs(e.target.value)}
+                placeholder={t('editor.searchIncludePlaceholder')}
+                aria-label={t('editor.searchIncludePlaceholder')}
+                className="h-[26px] w-full rounded bg-black/[0.04] px-2 font-mono text-[11px] text-ink outline-none placeholder:font-sans placeholder:text-ink-3 focus:ring-1 focus:ring-accent/45 dark:bg-white/[0.05]"
+              />
+              <input
+                type="text"
+                value={excludeGlobs}
+                onChange={(e) => setExcludeGlobs(e.target.value)}
+                placeholder={t('editor.searchExcludePlaceholder')}
+                aria-label={t('editor.searchExcludePlaceholder')}
+                className="h-[26px] w-full rounded bg-black/[0.04] px-2 font-mono text-[11px] text-ink outline-none placeholder:font-sans placeholder:text-ink-3 focus:ring-1 focus:ring-accent/45 dark:bg-white/[0.05]"
+              />
+            </div>
+          )}
+
+          {(searchLoading || searchResult) && searchQuery.length > 0 && (
+            <div className="flex items-center justify-between gap-1.5 px-0.5 text-[11px] text-ink-3 tabular-nums">
+              {searchLoading ? (
+                <span className="flex items-center gap-1.5">
+                  <Spinner size={11} />
+                  <span>{t('editor.searchSearching')}</span>
+                </span>
+              ) : searchResult ? (
+                <span>
+                  {t('editor.searchSummary', {
+                    files: searchResult.totalFiles,
+                    matches: searchResult.totalMatches
+                  })}
+                </span>
+              ) : null}
+            </div>
+          )}
+
+          {searchResult?.truncated && !searchLoading && (
+            <div className="rounded-md bg-warn-soft px-2 py-1 text-[11px] leading-snug text-warn tabular-nums">
+              {t('editor.searchTruncated', { max: MAX_SEARCH_RESULTS })}
+            </div>
           )}
         </div>
-        {compact && toolbarActions}
-      </div>
+      ) : (
+        <div className="flex shrink-0 items-center gap-1 px-2 py-1.5">
+          <div className="no-drag flex h-[28px] min-w-0 flex-1 items-center gap-1.5 rounded-md bg-black/[0.04] px-2 focus-within:ring-1 focus-within:ring-accent/45 dark:bg-white/[0.05]">
+            <IconSearch size={12} className="shrink-0 text-ink-2" />
+            <input
+              type="text"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder={t('editor.treeFilterPlaceholder')}
+              aria-label={t('editor.treeFilterPlaceholder')}
+              className="min-w-0 flex-1 bg-transparent text-[11.5px] text-ink outline-none placeholder:text-ink-2"
+            />
+            {filter && (
+              <button type="button" onClick={() => setFilter('')}
+                className="no-drag grid size-[16px] shrink-0 place-items-center rounded text-ink-2 hover:text-ink"
+                aria-label={t('common.close')}>
+                <IconX size={10} />
+              </button>
+            )}
+          </div>
+          {compact && toolbarActions}
+        </div>
+      )}
 
-      {/* Tree body */}
+      {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-1">
         {!projectDir ? (
           <div className="px-2.5 py-6 text-center text-[11.5px] text-ink-3">{t('editor.treeNoWorkspace')}</div>
+        ) : mode === 'search' ? (
+          !searchQuery.length ? (
+            <div className="px-3 py-6 text-center text-[11.5px] leading-relaxed text-ink-3">
+              {t('editor.searchEmptyHint')}
+            </div>
+          ) : searchError ? (
+            <div className="px-3 py-4 text-[11.5px] break-words text-danger">{searchError}</div>
+          ) : searchLoading && !searchResult ? (
+            <div className="flex items-center justify-center gap-1.5 py-6 text-[11.5px] text-ink-3">
+              <Spinner size={12} />
+              <span>{t('editor.searchSearching')}</span>
+            </div>
+          ) : searchResult && searchResult.files.length > 0 ? (
+            searchResult.files.map(renderSearchGroup)
+          ) : !searchLoading ? (
+            <div className="px-3 py-6 text-center text-[11.5px] text-ink-3">{t('editor.searchNoResults')}</div>
+          ) : null
         ) : mode === 'modified' ? (
           modifiedFiles.length ? modifiedFiles.map((file) => {
             const split = file.path.lastIndexOf('/')

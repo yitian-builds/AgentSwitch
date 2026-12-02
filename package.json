@@ -27,6 +27,7 @@
     "dist:app": "node scripts/prepare-runtime.mjs --arch arm64 && electron-vite build && electron-builder --mac dir --arm64"
   },
   "dependencies": {
+    "@vscode/ripgrep": "^1.18.0",
     "diff": "^9.0.0",
     "fdir": "^6.5.0",
     "fuzzysort": "^4.0.2",
@@ -105,7 +106,9 @@
       }
     ],
     "asarUnpack": [
-      "node_modules/node-pty/**"
+      "node_modules/node-pty/**",
+      "**/node_modules/@vscode/ripgrep/bin/*",
+      "**/node_modules/@vscode/ripgrep-*/bin/*"
     ],
     "npmRebuild": true,
     "mac": {

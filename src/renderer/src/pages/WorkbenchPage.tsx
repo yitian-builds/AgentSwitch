@@ -1,4 +1,5 @@
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { EditorView } from '@codemirror/view'
 import type { CheckpointStatus, RewindPlan } from '@shared/checkpoints'
 import type { OutputFileRef } from '@shared/chat'
 import { deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile, isPreviewableImagePath, joinPosixRelative, outputRefsForMessage, resolveOutputFileCandidates } from '@shared/fileResolve'
@@ -338,16 +339,43 @@ export function WorkbenchPage() {
   }
 
   const [quickOpen, setQuickOpen] = useState(false)
+  const [searchFocusRequest, setSearchFocusRequest] = useState<{ seq: number; initialQuery?: string } | null>(null)
   useEffect(() => {
-    const onQuickOpenKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !e.isComposing && e.key.toLowerCase() === 'p') {
+    const onShortcutKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.altKey) return
+      const mod = e.metaKey || e.ctrlKey
+      if (!mod) return
+      const key = e.key.toLowerCase()
+      if (!e.shiftKey && key === 'p') {
         e.preventDefault()
         setQuickOpen(true)
+        return
+      }
+      if (e.shiftKey && key === 'f') {
+        e.preventDefault()
+        let initialQuery: string | undefined
+        const activeEl = document.activeElement
+        if (activeEl instanceof HTMLElement) {
+          const cmHost = activeEl.closest<HTMLElement>('.cm-editor')
+          const view = cmHost ? EditorView.findFromDOM(cmHost) : null
+          if (view) {
+            const sel = view.state.selection.main
+            if (!sel.empty && sel.to - sel.from <= 200) {
+              const selectedText = view.state.sliceDoc(sel.from, sel.to)
+              if (!selectedText.includes('\n') && !selectedText.includes('\r') && selectedText.trim()) {
+                initialQuery = selectedText
+              }
+            }
+          }
+        }
+        codeEditor.setOpen(true)
+        setEditorLayout((prefs) => (prefs.fileTreeVisible ? prefs : { ...prefs, fileTreeVisible: true }))
+        setSearchFocusRequest((prev) => ({ seq: (prev?.seq ?? 0) + 1, initialQuery }))
       }
     }
-    window.addEventListener('keydown', onQuickOpenKey)
-    return () => window.removeEventListener('keydown', onQuickOpenKey)
-  }, [])
+    window.addEventListener('keydown', onShortcutKey)
+    return () => window.removeEventListener('keydown', onShortcutKey)
+  }, [codeEditor.setOpen, setEditorLayout])
   const fileExists = usePathsExist(filePaths, previewRevision)
   const markdownBase = useMemo(() => ({
     baseDir: thread?.workdir ?? projectDir, home: info?.realHome ?? null, projectDir, sourceProjectDir, onRebindProject, onOpenEditorFile: codeEditor.openFile, revision: previewRevision
@@ -691,7 +719,7 @@ export function WorkbenchPage() {
 
   const chatPanel = (
       <div className="@container relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-        <div className="drag relative z-30 flex h-[52px] shrink-0 items-center gap-1 border-b border-editor-hairline bg-sidebar px-3 @min-[520px]:gap-2.5"
+        <div className="drag relative z-30 flex h-[var(--workbench-header-height)] shrink-0 items-center gap-1 border-b border-editor-hairline bg-sidebar px-3 @min-[520px]:gap-2.5"
           style={trafficLightOwner === 'chat' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
           {!sidebarOpen && !editorOnLeft && (
             <button
@@ -1144,6 +1172,7 @@ export function WorkbenchPage() {
             : { ...prefs, panelWidth: defaultPanelWidth(layoutSize?.width, EDITOR_PANEL_RESET_RATIO) })}
           onResetTreeWidth={() => setEditorLayout((prefs) => ({ ...prefs, fileTreeWidth: EDITOR_TREE_DEFAULT_W }))}
           focusToken={codeEditor.focusToken}
+          searchFocusRequest={searchFocusRequest}
           pendingClose={codeEditor.pendingClose}
           changedFiles={fc.changes?.files ?? []}
           onRefreshChangedFiles={fc.refresh}
