@@ -59,6 +59,8 @@ import {
 } from './profiles'
 import { canRevealExtFile, extOverview, listMcp, listSkills, openExtFile, prepareRuleTarget, readExtDetail, readExtFile, writeRuleFile } from './extensions'
 import { readSettings, writeSettings } from './appSettings'
+import { CliInstallerManager } from './cliInstaller'
+import { normalizeProxyUrl } from './cliInstallProxy'
 import { t } from './i18n'
 import { LOCALES, type Locale } from '@shared/i18n'
 import { cancelExtensionTranslation, startExtensionTranslation } from './extensionTranslator'
@@ -167,7 +169,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     const kinds: KindState[] = KINDS.map((k) => ({
       ...getKindConfig(k),
       binaryPath: kindBinaryPath(k),
-      installing: ptys.sessionMode(installSessionId(k)) !== null
+      installing: cliInstaller.isInstalling(k) || ptys.sessionMode(installSessionId(k)) !== null
     }))
     const byKind = new Map(kinds.map((k) => [k.kind, k]))
     const profiles = listConfigs().map((cfg) => {
@@ -283,6 +285,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     refreshModelsByKind,
     broadcastState: () => send(IPC.stateChanged, snapshot()),
     broadcastCliUpdated: (event) => send(IPC.cliUpdated, event)
+  })
+
+  const cliInstaller = new CliInstallerManager({
+    broadcastProgress: (state) => send(IPC.cliInstallProgress, state),
+    broadcastState: () => broadcast(),
+    onCliUpdated
   })
 
   // ---- login success watcher ----------------------------------------------------
@@ -435,17 +443,32 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     changeKindConfig(k, () => resetKindConfig(k))
   })
   ipcMain.handle(IPC.cliVersion, (_e, kind: unknown, force?: boolean) => cliVersion(assertKind(kind), force === true))
-  /** Silent install in the `install:<kind>` session (real HOME); never touches account sessions. */
+  /** Managed install/update with direct-first -> proxy fallback and streaming progress. */
   ipcMain.handle(IPC.cliInstall, (_e, kind: unknown, update = false): SessionId => {
     const k = assertKind(kind)
-    const tool = missingInstallTool(k, update === true)
-    if (tool) throw new Error(t('main.needNode', { tool, cmd: installCommand(k, update === true) }))
     const sid = installSessionId(k)
-    const spec = buildInstallSpec(k, update === true)
     if (ptys.sessionMode(sid)) ptys.kill(sid)
-    installSources.set(k, update === true ? 'update' : 'install')
-    ptys.start(sid, 'install', spec, 120, 32)
+    void cliInstaller.start(k, update === true)
     return sid
+  })
+  ipcMain.handle(IPC.cliInstallCancel, (_e, kind: unknown): void => {
+    cliInstaller.cancel(assertKind(kind))
+  })
+  ipcMain.handle(IPC.cliInstallState, () => cliInstaller.getAllStates())
+  ipcMain.handle(IPC.proxyGet, (): string => {
+    const raw = readSettings().networkProxy
+    return typeof raw === 'string' ? raw : ''
+  })
+  ipcMain.handle(IPC.proxySet, (_e, raw: unknown): string => {
+    const text = typeof raw === 'string' ? raw.trim() : ''
+    if (!text) {
+      writeSettings({ networkProxy: '' })
+      return ''
+    }
+    const normalized = normalizeProxyUrl(text)
+    if (!normalized) throw new Error('Invalid proxy URL (expected http://host:port or socks5://host:port)')
+    writeSettings({ networkProxy: normalized })
+    return normalized
   })
 
   // ---- pty --------------------------------------------------------------------------

@@ -120,6 +120,15 @@ const ITEMS: Item[] = [
     Body: DefaultDriverRow
   },
   {
+    id: 'networkProxy',
+    section: 'general',
+    title: 'set.networkProxy',
+    hint: 'set.networkProxyHint',
+    keys: ['set.networkProxySave', 'set.networkProxyClear'],
+    words: 'network proxy fallback download cli 网络 代理 網路 プロキシ',
+    Body: NetworkProxyRow
+  },
+  {
     id: 'onboarding',
     section: 'general',
     title: 'set.onboarding',
@@ -227,7 +236,7 @@ const ITEMS: Item[] = [
 
 /** Cards per section: ids that share one card. */
 const LAYOUT: Record<Exclude<SettingsSection, 'about' | 'extensions'>, string[][]> = {
-  general: [['language'], ['sendKey', 'defaultDriver'], ['onboarding']],
+  general: [['language'], ['sendKey', 'defaultDriver'], ['networkProxy'], ['onboarding']],
   appearance: [['theme']],
   usage: [['probe', 'threshold']],
   data: [['transfer'], ['dataDir'], ['history']],
@@ -559,6 +568,67 @@ function DefaultDriverRow({ title }: { title: ReactNode }) {
         options={[{ value: '', label: t('set.followCurrent') }, ...profiles.map((p) => ({ value: p.id, label: isReady(p) ? p.name : `${p.name} (${accountBadge(p).label})` }))]}
       />
     </Row>
+  )
+}
+
+function NetworkProxyRow({ title }: { title: ReactNode }) {
+  const { toast } = useAppActions()
+  const [value, setValue] = useState('')
+  const [saved, setSaved] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    void window.agentswitch.sys.getProxy().then((v) => {
+      setValue(v)
+      setSaved(v)
+    })
+  }, [])
+
+  const dirty = value.trim() !== saved
+
+  const save = async (next: string) => {
+    setSaving(true)
+    try {
+      const persisted = await window.agentswitch.sys.setProxy(next.trim())
+      setValue(persisted)
+      setSaved(persisted)
+      toast({ kind: 'success', title: persisted ? t('set.networkProxySaved') : t('set.networkProxyCleared') })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="px-4 py-3">
+      <div className="text-[13.5px] text-ink">{title}</div>
+      <div className="mt-0.5 text-[12px] leading-relaxed text-ink-3">{t('set.networkProxyHint')}</div>
+      <div className="mt-2.5 flex items-center gap-2">
+        <input
+          type="text"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && dirty && !saving) void save(value)
+          }}
+          placeholder={t('set.networkProxyPlaceholder')}
+          spellCheck={false}
+          className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-surface px-2.5 font-mono text-[12.5px] text-ink outline-none placeholder:text-ink-3 focus:border-accent"
+        />
+        {saved && (
+          <button type="button" className={btn + ' h-8'} disabled={saving} onClick={() => void save('')}>
+            {t('set.networkProxyClear')}
+          </button>
+        )}
+        <button
+          type="button"
+          className={primaryUpdateBtn + ' h-8'}
+          disabled={saving || !dirty}
+          onClick={() => void save(value)}
+        >
+          {t('set.networkProxySave')}
+        </button>
+      </div>
+    </div>
   )
 }
 

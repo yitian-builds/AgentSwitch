@@ -1,6 +1,14 @@
 import type { Locale } from './i18n'
 import type { TranscriptEntry } from './transcript'
 import type { ReplyMarks } from './markers'
+export type {
+  CliInstallAction,
+  CliInstallErrorCode,
+  CliInstallProgressState,
+  CliInstallStage,
+  CliNetworkRoute,
+  CliProxySource
+} from './cliInstall'
 
 /** Dynamic account id, e.g. `claude-a1b2c3`. */
 export type ProfileId = string
@@ -764,8 +772,13 @@ export const IPC = {
   kindsUpdate: 'kinds:update',
   kindsReset: 'kinds:reset',
   cliInstall: 'cli:install',
+  cliInstallCancel: 'cli:installCancel',
+  cliInstallState: 'cli:installState',
+  cliInstallProgress: 'cli:installProgress',
   cliVersion: 'cli:version',
   cliUpdated: 'cli:updated',
+  proxyGet: 'sys:proxyGet',
+  proxySet: 'sys:proxySet',
   ptyStart: 'pty:start',
   ptyShell: 'pty:shell',
   ptyWrite: 'pty:write',

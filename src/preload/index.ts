@@ -7,6 +7,7 @@ import type { CommitImportRequest, CommitImportResult, ImportPreviewResult, Thre
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
 import {
   IPC,
+  type CliInstallProgressState,
   type CliUpdatedEvent,
   type ProfileConnect,
   type AppInfo,
@@ -105,7 +106,10 @@ const api = {
     version: (kind: ProfileKind, force = false): Promise<string | null> => ipcRenderer.invoke(IPC.cliVersion, kind, force),
     onUpdated: (cb: (e: CliUpdatedEvent) => void) => subscribe(IPC.cliUpdated, cb),
     /** update=true runs the CLI's update command instead of the installer. */
-    install: (kind: ProfileKind, update = false): Promise<SessionId> => ipcRenderer.invoke(IPC.cliInstall, kind, update)
+    install: (kind: ProfileKind, update = false): Promise<SessionId> => ipcRenderer.invoke(IPC.cliInstall, kind, update),
+    cancelInstall: (kind: ProfileKind): Promise<boolean> => ipcRenderer.invoke(IPC.cliInstallCancel, kind),
+    installState: (): Promise<Partial<Record<ProfileKind, CliInstallProgressState>>> => ipcRenderer.invoke(IPC.cliInstallState),
+    onInstallProgress: (cb: (state: CliInstallProgressState) => void) => subscribe(IPC.cliInstallProgress, cb)
   },
   pty: {
     start: (req: StartPtyRequest): Promise<SessionId> => ipcRenderer.invoke(IPC.ptyStart, req),
@@ -299,7 +303,9 @@ const api = {
       subscribe(IPC.threadTransferProgress, cb),
     pathsExist: (paths: string[]): Promise<Record<string, boolean>> => ipcRenderer.invoke(IPC.pathsExist, paths),
     /** Absolute path of a File picked/dropped in the renderer ('' for in-memory files). */
-    pathForFile: (file: File): string => webUtils.getPathForFile(file)
+    pathForFile: (file: File): string => webUtils.getPathForFile(file),
+    getProxy: (): Promise<string> => ipcRenderer.invoke(IPC.proxyGet),
+    setProxy: (proxy: string): Promise<string> => ipcRenderer.invoke(IPC.proxySet, proxy)
   }
 }
 

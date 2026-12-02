@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  installSessionId,
   type AppInfo,
+  type CliInstallProgressState,
   type KindState,
   type ProfileId,
   type ProfileKind,
@@ -48,6 +48,7 @@ export interface AppDataState {
   profiles: ProfileState[]
   kinds: KindState[]
   cliVersions: Partial<Record<ProfileKind, string | null>>
+  cliInstallStates: Partial<Record<ProfileKind, CliInstallProgressState>>
   byId: (id: ProfileId) => ProfileState | undefined
   kindState: (k: ProfileKind) => KindState | undefined
 }
@@ -108,6 +109,8 @@ export interface AppActions {
   toast: (t: Omit<Toast, 'id'>) => void
   dismissToast: (id: number) => void
   install: (kind: ProfileKind, update?: boolean) => Promise<InstallResult>
+  cancelInstall: (kind: ProfileKind) => Promise<void>
+  dismissInstallState: (kind: ProfileKind) => void
 }
 
 interface AppState extends AppDataState, AppLayoutState, AppDrawerState, AppOverlaysState, AppActions {
@@ -186,7 +189,9 @@ const EMPTY_KINDS: KindState[] = []
 export function AppProvider({ children }: { children: ReactNode }) {
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [snap, setSnap] = useState<Snapshot | null>(null)
-  const [cliVersions, setCliVersions] = useState<AppState['cliVersions']>({})
+  const [cliVersions, setCliVersions] = useState<AppState['cliVersions']>({}) 
+  const [cliInstallStates, setCliInstallStates] = useState<Partial<Record<ProfileKind, CliInstallProgressState>>>({})
+  const installAutoClearTimers = useRef(new Map<ProfileKind, ReturnType<typeof setTimeout>>())
   const versionProbes = useRef(new Map<ProfileKind, { binaryPath: string | null }>())
   const [page, setPage] = useState<Page>('workbench')
   const [engineFocus, setEngineFocus] = useState<AppState['engineFocus']>(null)
@@ -396,18 +401,70 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [confirm, toast]
   )
 
-  // ---- silent install ---------------------------------------------------------------
+  // ---- CLI install/update progress ---------------------------------------------------
+  useEffect(() => {
+    void window.agentswitch.cli.installState().then((initial) => {
+      if (initial && Object.keys(initial).length > 0) setCliInstallStates(initial)
+    })
+    const off = window.agentswitch.cli.onInstallProgress((state) => {
+      const existingTimer = installAutoClearTimers.current.get(state.kind)
+      if (existingTimer) {
+        clearTimeout(existingTimer)
+        installAutoClearTimers.current.delete(state.kind)
+      }
+      setCliInstallStates((prev) => ({ ...prev, [state.kind]: state }))
+      if (state.stage === 'success' || state.stage === 'cancelled') {
+        const delay = state.stage === 'success' ? 8000 : 3000
+        const timer = setTimeout(() => {
+          installAutoClearTimers.current.delete(state.kind)
+          setCliInstallStates((prev) => {
+            const cur = prev[state.kind]
+            if (!cur || cur.updatedAt !== state.updatedAt) return prev
+            const next = { ...prev }
+            delete next[state.kind]
+            return next
+          })
+        }, delay)
+        installAutoClearTimers.current.set(state.kind, timer)
+      }
+    })
+    return () => {
+      off()
+      for (const timer of installAutoClearTimers.current.values()) clearTimeout(timer)
+      installAutoClearTimers.current.clear()
+    }
+  }, [])
+
+  const dismissInstallState = useCallback((kind: ProfileKind) => {
+    const existingTimer = installAutoClearTimers.current.get(kind)
+    if (existingTimer) {
+      clearTimeout(existingTimer)
+      installAutoClearTimers.current.delete(kind)
+    }
+    setCliInstallStates((prev) => {
+      if (!prev[kind]) return prev
+      const next = { ...prev }
+      delete next[kind]
+      return next
+    })
+  }, [])
+
+  const cancelInstall = useCallback(async (kind: ProfileKind) => {
+    await window.agentswitch.cli.cancelInstall(kind)
+  }, [])
+
+  // ---- CLI install / update ----------------------------------------------------------
   const install = useCallback(
     async (kind: ProfileKind, update = false): Promise<InstallResult> => {
-      const sid = installSessionId(kind)
       const name = KIND_META[kind].cli
       const verb = update ? t('install.verbUpdate') : t('install.verbInstall')
       let off = () => {}
-      const done = new Promise<number>((resolve) => {
-        off = window.agentswitch.pty.onExit((e) => {
-          if (e.sessionId === sid) {
+      const done = new Promise<CliInstallProgressState>((resolve) => {
+        off = window.agentswitch.cli.onInstallProgress((state) => {
+          if (state.kind !== kind) return
+          if (state.stage === 'success' || state.stage === 'error' || state.stage === 'cancelled') {
             off()
-            resolve(e.exitCode)
+            resolve(state)
           }
         })
       })
@@ -419,19 +476,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         toast({ kind: 'error', title: t('install.startFailed', { name, verb }), desc: error })
         return { ok: false, error }
       }
-      const code = await done
+      const finalState = await done
       const s = await refresh()
-      const ok = !!s.kinds.find((k) => k.kind === kind)?.binaryPath
-      if (code === 0 && ok) return { ok: true }
-      if (code === -1) {
-        toast({ kind: 'info', title: t('install.cancelled', { name, verb }) })
+      const hasBinary = !!s.kinds.find((k) => k.kind === kind)?.binaryPath
+      if (finalState.stage === 'success' && hasBinary) return { ok: true }
+      if (finalState.stage === 'cancelled') {
         return { ok: false, cancelled: true }
       }
-      const error = ok ? t('install.exitCode', { verb, code }) : t('install.notFound', { code })
-      toast({ kind: 'error', title: t('install.failed', { name, verb }), desc: error, action: { label: t('install.viewLog'), run: () => openDrawer(sid) } })
-      return { ok: false, error }
+      return { ok: false, error: finalState.errorMessage ?? t('install.failed', { name, verb }) }
     },
-    [refresh, toast, openDrawer]
+    [refresh, toast]
   )
 
   const dataValue = useMemo<AppDataState>(
@@ -441,10 +495,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       profiles,
       kinds,
       cliVersions,
+      cliInstallStates,
       byId,
       kindState
     }),
-    [info, snap, profiles, kinds, cliVersions, byId, kindState]
+    [info, snap, profiles, kinds, cliVersions, cliInstallStates, byId, kindState]
   )
 
   const layoutValue = useMemo<AppLayoutState>(
@@ -504,13 +559,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       removeAccount,
       toast,
       dismissToast,
-      install
+      install,
+      cancelInstall,
+      dismissInstallState
     }),
     [
       refresh, navigate, setSidebarOpen, toggleSidebar, setEditorMaximized,
       consumeSettingsAutoDownload, openSettings, closeSettings, toggleSettings,
       openDrawer, closeDrawer, setDrawerSession, closeLogin, openAddAccount,
-      closeAddAccount, confirm, removeAccount, toast, dismissToast, install
+      closeAddAccount, confirm, removeAccount, toast, dismissToast, install,
+      cancelInstall, dismissInstallState
     ]
   )
 
