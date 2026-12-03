@@ -843,104 +843,103 @@ export function RequestLogView({
           </table>
         </div>
 
-        {/* Fixed bottom pagination bar */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-hairline bg-surface-2/60 px-3.5 py-2 text-[12px] dark:bg-white/[0.02]">
-          <div className="flex items-center gap-2 text-ink-3 tabular-nums">
-            <span>
-              {pageMeta.filteredTotal > 0
-                ? t('reqLog.pageRange', {
-                    start: pageRange.start.toLocaleString(),
-                    end: pageRange.end.toLocaleString(),
-                    total: pageMeta.filteredTotal.toLocaleString()
-                  })
-                : t('reqLog.pageEmpty')}
-            </span>
-            {loading && entries.length > 0 && <Spinner size={12} className="text-ink-3" />}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Page size selector */}
-            <div className="relative">
-              <select
-                aria-label={t('reqLog.perPage')}
-                value={pageSize}
-                onChange={(e) => handlePageSizeChange(e.target.value)}
-                className={SELECT_CLS + ' appearance-none tabular-nums'}
-              >
-                {PAGE_SIZE_OPTIONS.map((size) => (
-                  <option key={size} value={size}>
-                    {t('reqLog.perPageOption', { n: size })}
-                  </option>
-                ))}
-              </select>
-              <IconChevronDown size={12} className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-ink-3" />
+        {pageMeta.filteredTotal > 0 && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-hairline bg-surface-2/60 px-3.5 py-2 text-[12px] dark:bg-white/[0.02]">
+            <div className="flex items-center gap-2 text-ink-3 tabular-nums">
+              <span>
+                {t('reqLog.pageRange', {
+                  start: pageRange.start.toLocaleString(),
+                  end: pageRange.end.toLocaleString(),
+                  total: pageMeta.filteredTotal.toLocaleString()
+                })}
+              </span>
+              {loading && entries.length > 0 && <Spinner size={12} className="text-ink-3" />}
             </div>
 
-            {/* Page navigation buttons */}
-            <nav aria-label="Pagination" className="flex items-center gap-1">
-              <button
-                type="button"
-                disabled={page <= 1 || loading}
-                onClick={() => goToPage(page - 1)}
-                className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-editor-hairline bg-surface px-2 text-[12px] font-medium text-ink-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-black/[0.03] hover:text-ink disabled:pointer-events-none disabled:opacity-45 dark:hover:bg-white/[0.06]"
-              >
-                <IconChevronLeft size={12} />
-                <span>{t('reqLog.prevPage')}</span>
-              </button>
-
-              <div className="flex items-center gap-0.5">
-                {pageTokens.map((tok) =>
-                  typeof tok === 'number' ? (
-                    <button
-                      key={tok}
-                      type="button"
-                      disabled={loading && tok !== page}
-                      aria-current={tok === page ? 'page' : undefined}
-                      onClick={() => goToPage(tok)}
-                      className={`h-7 min-w-7 rounded-lg px-2 text-[12px] tabular-nums transition-colors ${
-                        tok === page
-                          ? 'bg-accent-solid font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
-                          : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink disabled:pointer-events-none disabled:opacity-50 dark:hover:bg-white/[0.08]'
-                      }`}
-                    >
-                      {tok}
-                    </button>
-                  ) : (
-                    <span key={tok} className="px-1 text-ink-3 select-none" aria-hidden="true">
-                      …
-                    </span>
-                  )
-                )}
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Page size selector */}
+              <div className="relative">
+                <select
+                  aria-label={t('reqLog.perPage')}
+                  value={pageSize}
+                  onChange={(e) => handlePageSizeChange(e.target.value)}
+                  className={SELECT_CLS + ' appearance-none tabular-nums'}
+                >
+                  {PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {t('reqLog.perPageOption', { n: size })}
+                    </option>
+                  ))}
+                </select>
+                <IconChevronDown size={12} className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-ink-3" />
               </div>
 
-              <button
-                type="button"
-                disabled={page >= totalPages || loading}
-                onClick={() => goToPage(page + 1)}
-                className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-editor-hairline bg-surface px-2 text-[12px] font-medium text-ink-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-black/[0.03] hover:text-ink disabled:pointer-events-none disabled:opacity-45 dark:hover:bg-white/[0.06]"
-              >
-                <span>{t('reqLog.nextPage')}</span>
-                <IconChevronRight size={12} />
-              </button>
-            </nav>
+              {/* Page navigation buttons */}
+              <nav aria-label="Pagination" className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={page <= 1 || loading}
+                  onClick={() => goToPage(page - 1)}
+                  className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-editor-hairline bg-surface px-2 text-[12px] font-medium text-ink-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-black/[0.03] hover:text-ink disabled:pointer-events-none disabled:opacity-45 dark:hover:bg-white/[0.06]"
+                >
+                  <IconChevronLeft size={12} />
+                  <span>{t('reqLog.prevPage')}</span>
+                </button>
 
-            {/* Compact page jump input when totalPages > 7 */}
-            {totalPages > 7 && (
-              <form onSubmit={handleJumpSubmit} className="flex items-center gap-1.5 pl-0.5">
-                <span className="text-[11.5px] text-ink-3">{t('reqLog.jumpTo')}</span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  aria-label={t('reqLog.jumpPageLabel')}
-                  value={jumpInput}
-                  onChange={(e) => setJumpInput(e.target.value.replace(/[^\d]/g, ''))}
-                  placeholder={String(page)}
-                  className="h-7 w-12 rounded-lg border border-editor-hairline bg-surface px-1.5 text-center font-mono text-[12px] text-ink tabular-nums shadow-[0_1px_2px_rgba(0,0,0,0.03)] outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent/35"
-                />
-              </form>
-            )}
+                <div className="flex items-center gap-0.5">
+                  {pageTokens.map((tok) =>
+                    typeof tok === 'number' ? (
+                      <button
+                        key={tok}
+                        type="button"
+                        disabled={loading && tok !== page}
+                        aria-current={tok === page ? 'page' : undefined}
+                        onClick={() => goToPage(tok)}
+                        className={`h-7 min-w-7 rounded-lg px-2 text-[12px] tabular-nums transition-colors ${
+                          tok === page
+                            ? 'bg-accent-solid font-medium text-white shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
+                            : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink disabled:pointer-events-none disabled:opacity-50 dark:hover:bg-white/[0.08]'
+                        }`}
+                      >
+                        {tok}
+                      </button>
+                    ) : (
+                      <span key={tok} className="px-1 text-ink-3 select-none" aria-hidden="true">
+                        …
+                      </span>
+                    )
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={page >= totalPages || loading}
+                  onClick={() => goToPage(page + 1)}
+                  className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-editor-hairline bg-surface px-2 text-[12px] font-medium text-ink-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-colors hover:bg-black/[0.03] hover:text-ink disabled:pointer-events-none disabled:opacity-45 dark:hover:bg-white/[0.06]"
+                >
+                  <span>{t('reqLog.nextPage')}</span>
+                  <IconChevronRight size={12} />
+                </button>
+              </nav>
+
+              {/* Compact page jump input when totalPages > 7 */}
+              {totalPages > 7 && (
+                <form onSubmit={handleJumpSubmit} className="flex items-center gap-1.5 pl-0.5">
+                  <span className="text-[11.5px] text-ink-3">{t('reqLog.jumpTo')}</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label={t('reqLog.jumpPageLabel')}
+                    value={jumpInput}
+                    onChange={(e) => setJumpInput(e.target.value.replace(/[^\d]/g, ''))}
+                    placeholder={String(page)}
+                    className="h-7 w-12 rounded-lg border border-editor-hairline bg-surface px-1.5 text-center font-mono text-[12px] text-ink tabular-nums shadow-[0_1px_2px_rgba(0,0,0,0.03)] outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent/35"
+                  />
+                </form>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {selected && <RequestLogDetail entry={selected} onClose={() => setSelected(null)} onJumpThread={handleJumpThread} />}

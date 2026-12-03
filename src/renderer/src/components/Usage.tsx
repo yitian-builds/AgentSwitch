@@ -1324,7 +1324,7 @@ function ModelTable({
 }
 
 type UsageTab = 'logs' | 'accounts' | 'models'
-let lastUsageTab: UsageTab = 'logs'
+let lastUsageTab: UsageTab = 'accounts'
 
 const DRAG_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [role="tab"], [role="button"], [role="menuitem"], [contenteditable="true"], .select-text'
 
@@ -1606,8 +1606,8 @@ export function UsageView({ onClose, refreshToken = 0 }: { onClose?: () => void;
   const unpriced = total.unpriced ?? 0
 
   const tabs: { id: UsageTab; label: string; count: number }[] = [
-    { id: 'logs', label: t('reqLog.tab.logs'), count: logTotal },
     { id: 'accounts', label: t('reqLog.tab.accounts'), count: profiles.length },
+    { id: 'logs', label: t('reqLog.tab.logs'), count: logTotal },
     { id: 'models', label: t('reqLog.tab.models'), count: modelCount }
   ]
 

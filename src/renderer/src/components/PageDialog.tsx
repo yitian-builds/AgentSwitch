@@ -43,13 +43,15 @@ export function PageDialog() {
 /** Fixed dialog header: title, description, actions and ×. */
 export function DialogHeader({ title, desc, actions, onClose }: { title: string; desc: string; actions?: ReactNode; onClose: () => void }) {
   return (
-    <header className="flex shrink-0 items-start gap-3 border-b border-hairline pt-4 pr-3 pb-3 pl-8">
+    <header className="flex shrink-0 items-center gap-3 border-b border-hairline pt-4 pr-3 pb-3 pl-8">
       <div className="min-w-0 flex-1">
         <h1 className="text-[22px] leading-tight font-semibold tracking-tight text-ink">{title}</h1>
         <p className="mt-1.5 text-[13px] leading-relaxed text-ink-3">{desc}</p>
       </div>
-      {actions}
-      <div className="-mt-2"><SheetCloseButton onClick={onClose} /></div>
+      <div className="flex shrink-0 items-center gap-2">
+        {actions}
+        <SheetCloseButton onClick={onClose} />
+      </div>
     </header>
   )
 }

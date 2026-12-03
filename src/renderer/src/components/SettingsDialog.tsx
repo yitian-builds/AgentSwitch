@@ -412,7 +412,7 @@ export function SettingsDialog() {
           <SheetCloseButton onClick={closeSettings} label={t('set.close')} />
         </header>
         <div className={fillSection ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden' : 'min-h-0 min-w-0 flex-1 overflow-y-auto'}>
-          <div className={fillSection ? 'flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden' : 'mx-auto w-full max-w-[640px] px-7 py-6'}>
+          <div className={fillSection ? 'flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden' : 'w-full max-w-[720px] px-8 py-6'}>
             {searching ? <Results hits={hits} query={query} onClear={clearSearch} onOpen={go} /> : <Section id={section} />}
           </div>
         </div>
@@ -994,7 +994,7 @@ function AboutRow({ title }: { title: ReactNode }) {
 }
 
 const primaryUpdateBtn =
-  'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-accent-solid px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-accent-solid-hover disabled:opacity-60'
+  'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-(--as-primary-btn-bg) px-3 text-[12.5px] font-medium text-(--as-primary-btn-fg) transition-opacity duration-[var(--motion-fast)] ease-[var(--ease-desktop)] enabled:hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60'
 
 function AppUpdateCard() {
   const { info } = useAppData()

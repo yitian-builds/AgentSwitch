@@ -59,7 +59,7 @@ export function GitSyncBar({
     if (await confirm({
       title: label,
       message: t('git.forcePushConfirm', {
-        name: status.upstream ?? `origin/${status.branch}`
+        name: status.upstream || (status.branch ? `origin/${status.branch}` : 'HEAD')
       }),
       confirmLabel: label,
       destructive: true
@@ -150,12 +150,12 @@ export function GitBranchMenu({
 
   const branchLabel = gitBranchLabel(status)
   const filter = query.trim().toLowerCase()
-  const localNames = new Set(status.branches.filter((b) => b.remote === null).map((b) => b.name))
+  const localNames = new Set(status.branches.filter((b) => !b.remote).map((b) => b.name))
   const branches = status.branches.filter((b) => !filter || b.name.toLowerCase().includes(filter))
-  const locals = branches.filter((b) => b.remote === null)
+  const locals = branches.filter((b) => !b.remote)
   const remotes = new Map<string, GitBranch[]>()
   for (const b of branches) {
-    if (b.remote === null) continue
+    if (!b.remote) continue
     const list = remotes.get(b.remote) ?? []
     list.push(b)
     remotes.set(b.remote, list)
@@ -176,9 +176,10 @@ export function GitBranchMenu({
   }
 
   const renderBranch = (branch: GitBranch) => {
-    const localName = branch.remote === null ? branch.name : branch.name.slice(branch.remote.length + 1)
-    const alreadyLocal = branch.remote !== null && localNames.has(localName)
-    const active = branch.remote === null && branch.name === status.branch
+    const remote = branch.remote
+    const localName = remote ? branch.name.slice(remote.length + 1) : branch.name
+    const alreadyLocal = Boolean(remote) && localNames.has(localName)
+    const active = !remote && branch.name === status.branch
     const label = alreadyLocal ? `${branch.name} · ${t('git.alreadyLocal')}` : branch.name
     return (
       <button
@@ -188,7 +189,7 @@ export function GitBranchMenu({
         disabled={branchDisabled || active}
         title={operationReason ?? label}
         onClick={() => {
-          void switchTo({ kind: 'switch', name: alreadyLocal ? localName : branch.name, remote: alreadyLocal ? null : branch.remote })
+          void switchTo({ kind: 'switch', name: alreadyLocal ? localName : branch.name, remote: alreadyLocal ? null : remote || null })
         }}
       >
         <IconBranch size={13} className={`shrink-0 ${active ? 'text-accent' : 'text-ink-3'}`} aria-hidden="true" />

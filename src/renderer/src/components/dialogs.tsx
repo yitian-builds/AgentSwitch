@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { API_KEY_PAGES, REASONIX_MODELS, type ReasonixModel, type ApiKeyConfig, type ProfileKind, type ProfileState } from '@shared/types'
 import { canUseOAuthLogin, getProviderCapabilities } from '@shared/providerCapabilities'
 import { ipcError, useAppActions, useAppData, useAppOverlays } from '../state/AppContext'
@@ -405,11 +405,13 @@ export function ChangeKeyModal({ profile, onClose }: { profile: ProfileState; on
 
 export function ConfirmDialog() {
   const { confirmState: c } = useAppOverlays()
+  const cancelRef = useRef<HTMLButtonElement>(null)
   const okRef = useRef<HTMLButtonElement>(null)
   const [checked, setChecked] = useState(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     setChecked(false)
-    if (!c?.native) okRef.current?.focus()
+    const target = c?.destructive ? cancelRef : okRef
+    target.current?.focus({ preventScroll: true })
   }, [c])
   if (!c) return null
   return (
@@ -435,7 +437,7 @@ export function ConfirmDialog() {
         )}
       </ModalBody>
       <ModalFooter>
-          <button className={btnSecondary} onClick={() => c.resolve(false)}>
+          <button ref={cancelRef} className={btnSecondary} onClick={() => c.resolve(false)}>
             {t('common.cancel')}
           </button>
           <button

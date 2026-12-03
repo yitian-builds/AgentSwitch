@@ -108,7 +108,7 @@ describe('shared modal shell', () => {
     ['sm', 'as-modal-sm', [
       'width: fit-content;',
       'min-width: min(440px, calc(100vw - 48px));',
-      'max-width: min(620px, calc(100vw - 48px));',
+      'max-width: min(520px, calc(100vw - 48px));',
       'max-height: calc(100vh - 80px);'
     ]],
     ['md', 'as-modal-md', ['width: min(640px, calc(100vw - 48px));', 'max-height: calc(100vh - 80px);']],

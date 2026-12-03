@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom'
 import { MODAL_MOTION_MS, MODAL_SIZE_CLASSES, modalSurface, overlayLayer, type ModalSize } from '../lib/ui'
-import { ModalCloseButton, SheetOverlayContext } from './common'
+import { MODAL_OPEN_EVENT, ModalCloseButton, SheetOverlayContext } from './common'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useLayer } from '../lib/escStack'
 import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
@@ -70,6 +70,9 @@ export function WorkspaceSheetModal({
   }, [mounted])
 
   useDialogFocus(panel, open)
+  useLayoutEffect(() => {
+    if (open && panel.current) window.dispatchEvent(new CustomEvent(MODAL_OPEN_EVENT, { detail: panel.current }))
+  }, [open])
 
   if (!mounted) return null
   return createPortal(

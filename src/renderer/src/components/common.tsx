@@ -102,6 +102,8 @@ export function Segmented<T extends string>({
   )
 }
 
+export const MODAL_OPEN_EVENT = 'as:modal-open'
+
 export const SheetOverlayContext = createContext(false)
 
 /** Body portals owned by a workspace sheet share its stacking tier and mount above its scrim. */
@@ -190,6 +192,10 @@ export function Modal({
     return () => modal.close()
   }, [native])
   useDialogFocus(panel, !native)
+  useLayoutEffect(() => {
+    const opened = native ? dialog.current : panel.current
+    if (opened) window.dispatchEvent(new CustomEvent(MODAL_OPEN_EVENT, { detail: opened }))
+  }, [native])
   const accessibility = {
     role, 'aria-modal': true as const, 'aria-label': ariaLabelledBy ? undefined : label,
     'aria-labelledby': ariaLabelledBy, 'aria-describedby': ariaDescribedBy
