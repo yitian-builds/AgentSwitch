@@ -937,7 +937,7 @@ function thumbnail(file: File): Promise<string | null> {
 export async function toAttachment(file: File | { isDirectory: true, path: string }, projectDir?: string | null): Promise<Attachment> {
   if ("isDirectory" in file) {
     const relativePath = deriveRelativePath(file.path, projectDir) ?? undefined
-    const name = window.agentswitch.sys.basename ? window.agentswitch.sys.basename(file.path) : file.path.split(/[\\/]/).pop() || file.path
+    const name = file.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || file.path
     return {
       id: uid(), name, path: file.path, size: 0, isImage: false, isDirectory: true, thumb: null,
       source: relativePath ? "workspace-file" : "chat-attachment", relativePath

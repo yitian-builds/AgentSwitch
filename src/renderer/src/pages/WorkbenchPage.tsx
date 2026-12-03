@@ -1932,7 +1932,7 @@ function Outputs({ msg, fileExists }: { msg: AssistantMessage; fileExists: PathE
 
 // ---- composer --------------------------------------------------------------------------------
 
-function AccountRow({ p, active, selected, trailing, simpleIdentity, onClick }: { p: ProfileState; active?: boolean; selected?: boolean; trailing?: ReactNode; simpleIdentity?: { model: string | null }; onClick: () => void }) {
+function AccountRow({ p, active, selected, trailing, onClick }: { p: ProfileState; active?: boolean; selected?: boolean; trailing?: ReactNode; onClick: () => void }) {
   return (
     <div
       role={trailing ? undefined : 'button'}
@@ -1946,25 +1946,17 @@ function AccountRow({ p, active, selected, trailing, simpleIdentity, onClick }: 
     >
       <ProfileAvatar profile={p} size={24} />
       <span className={`min-w-0 flex-1 truncate text-[14px] ${isSignedIn(p) ? 'text-ink' : 'text-ink-3'}`}>
-        {simpleIdentity ? (
-          <>
-            <span className="block truncate text-[13px]">{t(getSimpleEngineNameKey(p.kind))}</span>
-            <span className="block truncate text-[11px] text-ink-3" title={[p.name, simpleIdentity.model].filter(Boolean).join(' · ')}>
-              {[p.name, simpleIdentity.model].filter(Boolean).join(' · ')}
-            </span>
-          </>
-        ) : p.name}
+        {p.name}
       </span>
       {trailing}
-      {!isReady(p) && <span className={`text-[11px] ${p.status === 'rate_limited' ? 'text-danger' : 'text-ink-3'}`}>{accountBadge(p).label}</span>}
-      {isSignedIn(p) && selected && <IconCheck size={15} className="text-accent" />}
+      {!isReady(p) && <span className={`shrink-0 whitespace-nowrap text-[11px] ${p.status === 'rate_limited' ? 'text-danger' : 'text-ink-3'}`}>{accountBadge(p).label}</span>}
+      {isSignedIn(p) && selected && <IconCheck size={15} className="shrink-0 text-accent" />}
     </div>
   )
 }
 
-function DriverPicker({ driver, model, onPick }: { driver: ProfileState | null; model: string | null; onPick: (id: ProfileId) => void }) {
+function DriverPicker({ driver, onPick }: { driver: ProfileState | null; onPick: (id: ProfileId) => void }) {
   const { navigate } = useAppActions()
-  const simple = useSettings().uiMode === 'simple'
   const accounts = useSortedAccounts()
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -1973,24 +1965,23 @@ function DriverPicker({ driver, model, onPick }: { driver: ProfileState | null; 
       <button ref={trigger}
         onClick={() => setOpen((o) => !o)}
         className={`flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md pr-1.5 pl-1 text-[12.5px] font-medium whitespace-nowrap transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] ${open ? 'bg-black/[0.05] text-ink dark:bg-white/[0.07]' : 'text-ink-2'}`}
-        title={driver ? [driver.name, simple ? effectiveModel(model, driver) : t('wb.driverHint')].filter(Boolean).join(' · ') : t(simple ? 'mode.assistant' : 'wb.driverHint')}
+        title={driver ? [driver.name, t('wb.driverHint')].filter(Boolean).join(' · ') : t('wb.driverHint')}
         aria-expanded={open}
       >
         <span className="shrink-0">
-          {simple && driver ? <span aria-hidden className={`block size-2 rounded-full bg-current ${ENGINE_TONE[driver.kind].text}`} /> : driver ? <ProfileAvatar profile={driver} size={18} /> : <span className="block h-[18px] w-[18px] rounded-[5px] border border-dashed border-black/20 dark:border-white/25" />}
+          {driver ? <ProfileAvatar profile={driver} size={18} /> : <span className="block h-[18px] w-[18px] rounded-[5px] border border-dashed border-black/20 dark:border-white/25" />}
         </span>
-        <span className="min-w-0 max-w-[78px] truncate @min-[560px]/chat-pane:max-w-[120px] @min-[720px]/chat-pane:max-w-[150px]">{driver ? simple ? t(getSimpleEngineNameKey(driver.kind)) : driver.name : t(simple ? 'mode.assistant' : 'wb.pickModel')}</span>
+        <span className="min-w-0 max-w-[78px] truncate @min-[560px]/chat-pane:max-w-[120px] @min-[720px]/chat-pane:max-w-[150px]">{driver ? driver.name : t('wb.pickModel')}</span>
         <IconChevronDown size={12} className="shrink-0 text-ink-3" />
       </button>
       {open && (
         <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="top-start"
           className="as-account-picker">
-          <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t(simple ? 'mode.assistant' : 'wb.driverAccount')}</div>
+          <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t('wb.driverAccount')}</div>
           {accounts.map((p) => (
             <AccountRow
               key={p.id}
               p={p}
-              simpleIdentity={simple ? { model: effectiveModel(p.id === driver?.id ? model : null, p) } : undefined}
               selected={p.id === driver?.id}
               active={p.id === driver?.id}
               onClick={() => {
@@ -3110,10 +3101,10 @@ function Composer({
         )}
         {mention && (
           <AnchoredPopover anchor={composerSurface} onClose={() => setMention(null)} bare keepFocus manageDismissal={false} constrainToAnchorWidth
-            className={'flex flex-wrap items-end gap-2 ' + completionSize}>
-            <div className={popover + ' as-mention-results w-fit as-mention-picker overflow-y-auto overscroll-contain'}>
-              <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">
-                <IconAt size={13} /> {t('wb.inviteModels')} <span className="ml-auto">{t('wb.pickSubHint')}</span>
+            className={'flex flex-nowrap items-end gap-2 ' + completionSize}>
+            <div className={popover + ` as-mention-results w-fit ${mention.sub !== null && matches[mention.sub] ? 'as-mention-picker-split' : 'as-mention-picker'} overflow-y-auto overscroll-contain`}>
+              <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-1.5 text-[12px] whitespace-nowrap text-ink-3">
+                <IconAt size={13} className="shrink-0" /> <span className="truncate">{t('wb.inviteModels')}</span> <span className="ml-auto shrink-0">{t('wb.pickSubHint')}</span>
               </div>
               {matches.length ? (
                 matches.map((p, i) => (
@@ -3124,14 +3115,14 @@ function Composer({
                     onClick={() => insertMention(p, null)}
                     trailing={
                       <>
-                      {p.id === driver?.id && <span className="text-[11px] text-ink-3">{t('wb.current')}</span>}
+                      {p.id === driver?.id && <span className="shrink-0 whitespace-nowrap text-[11px] text-ink-3">{t('wb.current')}</span>}
                       <span
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={(e) => {
                           e.stopPropagation()
                           setMention((m) => m && { ...m, index: i, sub: m.sub === i ? null : i, subIndex: 0 })
                         }}
-                        className="rounded-full bg-black/[0.05] px-2 py-0.5 text-[11px] text-ink-2 hover:bg-black/[0.09]"
+                        className="max-w-[160px] shrink-0 truncate rounded-full bg-black/[0.05] px-2 py-0.5 text-[11px] whitespace-nowrap text-ink-2 hover:bg-black/[0.09]"
                         title={t('wb.pickSub')}
                       >
                         {p.defaultModel || getProviderCapabilities(p.kind).hasExplicitDefaultModel ? modelLabel(p.defaultModel, p.id) : t('common.default')} ›
@@ -3150,8 +3141,8 @@ function Composer({
               const hot = opts[mention.subIndex]
               const hotOpt = hot ? (findModel(hot, p.id)?.opt ?? null) : null
               return (
-                <div className={popover + ' flex max-h-[400px] w-fit as-mention-picker flex-col'}>
-                  <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t('wb.subModelsOf', { name: p.name })}</div>
+                <div className={popover + ' flex max-h-[400px] w-fit as-mention-sub-picker flex-col'}>
+                  <div className="truncate px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t('wb.subModelsOf', { name: p.name })}</div>
                   <EffortBar reasonix={getProviderCapabilities(p.kind).supportsDisabledEffort} opt={hotOpt} effort={subEffort} onChange={setSubEffort} />
                   <div className="min-h-0 flex-1 overflow-y-auto">
                     {opts.map((m, j) => {
@@ -3306,11 +3297,11 @@ function Composer({
           </div>
 
           <div className="flex min-w-0 shrink-0 items-center gap-0.5 px-2.5 whitespace-nowrap pt-1 pb-3 @min-[560px]/chat-pane:gap-1 @min-[560px]/chat-pane:px-3">
-            <DriverPicker driver={driver} model={driverModel} onPick={(id) => onDriver(id, null)} />
-            {developer && driver && <ModelCapsule account={driver} model={driverModel} onPick={(m) => onDriver(driver.id, m)} />}
+            <DriverPicker driver={driver} onPick={(id) => onDriver(id, null)} />
+            {driver && <ModelCapsule account={driver} model={driverModel} onPick={(m) => onDriver(driver.id, m)} />}
             <QuotaDot driver={driver} model={driverModel} onSwitch={(id) => onDriver(id, null)} />
             <QuickSkillsButton
-              uiMode={uiMode}
+              uiMode="developer"
               open={!!slash}
               onToggle={() => {
                 setAddMenuOpen(false)

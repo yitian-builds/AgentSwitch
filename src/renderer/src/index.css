@@ -808,8 +808,20 @@ label {
   }
 
   .as-mention-picker {
-    min-width: min(280px, 100%);
-    max-width: min(560px, 100%);
+    min-width: min(280px, calc(100vw - 32px));
+    max-width: min(560px, calc(100vw - 32px));
+  }
+
+  .as-mention-picker-split {
+    min-width: 210px;
+    max-width: min(440px, calc(100vw - 32px));
+    flex: 0 1 auto;
+  }
+
+  .as-mention-sub-picker {
+    min-width: 210px;
+    max-width: min(360px, calc(100vw - 32px));
+    flex: 0 1 auto;
   }
 
   .as-mention-results { max-height: min(400px, calc(100dvh - 12rem)); }

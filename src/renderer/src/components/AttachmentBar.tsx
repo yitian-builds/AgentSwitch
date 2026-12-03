@@ -67,7 +67,7 @@ function AttachmentPreviewCard({
             title={t("common.remove")}
             onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => { e.stopPropagation(); onRemove(a) }}
-            className="flex size-5 shrink-0 items-center justify-center rounded-full text-ink-3 opacity-0 transition-all hover:bg-black/5 hover:text-ink group-hover:opacity-100 dark:hover:bg-white/10"
+            className="flex size-5 shrink-0 items-center justify-center rounded-full text-ink-3 opacity-0 transition-[opacity,background-color,color] hover:bg-black/5 hover:text-ink group-hover:opacity-100 dark:hover:bg-white/10"
           >
             <IconX size={12} />
           </button>
