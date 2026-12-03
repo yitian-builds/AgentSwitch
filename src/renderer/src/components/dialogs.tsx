@@ -94,7 +94,7 @@ function StandardAccountModal({ kind }: { kind: StandardKind }) {
   }
 
   return (
-    <Modal onClose={closeAddAccount}>
+    <Modal label={t('add.title', { name: meta.name })} onClose={closeAddAccount}>
       <form
         className="p-7"
         onSubmit={(e) => {
@@ -252,7 +252,7 @@ function ReasonixAccountModal() {
   }
 
   return (
-    <Modal onClose={closeAddAccount}>
+    <Modal label={t('add.title', { name: 'Reasonix' })} onClose={closeAddAccount}>
       <form
         className="p-7"
         onSubmit={(e) => {
@@ -366,7 +366,7 @@ export function ChangeKeyModal({ profile, onClose }: { profile: ProfileState; on
     }
   }
   return (
-    <Modal onClose={onClose}>
+    <Modal label={t('apikey.changeTitle', { name: profile.name })} onClose={onClose}>
       <form
         className="p-7"
         onSubmit={(e) => {
@@ -485,7 +485,7 @@ export function CliConfigModal({ kind }: { kind: ProfileKind }) {
   }
 
   return (
-    <Modal onClose={close} width={560}>
+    <Modal label={meta.cli} onClose={close} width={560}>
       <div className="flex items-center gap-3.5 border-b border-hairline px-7 py-5">
         <KindAvatar kind={kind} size={36} />
         <div className="flex-1">

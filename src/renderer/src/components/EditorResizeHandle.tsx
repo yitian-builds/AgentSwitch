@@ -1,9 +1,17 @@
 import { useLayoutEffect, useRef } from 'react'
 import { t } from '../state/i18n'
 
-export function EditorResizeHandle({ edge, size, onResize, onReset }: {
+export function EditorResizeHandle({
+  edge, inside = false, size, min, max, controls, label = t('chg.resize'), title = label, onResize, onReset
+}: {
   edge: 'left' | 'right' | 'top'
+  inside?: boolean
   size?: number
+  min?: number
+  max?: number
+  controls?: string
+  label?: string
+  title?: string
   onResize: (size: number) => void
   onReset: () => void
 }) {
@@ -14,7 +22,9 @@ export function EditorResizeHandle({ edge, size, onResize, onReset }: {
   const cursor = vertical ? 'row-resize' : 'col-resize'
   const edgeClass = {
     left: 'inset-y-0 -left-1 w-2 cursor-col-resize items-stretch justify-center',
-    right: 'inset-y-0 -right-1 w-2 cursor-col-resize items-stretch justify-center',
+    right: inside
+      ? 'inset-y-0 right-0 w-2 cursor-col-resize items-stretch justify-end'
+      : 'inset-y-0 -right-1 w-2 cursor-col-resize items-stretch justify-center',
     top: 'inset-x-0 -top-1 h-2 cursor-row-resize items-center justify-stretch'
   }[edge]
   const lineClass = vertical ? 'h-[2px] w-full' : 'h-full w-[2px]'
@@ -25,9 +35,12 @@ export function EditorResizeHandle({ edge, size, onResize, onReset }: {
     <div
       role="separator"
       aria-orientation={vertical ? 'horizontal' : 'vertical'}
-      aria-label={t('chg.resize')}
+      aria-label={label}
+      aria-controls={controls}
+      aria-valuemin={min}
+      aria-valuemax={max}
       aria-valuenow={size !== undefined ? Math.round(size) : undefined}
-      title={t('chg.resize')}
+      title={title}
       tabIndex={0}
       className={`group/splitter no-drag absolute z-20 flex touch-none select-none focus:outline-none ${edgeClass}`}
       onKeyDown={(event) => {

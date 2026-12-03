@@ -109,7 +109,7 @@ export function QuotaMeter({ kind, label, w, stale, title, forecast }: {
           <span aria-hidden="true" className="absolute inset-y-0 w-px bg-black/25 dark:bg-white/30" style={{ left: `${progress}%` }} />
         )}
       </span>
-      <span className="mt-1 flex items-center justify-between gap-1.5 text-[11px] leading-4 text-ink-3/80 tabular-nums">
+      <span className="mt-1 flex items-center justify-between gap-1.5 text-[11px] leading-4 text-ink-3 tabular-nums">
         <span className="min-w-0 shrink-0 truncate">{reset}</span>
         {inline && (
           <span className={`min-w-0 truncate text-right ${estimate?.status === 'will_deplete'
@@ -260,7 +260,7 @@ function AccountQuotaCells({ kind, u, model, group, summary, now }: {
   summary?: AccountWindowLogSummary; now: number
 }) {
   const q = u?.quota
-  if (!q) return <div className="col-span-2 text-right text-[11.5px] text-ink-3/80">{t('usage.noQuota')}</div>
+  if (!q) return <div className="col-span-2 text-right text-[11.5px] text-ink-3">{t('usage.noQuota')}</div>
   const eff = effectiveQuota(u, model)
   const windows = group ? { ...group, group } : eff
   const five = liveWindow(windows.fiveHour, undefined, q.fetchedAt)
@@ -862,7 +862,7 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
           <div className="mt-3">
             <div className="flex items-center justify-between gap-2 text-[11.5px] leading-4 text-ink-3">
               <span>{t('usage.estimatedCost')}</span>
-              <span className="text-[10.5px] text-ink-3/80">{t('usage.localEstimate')}</span>
+              <span className="text-[10.5px] text-ink-3">{t('usage.localEstimate')}</span>
             </div>
             <div className="mt-1.5 grid grid-cols-2 gap-4 tabular-nums">
               <div className="min-w-0">
@@ -1094,8 +1094,8 @@ function CustomPriceModal({ target, onClose }: { target: PriceEditTarget; onClos
 
   const def = target.defaultRate
   return (
-    <Modal onClose={onClose}>
-      <div className="p-6" role="dialog" aria-modal="true">
+    <Modal label={t('usage.priceEditTitle')} onClose={onClose}>
+      <div className="p-6">
         <div className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('usage.priceEditTitle')}</div>
         <div className="mt-1 min-w-0 text-[12.5px] break-words [overflow-wrap:anywhere] text-ink-3">{t('usage.priceUnitHint')}</div>
 
@@ -1349,7 +1349,7 @@ function ModelTable({
                         </div>
                       ) : (
                         <span
-                          className="text-[11px] text-ink-3/80"
+                          className="text-[11px] text-ink-3"
                           title={p?.source === 'estimate' ? t('usage.priceEstimateTip') : t('usage.priceUnknownActionTip')}
                         >
                           {p?.source === 'estimate' ? t('usage.priceAutoEstimated') : t('usage.priceUnknownAction')}
@@ -1578,7 +1578,7 @@ function AccountQuotaGrid({ profiles, snap, idlest, refreshToken, onOrderChange 
                   title={t('usage.dragToReorder')}
                   aria-label={t('usage.dragCardLabel', { name: p.name, pos: index + 1, total: cards.length })}
                   onKeyDown={(e) => handleKeyboardReorder(p, e)}
-                  className="absolute top-3.5 left-0.5 z-10 flex h-5 w-3.5 cursor-grab items-center justify-center rounded text-ink-3/80 opacity-0 transition-[opacity,color,background-color] group-hover/quota-card:opacity-100 group-focus-within/quota-card:opacity-100 hover:bg-fill hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent active:cursor-grabbing"
+                  className="absolute top-3.5 left-0.5 z-10 flex h-5 w-3.5 cursor-grab items-center justify-center rounded text-ink-3 opacity-0 transition-[opacity,color,background-color] group-hover/quota-card:opacity-100 group-focus-within/quota-card:opacity-100 hover:bg-fill hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent active:cursor-grabbing"
                 >
                   <IconGrip size={11} aria-hidden="true" />
                 </button>

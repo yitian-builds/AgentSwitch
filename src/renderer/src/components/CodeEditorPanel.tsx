@@ -1004,9 +1004,9 @@ export function CodeEditorPanel({
 
       {/* Unsaved Changes Confirmation Modal */}
       {pendingClose && (
-        <Modal onClose={() => onResolvePendingClose('cancel')} width={420}
+        <Modal role="alertdialog" label={t('editor.unsavedTitle')} onClose={() => onResolvePendingClose('cancel')} width={420}
           surfaceClassName="rounded-xl border border-editor-hairline bg-editor-elevated shadow-[0_16px_44px_rgba(0,0,0,0.2)]">
-          <div role="alertdialog" aria-label={t('editor.unsavedTitle')} className="space-y-4 p-6">
+          <div className="space-y-4 p-6">
             <div className="space-y-1.5">
               <h2 className="text-[15px] font-semibold text-ink">{t('editor.unsavedTitle')}</h2>
               <p className="text-[13px] leading-relaxed text-ink-2">

@@ -124,6 +124,7 @@ export function LoginModal({ profileId }: { profileId: ProfileId }) {
 
   if (!profile) return null
 
+  const title = t('login.title', { name: profile.name })
   const stepIndex = phase === 'success' ? 3 : phase === 'url' ? 1 : 0
   const steps = [t('login.step1'), t('login.step2'), t('login.step3')]
 
@@ -133,7 +134,7 @@ export function LoginModal({ profileId }: { profileId: ProfileId }) {
       <div className="flex items-start gap-3.5">
         <KindAvatar kind={profile.kind} size={44} />
         <div className="min-w-0 flex-1 pt-0.5">
-          <div className="text-[20px] leading-6 font-semibold tracking-tight text-ink">{t('login.title', { name: profile.name })}</div>
+          <div className="text-[20px] leading-6 font-semibold tracking-tight text-ink">{title}</div>
           <div className="mt-1 text-[14px] text-ink-2">{t('login.subtitle')}</div>
         </div>
         <button type="button" className="rounded-full p-1.5 text-ink-3 transition-colors hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" onClick={cancel} title={t('common.cancel')} aria-label={t('common.cancel')}>
@@ -296,7 +297,7 @@ export function LoginModal({ profileId }: { profileId: ProfileId }) {
     )
   }
   return (
-    <Modal onClose={cancel} escClose={false} closeOnCmdW={true} backdropClose={false}>
+    <Modal label={title} onClose={cancel} escClose={false} closeOnCmdW={true} backdropClose={false}>
       {body}
     </Modal>
   )

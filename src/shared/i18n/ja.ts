@@ -58,6 +58,7 @@ export const ja: Dict = {
   'status.running': '実行中',
   'status.rateLimited': 'レート制限',
 
+  'nav.sidebarWidth': 'サイドバーの幅',
   'nav.resizeHint': 'ドラッグで幅を調整、ダブルクリックで元に戻す',
   'nav.newChat': '新規チャット',
   'nav.tabThreads': 'チャット',

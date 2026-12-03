@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { HistoryEntry, HistoryThread, ProfileKind } from '@shared/types'
 import { useAppActions, useAppData, useAppLayout, useAppOverlays } from '../state/AppContext'
@@ -12,6 +12,7 @@ import { useStartThread } from '../state/threads'
 import { isReady, isSignedIn, underlineTab } from '../lib/ui'
 import { BrandMark, KindAvatar } from './common'
 import { IconArchive, IconArrowUp, IconChat, IconCheck, IconChevronDown, IconEngine, IconGauge, IconGear, IconPin, IconPlus, IconRefresh, IconSearch, IconSidebar, IconX, Spinner } from './icons'
+import { EditorResizeHandle } from './EditorResizeHandle'
 import { FolderIcon } from './FileTypeIcon'
 import { t } from '../state/i18n'
 import { useSettings } from '../state/settings'
@@ -25,41 +26,6 @@ const SIDEBAR_DEFAULT = 248
 const SIDEBAR_MIN = 220
 const SIDEBAR_MAX = 420
 const clampWidth = (w: number) => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)))
-
-/** Drag-to-resize sidebar width, clamped to [220, 420] and remembered across launches. */
-function useSidebarWidth(): [number, boolean, (e: React.PointerEvent<HTMLDivElement>) => void, () => void] {
-  const [width, setWidth] = useState(() => clampWidth(Number(localStorage.getItem(SIDEBAR_KEY)) || SIDEBAR_DEFAULT))
-  const [dragging, setDragging] = useState(false)
-  useEffect(() => localStorage.setItem(SIDEBAR_KEY, String(width)), [width])
-  const onResize = useCallback(
-    (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0) return
-      e.preventDefault()
-      const el = e.currentTarget
-      el.setPointerCapture(e.pointerId)
-      const startX = e.clientX
-      const startW = width
-      const prevCursor = document.body.style.cursor
-      document.body.style.cursor = 'col-resize'
-      document.body.style.userSelect = 'none'
-      setDragging(true)
-      const move = (ev: PointerEvent) => setWidth(clampWidth(startW + ev.clientX - startX))
-      const up = () => {
-        el.removeEventListener('pointermove', move)
-        el.removeEventListener('pointerup', up)
-        el.removeEventListener('pointercancel', up)
-        document.body.style.cursor = prevCursor
-        document.body.style.userSelect = ''
-        setDragging(false)
-      }
-      el.addEventListener('pointermove', move)
-      el.addEventListener('pointerup', up)
-      el.addEventListener('pointercancel', up)
-    },
-    [width]
-  )
-  return [width, dragging, onResize, () => setWidth(SIDEBAR_DEFAULT)]
-}
 
 const baseName = (p: string) => p.split('/').filter(Boolean).pop() ?? p
 
@@ -151,27 +117,34 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
     else if (r?.trashed.length) toast({ kind: 'success', title: t('del.trashed', { n: r.trashed.length }) })
   }
 
-  const [width, dragging, onResize, resetWidth] = useSidebarWidth()
+  const sidebarId = useId()
+  const [width, setWidth] = useState(() => clampWidth(Number(localStorage.getItem(SIDEBAR_KEY)) || SIDEBAR_DEFAULT))
+  useEffect(() => localStorage.setItem(SIDEBAR_KEY, String(width)), [width])
 
   return (
     <nav
       aria-hidden={!visible}
       inert={!visible}
       className={`drag relative shrink-0 overflow-hidden bg-sidebar ${
-        dragging || trafficLightOwner !== 'none' ? '' : 'transition-[width,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
+        trafficLightOwner === 'none' ? 'transition-[width,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] has-[[data-dragging]]:transition-none motion-reduce:transition-none' : ''
       } ${visible ? 'border-r border-editor-hairline opacity-100' : 'pointer-events-none border-r-0 opacity-0'}`}
       style={{ width: visible ? width : 0 }}
     >
-      <div className="flex h-full flex-col" style={{ width }}>
-      {/* resize handle on the right edge (double-click resets) */}
-      <div
-        className="no-drag group absolute top-0 -right-px bottom-0 z-20 w-[7px] cursor-col-resize"
-        onPointerDown={onResize}
-        onDoubleClick={resetWidth}
-        title={t('nav.resizeHint')}
-      >
-        <div className="ml-auto h-full w-px bg-transparent transition-colors duration-150 group-hover:bg-accent/50 group-active:bg-accent" />
-      </div>
+      <div id={sidebarId} className="flex h-full flex-col" style={{ width }}>
+      {visible && (
+        <EditorResizeHandle
+          edge="right"
+          inside
+          size={width}
+          min={SIDEBAR_MIN}
+          max={SIDEBAR_MAX}
+          controls={sidebarId}
+          label={t('nav.sidebarWidth')}
+          title={t('nav.resizeHint')}
+          onResize={(size) => setWidth(clampWidth(size))}
+          onReset={() => setWidth(SIDEBAR_DEFAULT)}
+        />
+      )}
       {/* traffic-light zone + native macOS sidebar toggle */}
       <div className="flex h-[var(--workbench-header-height)] shrink-0 items-center justify-end px-3"
         style={needsTrafficLightSafeArea ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>

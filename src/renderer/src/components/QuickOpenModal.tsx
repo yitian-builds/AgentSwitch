@@ -4,6 +4,7 @@ import { joinPosixRelative } from '@shared/fileResolve'
 import type { FileSearchItem } from '@shared/types'
 import { useEscape } from '../lib/escStack'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
+import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
 import { t } from '../state/i18n'
 import { FileTypeIcon } from './FileTypeIcon'
 import { IconSearch, Spinner } from './icons'
@@ -42,12 +43,9 @@ export function QuickOpenModal({
   const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
   const [active, setActive] = useState(0)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const activeRowRef = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    inputRef.current?.focus()
-  }, [])
+  useDialogFocus(panelRef)
 
   useEffect(() => {
     if (!projectDir) {
@@ -101,14 +99,19 @@ export function QuickOpenModal({
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
+        ref={panelRef}
         role="dialog"
+        aria-modal="true"
         aria-label={t('editor.quickOpenTitle')}
-        className="flex max-h-[60vh] w-[540px] max-w-full flex-col overflow-hidden rounded-lg border border-editor-hairline bg-editor-elevated shadow-[0_24px_64px_rgba(0,0,0,0.24)]"
+        tabIndex={-1}
+        onKeyDown={cycleDialogFocus}
+        className="flex max-h-[60vh] w-[540px] max-w-full flex-col overflow-hidden rounded-lg border border-editor-hairline bg-editor-elevated shadow-[0_24px_64px_rgba(0,0,0,0.24)] outline-none"
       >
-        <div className="flex items-center gap-2.5 border-b border-editor-hairline px-3.5 py-2.5">
+        <div className="flex items-center gap-2.5 border-b border-editor-hairline px-3.5 py-2.5 focus-within:inset-ring-1 focus-within:inset-ring-accent">
           <IconSearch size={15} className="shrink-0 text-ink-3" />
           <input
-            ref={inputRef}
+            data-sheet-autofocus={projectDir ? '' : undefined}
+            aria-label={t('editor.quickOpenPlaceholder')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -150,7 +153,7 @@ export function QuickOpenModal({
                   type="button"
                   onMouseMove={() => idx !== active && setActive(idx)}
                   onClick={() => pick(item)}
-                  className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                  className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent ${
                     selected ? 'bg-accent/12' : 'hover:bg-fill/70'
                   }`}
                 >

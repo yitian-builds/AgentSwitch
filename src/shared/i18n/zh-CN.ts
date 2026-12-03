@@ -64,6 +64,7 @@ export const zhCN = {
   'status.rateLimited': '限流',
 
   // ---- sidebar
+  'nav.sidebarWidth': '侧栏宽度',
   'nav.resizeHint': '拖动调整宽度，双击恢复默认',
   'nav.newChat': '新建对话',
   'nav.tabThreads': '对话',

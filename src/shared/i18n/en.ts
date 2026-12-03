@@ -58,6 +58,7 @@ export const en: Dict = {
   'status.running': 'Running',
   'status.rateLimited': 'Rate limited',
 
+  'nav.sidebarWidth': 'Sidebar width',
   'nav.resizeHint': 'Drag to resize, double-click to reset',
   'nav.newChat': 'New Chat',
   'nav.tabThreads': 'Chats',

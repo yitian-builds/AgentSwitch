@@ -127,7 +127,7 @@ export function GitBranchFromCommitForm({ commit, disabled, run, onClose }: {
 }) {
   const [name, setName] = useState('')
   return (
-    <Modal onClose={onClose}>
+    <Modal label={t('git.branchBase', { name: commit.shortHash })} onClose={onClose}>
       <form className="space-y-3 p-5" onSubmit={async (event) => {
         event.preventDefault()
         if (disabled || !name.trim()) return

@@ -18,7 +18,7 @@ export function GitTagForm({ target, run, disabled, onClose, onSaved }: {
   const [annotated, setAnnotated] = useState(false)
   const [message, setMessage] = useState('')
   return (
-    <Modal onClose={onClose}>
+    <Modal label={t('git.createTag')} onClose={onClose}>
       <form className="space-y-3 p-5" onSubmit={async (event) => {
         event.preventDefault()
         if (disabled || !name.trim() || (annotated && !message.trim())) return
@@ -74,7 +74,7 @@ export function CreateBranchForm({
   const remotes = status.branches.filter((b) => b.remote !== null)
 
   return (
-    <Modal onClose={onClose}>
+    <Modal label={t('git.createBranch')} onClose={onClose}>
       <form className="space-y-3 p-5" onSubmit={async (event) => {
         event.preventDefault()
         if (disabled || !trimmed || invalid) return
@@ -157,7 +157,7 @@ export function BranchActionForm({ action: formAction, branch, status, disabled,
   }
 
   return (
-    <Modal onClose={onClose}>
+    <Modal label={title} onClose={onClose}>
       <form className="space-y-3 p-5" onSubmit={(e) => {
         e.preventDefault()
         if (disabled) return
@@ -217,7 +217,7 @@ export function RemoteForm({ remote, run, disabled, onClose, onSaved }: {
   const [pushUrl, setPushUrl] = useState(remote?.pushUrl ?? '')
   const title = t(remote ? 'git.editRemote' : 'git.addRemote')
   return (
-    <Modal onClose={onClose}>
+    <Modal label={title} onClose={onClose}>
       <form className="space-y-3 p-5" onSubmit={async (event) => {
         event.preventDefault()
         if (disabled || !name || !url || (remote && !pushUrl)) return
@@ -254,7 +254,7 @@ export function MergeBranchSelectForm({ status, run, disabled, onClose }: {
   const picked = candidates.find((b) => b.name === selectedName) ?? candidates[0] ?? null
 
   return (
-    <Modal onClose={onClose}>
+    <Modal label={t('git.mergeInto', { name: status.branch ?? '' })} onClose={onClose}>
       <form className="space-y-3 p-5" onSubmit={async (event) => {
         event.preventDefault()
         if (disabled || !picked || !status.branch) return
@@ -302,7 +302,7 @@ export function StashPushForm({ run, disabled, onClose, onSaved }: {
   const [includeUntracked, setIncludeUntracked] = useState(true)
 
   return (
-    <Modal onClose={onClose}>
+    <Modal label={t('git.stashNow')} onClose={onClose}>
       <form className="space-y-3 p-5" onSubmit={async (event) => {
         event.preventDefault()
         if (disabled) return

@@ -327,7 +327,7 @@ function ExtensionWorkspace({ account, data, tab, projectDir, revision, onReload
   return (
     <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-editor-canvas">
       <aside className="flex min-h-0 w-[39%] min-w-[240px] max-w-[300px] shrink-0 flex-col border-r border-hairline bg-editor-chrome">
-        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3">
+        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3 focus-within:inset-ring-1 focus-within:inset-ring-accent">
           <IconSearch size={14} className="shrink-0 text-ink-2" />
           <input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t('ext.search')}
             placeholder={t('ext.search')} spellCheck={false}
@@ -737,7 +737,7 @@ export function QuickSkillsPopover({
       }
     }} className="@container flex h-[min(410px,calc(100dvh-12rem))] w-[min(660px,100%,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-editor-hairline bg-elevated shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
       {picker && (
-        <div className="flex h-9 shrink-0 items-center gap-2 px-3">
+        <div className="flex h-9 shrink-0 items-center gap-2 px-3 focus-within:inset-ring-1 focus-within:inset-ring-accent">
           <IconSearch size={14} className="shrink-0 text-ink-3" />
           <input
             autoFocus

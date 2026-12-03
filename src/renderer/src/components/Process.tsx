@@ -69,7 +69,7 @@ export function ThinkingCard({ t: th, live }: { t: Thinking; live: boolean }) {
             {text}
           </div>
         ) : (
-          <div className="mt-1 text-[11.5px] text-ink-3/80">{t('proc.hiddenThinking')}</div>
+          <div className="mt-1 text-[11.5px] text-ink-3">{t('proc.hiddenThinking')}</div>
         )}
       </div>
     )
@@ -92,7 +92,7 @@ export function ThinkingCard({ t: th, live }: { t: Thinking; live: boolean }) {
             <IconChevronDown size={12} className={`transition-transform ${open ? 'rotate-180' : ''}`} />
           </>
         ) : (
-          <span className="text-ink-3/70">{t('proc.hiddenShort')}</span>
+          <span className="text-ink-3">{t('proc.hiddenShort')}</span>
         )}
       </button>
       {open && text && (
@@ -243,7 +243,7 @@ export function DiffView({ diff }: { diff: string }) {
         {lines.map((l, i) => {
           if (l.startsWith('---') || l.startsWith('+++'))
             return (
-              <div key={i} className="px-3 text-ink-3/80">
+              <div key={i} className="px-3 text-ink-3">
                 {l}
               </div>
             )
@@ -450,7 +450,7 @@ export function UsageLine({ usage, ms, reasonix, costUsd }: { usage: Usage | nul
   if (cost !== null) parts.push(`$${cost < 0.01 ? cost.toFixed(reasonix ? 6 : 4) : cost.toFixed(3)}`)
   if (!parts.length) return null
   return (
-    <span className="text-[11px] text-ink-3/70 tabular-nums" title={t('proc.usageTip')}>
+    <span className="text-[11px] text-ink-3 tabular-nums" title={t('proc.usageTip')}>
       {parts.join(' · ')}
     </span>
   )

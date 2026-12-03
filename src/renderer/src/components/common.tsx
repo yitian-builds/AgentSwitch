@@ -122,11 +122,9 @@ export function Modal({
   backdropClose?: boolean
   native?: boolean
   surfaceClassName?: string
-  label?: string
   role?: 'dialog' | 'alertdialog'
-  ariaLabelledBy?: string
   ariaDescribedBy?: string
-}) {
+} & ({ label: string; ariaLabelledBy?: string } | { label?: string; ariaLabelledBy: string })) {
   // Always occupy the topmost layer so Esc / ⌘W never leak to dialogs or the window underneath.
   useLayer({ onEsc: escClose ? onClose : null, onClose: closeOnCmdW ? onClose : null })
   const dialog = useRef<HTMLDialogElement>(null)
@@ -145,7 +143,7 @@ export function Modal({
   const surface = 'min-w-0 max-h-[88vh] overflow-y-auto overscroll-contain ' + (surfaceClassName ?? 'rounded-xl border border-editor-hairline bg-elevated shadow-[0_24px_64px_rgba(0,0,0,0.18)]')
   if (native) {
     return (
-      <dialog ref={dialog} aria-label={label} aria-labelledby={ariaLabelledBy} aria-describedby={ariaDescribedBy}
+      <dialog ref={dialog} role={role} aria-label={label} aria-labelledby={ariaLabelledBy} aria-describedby={ariaDescribedBy}
         className={`no-drag fixed inset-0 m-auto ${widthClass} overflow-visible rounded-2xl bg-transparent text-ink backdrop:bg-(--scrim)`}
         style={widthStyle}
         onCancel={(event) => { event.preventDefault(); if (escClose) onClose() }}

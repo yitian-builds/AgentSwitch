@@ -380,7 +380,7 @@ export function SettingsDialog() {
                 onClick={() => go(id)}
                 aria-current={active ? 'true' : undefined}
                 className={`flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors ${
-                  active ? 'bg-info-soft font-semibold text-info' : searching && !n ? 'text-ink-3/70 hover:bg-black/[0.04]' : 'text-ink hover:bg-black/[0.04]'
+                  active ? 'bg-info-soft font-semibold text-info' : searching && !n ? 'text-ink-3 hover:bg-black/[0.04]' : 'text-ink hover:bg-black/[0.04]'
                 }`}
               >
                 <span aria-hidden className={`grid size-5 shrink-0 place-items-center rounded-[6px] ${active ? 'bg-info text-surface' : tone}`}>

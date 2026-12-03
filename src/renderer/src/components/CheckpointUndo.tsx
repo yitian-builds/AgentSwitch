@@ -97,8 +97,8 @@ export function CheckpointUndo({ threadId, turnId, status, busy, onChange }: {
         {t(finished ? 'checkpoint.undone' : 'checkpoint.undo')}
       </button>
       {plan && createPortal(
-        <Modal onClose={() => { if (!pending) setPlan(null) }} escClose={!pending} closeOnCmdW={!pending}>
-          <div role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} className="p-6">
+        <Modal ariaLabelledBy={titleId} ariaDescribedBy={descriptionId} onClose={() => { if (!pending) setPlan(null) }} escClose={!pending} closeOnCmdW={!pending}>
+          <div className="p-6">
             <h2 id={titleId} className="min-w-0 text-[18px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('checkpoint.undo')}</h2>
             <p id={descriptionId} className="mt-2 min-w-0 text-[14px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">
               {t('checkpoint.description')}

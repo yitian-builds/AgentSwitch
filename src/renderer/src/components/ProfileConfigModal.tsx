@@ -147,7 +147,7 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
   const mono = inputCls + ' font-mono text-[13px]'
 
   return (
-    <Modal onClose={onClose} width={640}>
+    <Modal label={profile.name} onClose={onClose} width={640}>
       <div className="flex items-center gap-3.5 border-b border-hairline px-7 py-5">
         <ProfileAvatar profile={profile} size={36} />
         <div className="min-w-0 flex-1">

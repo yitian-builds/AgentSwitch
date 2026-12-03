@@ -804,9 +804,9 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
               <IconSidebar size={16} strokeWidth={1.7} />
             </button>
           )}
-          <div className="min-w-0 truncate text-[14px] font-semibold whitespace-nowrap text-ink" title={thread?.title}>
+          <h1 className="min-w-0 truncate text-[14px] font-semibold whitespace-nowrap text-ink" title={thread?.title}>
             {thread && !thread.preview ? thread.title : t('nav.newChat')}
-          </div>
+          </h1>
           <div className="flex-1" />
           {synced && (
             <div key={synced.seq} className="pointer-events-none absolute inset-x-0 top-3.5 z-20 flex justify-center px-3"
@@ -1271,8 +1271,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
         />
       )}
       {git.pullConflict && (
-        <Modal onClose={git.dismissPullConflict} width={460}>
-          <div role="alertdialog" aria-label={t('git.errPullConflict')} className="space-y-3 p-6">
+        <Modal role="alertdialog" label={t('git.errPullConflict')} onClose={git.dismissPullConflict} width={460}>
+          <div className="space-y-3 p-6">
             <h2 className="text-[16px] font-semibold text-ink">{t('git.errPullConflict')}</h2>
             <p className="text-[13px] text-ink-2">{t('git.pullConflictDetail')}</p>
             <ul className="max-h-[38vh] space-y-1 overflow-y-auto rounded-lg bg-surface-2 p-3 font-mono text-[12px] text-ink">
@@ -1335,8 +1335,8 @@ function RewindDialog({
   const blockedRestore = restoreFiles && hasUnavailable
 
   return (
-    <Modal onClose={onClose} escClose={!loading} closeOnCmdW={!loading}>
-      <div className="p-6" role="dialog" aria-modal="true">
+    <Modal label={t('rewind.title')} onClose={onClose} escClose={!loading} closeOnCmdW={!loading}>
+      <div className="p-6">
         <h2 className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('rewind.title')}</h2>
         <p className="mt-2 min-w-0 text-[13.5px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">{t('rewind.desc', { n: turnsCount })}</p>
 
@@ -1995,7 +1995,7 @@ function ModelRow({ m, active, hot, onClick, onHover }: { m: { id: string; label
     >
       <span className="min-w-0 flex-1">
         <span className="block text-[14px] leading-5 break-words [overflow-wrap:anywhere] text-ink">{m.label}</span>
-        {m.label !== m.id && <span className="block truncate font-mono text-[10.5px] leading-4 text-ink-3/70">{m.id}</span>}
+        {m.label !== m.id && <span className="block truncate font-mono text-[10.5px] leading-4 text-ink-3">{m.id}</span>}
       </span>
       {active && <IconCheck size={15} className="shrink-0 text-accent" />}
     </button>
@@ -3215,7 +3215,7 @@ function Composer({
                 }
               }}
               placeholder={ghost ? suggestion! : driver ? t('wb.placeholder', { name: driver.name }) : t('wb.placeholderNone')}
-              className={`absolute inset-0 block h-full w-full resize-none overflow-y-auto overscroll-contain bg-transparent scroll-py-3 text-transparent caret-ink outline-none selection:bg-accent/25 ${editorText} ${ghost ? 'placeholder:text-ink-3/80' : 'placeholder:text-ink-3'}`}
+              className={`absolute inset-0 block h-full w-full resize-none overflow-y-auto overscroll-contain bg-transparent scroll-py-3 text-transparent caret-ink outline-none selection:bg-accent/25 ${editorText} placeholder:text-ink-3`}
             />
           </div>
 

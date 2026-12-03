@@ -1306,7 +1306,7 @@ export function EditorFileTree({
               <span>{t('editor.treeLoading')}</span>
             </div>
             {slowLoad && (
-              <span className="text-[10.5px] leading-snug text-ink-3/80">{t('editor.treeLoadingSlow')}</span>
+              <span className="text-[10.5px] leading-snug text-ink-3">{t('editor.treeLoadingSlow')}</span>
             )}
           </div>
         ) : rootStatus === 'loaded' && rootEntries.length === 0 && !rootError ? (

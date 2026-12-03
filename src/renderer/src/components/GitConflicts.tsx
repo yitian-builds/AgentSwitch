@@ -144,8 +144,8 @@ export function GitConflictModal({ dir, path, run, disabled, onClose }: {
     }
   }
   return (
-    <Modal onClose={close} width={780}>
-      <div role="dialog" aria-label={t('git.resolveConflict')} className="max-w-[94vw] space-y-3 p-5">
+    <Modal label={t('git.resolveConflict')} onClose={close} width={780}>
+      <div className="max-w-[94vw] space-y-3 p-5">
         <header className="space-y-1">
           <h2 className="text-[16px] font-semibold">{t('git.resolveConflict')}</h2>
           <p className="break-all font-mono text-[12px] text-ink-2">{path}</p>

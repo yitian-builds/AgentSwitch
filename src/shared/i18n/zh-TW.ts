@@ -62,6 +62,7 @@ export const zhTW: Dict = {
   'status.rateLimited': '限流',
 
   // ---- sidebar
+  'nav.sidebarWidth': '側邊欄寬度',
   'nav.resizeHint': '拖動調整寬度，按兩下恢復預設',
   'nav.newChat': '新增對話',
   'nav.tabThreads': '對話',
