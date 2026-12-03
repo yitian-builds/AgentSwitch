@@ -71,24 +71,29 @@ function fromActivity(thread: Thread | null, dir: string | null): FileChanges {
 }
 
 /**
- * Live changes of the chat's project folder: refreshed when a turn ends, the window regains
- * focus, the folder changes, or on demand.
+ * Live changes of the chat's project folder: strictly gated by panel visibility (`enabled`)
+ * so closed panels or unfocused windows never trigger background `git status` / `git diff` I/O.
  */
-export function useFileChanges(thread: Thread | null, dir: string | null, busy: boolean, split: boolean) {
+export function useFileChanges(thread: Thread | null, dir: string | null, busy: boolean, split: boolean, enabled = true) {
   const { toast } = useAppActions()
   const [snapshot, setSnapshot] = useState<{ dir: string; changes: FileChanges } | null>(null)
   const [loading, setLoading] = useState(false)
   const [failedDir, setFailedDir] = useState<string | null>(null)
   const seq = useRef(0)
+  const dirtyRef = useRef(false)
+  const lastFetchedDirRef = useRef<string | null>(null)
 
   const refresh = useCallback(() => {
     const n = ++seq.current
     setFailedDir(null)
+    dirtyRef.current = false
     if (!dir) {
+      lastFetchedDirRef.current = null
       setSnapshot(null)
       setLoading(false)
       return
     }
+    lastFetchedDirRef.current = dir
     setLoading(true)
     window.agentswitch.git
       .changes(dir, split)
@@ -102,18 +107,35 @@ export function useFileChanges(thread: Thread | null, dir: string | null, busy: 
   }, [dir, split, toast])
 
   useEffect(() => {
-    refresh()
-  }, [refresh])
-  // a turn just finished
+    if (!dir) {
+      lastFetchedDirRef.current = null
+      setSnapshot(null)
+      setLoading(false)
+      return
+    }
+    if (!enabled) {
+      seq.current++
+      setLoading(false)
+      if (lastFetchedDirRef.current !== dir) dirtyRef.current = true
+      return
+    }
+    if (lastFetchedDirRef.current !== dir || dirtyRef.current) {
+      refresh()
+    }
+    return () => {
+      seq.current++
+    }
+  }, [dir, enabled, refresh])
+
+  // A turn just finished: refresh immediately only if visible, otherwise mark dirty.
   const wasBusy = useRef(busy)
   useEffect(() => {
-    if (wasBusy.current && !busy) refresh()
+    if (wasBusy.current && !busy) {
+      if (enabled) refresh()
+      else dirtyRef.current = true
+    }
     wasBusy.current = busy
-  }, [busy, refresh])
-  useEffect(() => {
-    window.addEventListener('focus', refresh)
-    return () => window.removeEventListener('focus', refresh)
-  }, [refresh])
+  }, [busy, enabled, refresh])
 
   const git = snapshot?.dir === dir ? snapshot.changes : null
   const changes = !dir ? EMPTY : git?.repo ? git : git ? fromActivity(thread, dir) : null

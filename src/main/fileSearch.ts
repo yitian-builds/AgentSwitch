@@ -1,7 +1,6 @@
 import * as fs from 'node:fs'
 import { readFile, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { fdir } from 'fdir'
 import fuzzysort, { type SnapshotKey } from 'fuzzysort'
 import ignore from 'ignore'
 import type { FileSearchItem, FileSearchRequest, FileSearchResponse } from '@shared/types'
@@ -9,7 +8,12 @@ import { git, gitWorktree, isInside, parseStatus, visitGitRecords } from './gitO
 
 const TTL_MS = 30_000
 const MAX_FILES = 50_000
+const MAX_DEPTH = 20
 const MAX_CACHED_PROJECTS = 4
+const GIT_LIST_TIMEOUT_MS = 8_000
+const CRAWL_TIMEOUT_MS = 10_000
+const CRAWL_CONCURRENCY = 4
+
 const PRUNED_DIRS = new Set([
   'node_modules', '.git', '.svn', '.hg', 'dist', 'build', 'out', '.next', '.nuxt',
   '.cache', 'coverage', 'target', 'vendor', 'Pods', '.venv', 'venv', '__pycache__', '.gradle'
@@ -28,9 +32,20 @@ interface CacheEntry {
 
 const indexes = new Map<string, CacheEntry>()
 const slashPath = (path: string) => path.split(sep).join('/')
-const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
 
-async function gitFiles(cwd: string, root: string) {
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise
+  let timer: NodeJS.Timeout | undefined
+  return Promise.race([
+    promise.finally(() => { if (timer) clearTimeout(timer) }),
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+      timer.unref?.()
+    })
+  ])
+}
+
+async function gitFiles(cwd: string, root: string, signal?: AbortSignal) {
   const files = new Map<string, boolean>()
   let pending = ''
   let deleted = false
@@ -46,24 +61,30 @@ async function gitFiles(cwd: string, root: string) {
     return true
   }
 
-  const [status] = await Promise.all([
-    // -z makes porcelain paths root-relative, even when cwd is a subdirectory.
-    git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=no', '--no-renames', '--ignore-submodules=all', '--', '.']).catch(() => ''),
-    visitGitRecords(cwd, ['ls-files', '--cached', '--others', '--exclude-standard', '--deleted', '-t', '-z'], (record) => {
-      const path = record.slice(2)
-      if (path !== pending) {
-        if (!keepPending()) return false
-        pending = path
-        deleted = false
-        changed = false
-      }
-      // Git emits the cached/conflict record followed by removal for the same path.
-      // Group them before counting toward the cap. S entries are outside the sparse checkout.
-      deleted ||= record[0] === 'R' || record[0] === 'S'
-      changed ||= record[0] === '?' || record[0] === 'M'
-      return true
-    })
-  ])
+  const [status] = await withTimeout(
+    Promise.all([
+      // -z makes porcelain paths root-relative, even when cwd is a subdirectory.
+      git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=no', '--no-renames', '--ignore-submodules=all', '--', '.']).catch(() => ''),
+      visitGitRecords(cwd, ['ls-files', '--cached', '--others', '--exclude-standard', '--deleted', '-t', '-z'], (record) => {
+        if (signal?.aborted) return false
+        const path = record.slice(2)
+        if (path !== pending) {
+          if (!keepPending()) return false
+          pending = path
+          deleted = false
+          changed = false
+        }
+        // Git emits the cached/conflict record followed by removal for the same path.
+        // Group them before counting toward the cap. S entries are outside the sparse checkout.
+        deleted ||= record[0] === 'R' || record[0] === 'S'
+        changed ||= record[0] === '?' || record[0] === 'M'
+        return true
+      })
+    ]),
+    GIT_LIST_TIMEOUT_MS,
+    'Git file listing timed out.'
+  )
+  if (signal?.aborted) throw new Error('File search aborted.')
   if (!truncated) keepPending()
   const prefix = cwd === root ? '' : slashPath(relative(root, cwd)) + '/'
   for (const { path } of parseStatus(status)) {
@@ -90,82 +111,121 @@ function scopedIgnorePatterns(dir: string, text: string): string[] {
   return patterns
 }
 
-async function crawlFiles(cwd: string) {
-  const scopes = new Map<string, ReturnType<typeof ignore>>()
-  const ignored = (path: string, parent: string) => scopes.get(parent)?.ignores(path) ?? false
-
-  let count = 0
-  let rootError: NodeJS.ErrnoException | null = null
-  const readdir = (path: string, options: { withFileTypes: true }, done: (error: NodeJS.ErrnoException | null, entries: fs.Dirent[]) => void) => {
-    fs.readdir(path, options, (error, entries) => {
-      const dir = slashPath(relative(cwd, path))
-      if (error) {
-        if (!dir) rootError = error
-        return done(error, [])
-      }
-      if (count > MAX_FILES) return done(null, [])
-      const parent = dir ? scopes.get(parentOf(dir)) : undefined
-      const ready = (scope: ReturnType<typeof ignore> | undefined) => {
-        if (scope) scopes.set(dir, scope)
-        done(null, entries)
-      }
-      // Install this directory's rules before fdir evaluates its files or schedules children.
-      if (entries.some((entry) => entry.name === '.gitignore' && entry.isFile())) {
-        void readFile(join(path, '.gitignore'), 'utf8').then(
-          (rules) => {
-            // One root-relative matcher lets nested negations reopen a parent directory
-            // while retaining any ancestor rules that directly match its descendants.
-            const scope = ignore({ ignorecase: false })
-            if (parent) scope.add(parent)
-            ready(scope.add(dir ? scopedIgnorePatterns(dir, rules) : rules))
-          },
-          () => ready(parent)
-        )
-      } else ready(parent)
+function readdirWithTypes(dir: string): Promise<fs.Dirent[]> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    fs.readdir(dir, { withFileTypes: true }, (error, entries) => {
+      if (error) rejectPromise(error)
+      else resolvePromise(entries)
     })
-  }
-  const paths = await new fdir({
-    // fdir's asynchronous walker always calls the Dirent overload.
-    fs: { ...fs, readdir: readdir as typeof fs.readdir }
   })
-    .withPathSeparator('/')
-    .withRelativePaths()
-    .withMaxFiles(MAX_FILES + 1)
-    .exclude((name, path) => {
-      if (count > MAX_FILES || PRUNED_DIRS.has(name)) return true
-      const relPath = slashPath(relative(cwd, path))
-      return ignored(relPath + '/', parentOf(relPath))
-    })
-    .filter((path) => {
-      if (count > MAX_FILES) return false
-      if (ignored(path, parentOf(path))) return false
-      count++
-      return true
-    })
-    .crawl(cwd)
-    .withPromise()
+}
 
+async function crawlFiles(cwd: string, signal?: AbortSignal) {
+  const files = new Map<string, boolean>()
+  let truncated = false
+  let rootError: NodeJS.ErrnoException | null = null
+
+  type QueueItem = { absDir: string; relDir: string; depth: number; parentScope?: ReturnType<typeof ignore> }
+  const queue: QueueItem[] = [{ absDir: cwd, relDir: '', depth: 0 }]
+
+  const processDir = async (item: QueueItem): Promise<void> => {
+    if (signal?.aborted || truncated) return
+    let entries: fs.Dirent[]
+    try {
+      entries = await readdirWithTypes(item.absDir)
+    } catch (error) {
+      if (!item.relDir) rootError = error as NodeJS.ErrnoException
+      return
+    }
+    if (signal?.aborted || truncated) return
+
+    let scope = item.parentScope
+    if (entries.some((entry) => entry.name === '.gitignore' && entry.isFile())) {
+      const rules = await readFile(join(item.absDir, '.gitignore'), 'utf8').catch(() => null)
+      if (rules !== null) {
+        const nextScope = ignore({ ignorecase: false })
+        if (item.parentScope) nextScope.add(item.parentScope)
+        nextScope.add(item.relDir ? scopedIgnorePatterns(item.relDir, rules) : rules)
+        scope = nextScope
+      }
+    }
+    if (signal?.aborted || truncated) return
+
+    for (const entry of entries) {
+      if (signal?.aborted) return
+      const name = entry.name
+      if (!name) continue
+      const relPath = item.relDir ? `${item.relDir}/${name}` : name
+
+      if (typeof entry.isDirectory === 'function' && entry.isDirectory()) {
+        if (PRUNED_DIRS.has(name)) continue
+        if (item.depth + 1 > MAX_DEPTH) continue
+        if (scope?.ignores(`${relPath}/`)) continue
+        queue.push({ absDir: join(item.absDir, name), relDir: relPath, depth: item.depth + 1, parentScope: scope })
+      } else if (typeof entry.isFile === 'function' && entry.isFile()) {
+        if (scope?.ignores(relPath)) continue
+        if (files.size >= MAX_FILES) {
+          truncated = true
+          return
+        }
+        files.set(relPath, false)
+      }
+    }
+  }
+
+  let active = 0
+  await new Promise<void>((resolveAll) => {
+    const pump = () => {
+      if (signal?.aborted || truncated) {
+        if (active === 0) resolveAll()
+        return
+      }
+      while (active < CRAWL_CONCURRENCY && queue.length > 0 && !truncated && !signal?.aborted) {
+        const next = queue.shift()!
+        active++
+        void processDir(next).finally(() => {
+          active--
+          if ((queue.length === 0 && active === 0) || (active === 0 && (truncated || signal?.aborted))) {
+            resolveAll()
+          } else {
+            pump()
+          }
+        })
+      }
+      if (active === 0 && queue.length === 0) resolveAll()
+    }
+    pump()
+  })
+
+  if (signal?.aborted) throw new Error('File search aborted.')
   if (rootError) throw new Error('Project directory is unavailable.', { cause: rootError })
-  const truncated = paths.length > MAX_FILES
-  if (truncated) paths.pop()
-  return { files: new Map(paths.map((path) => [path, false])), truncated }
+  return { files, truncated }
 }
 
 async function buildIndex(cwd: string): Promise<FileIndex> {
-  const worktree = await gitWorktree(cwd)
-  const { files, truncated } = worktree ? await gitFiles(cwd, worktree.root) : await crawlFiles(cwd)
-  const ranked = Array.from(files, ([relPath, changed]) => {
-    const slash = relPath.lastIndexOf('/')
-    const item = { relPath, name: relPath.slice(slash + 1), dir: slash < 0 ? '' : relPath.slice(0, slash) }
-    return { item, changed, depth: relPath.split('/').length }
-  })
-  ranked.sort((a, b) => Number(b.changed) - Number(a.changed) || a.depth - b.depth
-    || (a.item.relPath < b.item.relPath ? -1 : Number(a.item.relPath > b.item.relPath)))
-  const defaults = ranked.map(({ item }) => item)
-  const names = fuzzysort.snapshot(defaults, { key: 'name' })
-  // Finalize the basename index on demand and cancel fuzzysort's deferred preparation.
-  fuzzysort.go('', names, { limit: 1 })
-  return { defaults, names, truncated }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), CRAWL_TIMEOUT_MS)
+  timer.unref?.()
+  try {
+    const worktree = await gitWorktree(cwd)
+    const { files, truncated } = worktree
+      ? await gitFiles(cwd, worktree.root, controller.signal)
+      : await crawlFiles(cwd, controller.signal)
+    const ranked = Array.from(files, ([relPath, changed]) => {
+      const slash = relPath.lastIndexOf('/')
+      const item = { relPath, name: relPath.slice(slash + 1), dir: slash < 0 ? '' : relPath.slice(0, slash) }
+      return { item, changed, depth: relPath.split('/').length }
+    })
+    ranked.sort((a, b) => Number(b.changed) - Number(a.changed) || a.depth - b.depth
+      || (a.item.relPath < b.item.relPath ? -1 : Number(a.item.relPath > b.item.relPath)))
+    const defaults = ranked.map(({ item }) => item)
+    const names = fuzzysort.snapshot(defaults, { key: 'name' })
+    // Finalize the basename index on demand and cancel fuzzysort's deferred preparation.
+    fuzzysort.go('', names, { limit: 1 })
+    return { defaults, names, truncated }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function getIndex(cwd: string, refresh: boolean): Promise<FileIndex> {

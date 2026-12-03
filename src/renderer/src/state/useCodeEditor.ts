@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { isPreviewableEditorImage, type EditorEol, type EditorErrorCode, type EditorFileChangedEvent, type EditorReadResult, type EditorSaveResult } from '@shared/editor'
+import {
+  isPreviewableEditorImage,
+  type EditorEol,
+  type EditorErrorCode,
+  type EditorReadResult,
+  type EditorSaveResult,
+  type EditorStatResult,
+  type WorkspaceFsChangedEvent
+} from '@shared/editor'
+import { normalizedFilePathKey } from '@shared/fileResolve'
 import {
   applyAcceptDiskVersion,
   applyKeepMineSaved,
@@ -11,11 +20,17 @@ import {
 } from '../lib/editorDiffState'
 import {
   loadWorkspaceEditorState,
-  resolveRestoredWorkspaceTabs,
   saveWorkspaceEditorState
 } from '../lib/editorPersistence'
 import { t } from '../state/i18n'
 import { useAppActions } from './AppContext'
+import {
+  evictCleanTabsLru,
+  isWorkspacePanelActive,
+  MAX_LOADED_CLEAN_TABS,
+  normalizeProjectId,
+  useWindowActive
+} from './workspaceIoGate'
 
 export type EditorViewMode = 'source' | 'preview'
 
@@ -25,7 +40,8 @@ export interface EditorTab {
   realPath: string | null
   workspaceDir: string | null
   name: string
-  status: 'loading' | 'ready' | 'image' | 'error'
+  /** 'unloaded': lightweight metadata only (restored or LRU-evicted); loads on demand when active. */
+  status: 'unloaded' | 'loading' | 'ready' | 'image' | 'error'
   viewMode: EditorViewMode
   content: string
   savedContent: string
@@ -40,6 +56,8 @@ export interface EditorTab {
   diffMode: EditorDiffMode
   diskContent: string | null
   loadingDiff: boolean
+  lastAccessedAt: number
+  allowLarge?: boolean
   error?: {
     code: EditorErrorCode
     message: string
@@ -60,14 +78,14 @@ function fileNameOf(filePath: string): string {
   return parts[parts.length - 1] || filePath
 }
 
-function makeLoadingTab(path: string, workspaceDir: string | null): EditorTab {
+function makeTab(path: string, workspaceDir: string | null, status: 'unloaded' | 'loading'): EditorTab {
   return {
     id: path,
     path,
     realPath: null,
     workspaceDir,
     name: fileNameOf(path),
-    status: 'loading',
+    status,
     viewMode: /\.svg$/i.test(path) ? 'preview' : 'source',
     content: '',
     savedContent: '',
@@ -81,17 +99,40 @@ function makeLoadingTab(path: string, workspaceDir: string | null): EditorTab {
     conflictMtimeMs: null,
     diffMode: 'none',
     diskContent: null,
+    loadingDiff: false,
+    lastAccessedAt: Date.now()
+  }
+}
+
+function evictTabBody(tab: EditorTab): EditorTab {
+  return {
+    ...exitDiffState(tab),
+    status: 'unloaded',
+    content: '',
+    savedContent: '',
+    diskContent: null,
     loadingDiff: false
   }
 }
 
+function relPathWithin(filePath: string, rootDir: string | null): string | null {
+  if (!rootDir) return null
+  const normFile = filePath.replace(/\\/g, '/')
+  const normRoot = rootDir.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (!normFile.startsWith(normRoot + '/')) return null
+  return normFile.slice(normRoot.length + 1)
+}
+
 export function useCodeEditor(projectDir: string | null) {
   const { toast } = useAppActions()
+  const windowActive = useWindowActive()
   const [tabs, setTabs] = useState<EditorTab[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   const [focusToken, setFocusToken] = useState(0)
   const [pendingClose, setPendingClose] = useState<PendingClosePrompt | null>(null)
+
+  const panelActive = isWorkspacePanelActive(projectDir, projectDir, open, windowActive)
 
   const tabsRef = useRef<EditorTab[]>(tabs)
   tabsRef.current = tabs
@@ -99,41 +140,16 @@ export function useCodeEditor(projectDir: string | null) {
   activeIdRef.current = activeId
   const openRef = useRef<boolean>(open)
   openRef.current = open
-  const watchedPathsRef = useRef(new Map<string, symbol>())
+  const panelActiveRef = useRef<boolean>(panelActive)
+  panelActiveRef.current = panelActive
+  const projectDirRef = useRef<string | null>(projectDir)
+  projectDirRef.current = projectDir
+
+  const generationIdRef = useRef(0)
   const readsByTab = useRef(new Map<string, symbol>())
   const prevProjectDirRef = useRef<string | null | undefined>(undefined)
   const restoredWorkspaceRef = useRef<string | null>(null)
-  const restoreSeqRef = useRef(0)
-
-  const watchPath = useCallback((path: string, workspaceDir: string | null) => {
-    if (watchedPathsRef.current.has(path)) return
-    const request = Symbol()
-    watchedPathsRef.current.set(path, request)
-    const forgetFailedWatch = () => {
-      if (watchedPathsRef.current.get(path) === request) watchedPathsRef.current.delete(path)
-    }
-    void window.agentswitch.editor.watchFile({ path, workspaceDir }).then((res) => {
-      if (!res.ok) forgetFailedWatch()
-    }).catch(forgetFailedWatch)
-  }, [])
-
-  const unwatchPath = useCallback((path: string) => {
-    if (!watchedPathsRef.current.delete(path)) return
-    void window.agentswitch.editor.unwatchFile(path).catch(() => {})
-  }, [])
-
-  // Cleanup all active watchers on unmount.
-  useEffect(() => {
-    const watched = watchedPathsRef.current
-    const reads = readsByTab.current
-    return () => {
-      reads.clear()
-      for (const path of watched.keys()) {
-        void window.agentswitch.editor.unwatchFile(path).catch(() => {})
-      }
-      watched.clear()
-    }
-  }, [])
+  const workspaceCacheRef = useRef(new Map<string, { tabs: EditorTab[]; activeId: string | null }>())
 
   const removeTabsNow = useCallback((ids: string[], closePanelWhenEmpty = false) => {
     const removeSet = new Set(ids)
@@ -141,7 +157,6 @@ export function useCodeEditor(projectDir: string | null) {
     for (const tab of current) {
       if (removeSet.has(tab.id)) {
         readsByTab.current.delete(tab.id)
-        unwatchPath(tab.path)
       }
     }
     const next = current.filter((tab) => !removeSet.has(tab.id))
@@ -158,47 +173,209 @@ export function useCodeEditor(projectDir: string | null) {
       const fallback = next[Math.min(Math.max(closedIdx, 0), next.length - 1)]
       setActiveId(fallback?.id ?? null)
     }
-  }, [unwatchPath])
+  }, [])
 
-  const loadTabContent = useCallback(async (
+  const applyLru = useCallback((list: EditorTab[], currentActiveId: string | null): EditorTab[] => {
+    return evictCleanTabsLru(list, currentActiveId, isTabDirty, evictTabBody, MAX_LOADED_CLEAN_TABS)
+  }, [])
+
+  /**
+   * Stat-first on-demand loader for the currently active tab ONLY.
+   * 1. Calls `editor.statFile` first (cheap metadata check).
+   * 2. Enforces 2MB size guard unless `allowLarge` is explicitly confirmed by the user.
+   * 3. If content is already loaded and `{ mtimeMs, size }` match, skips `readFile` completely.
+   * 4. If the tab has unsaved local edits (`isTabDirty`) and disk changed, surfaces a non-blocking
+   *    conflict banner instead of overwriting the user's draft.
+   */
+  const syncTabFromDisk = useCallback(async (
     tabId: string,
-    path: string,
-    workspaceDir: string | null,
-    silentReload = false,
-    skipIfMissing = false
+    opts: { forceRead?: boolean; allowLarge?: boolean; silentReload?: boolean; skipIfMissing?: boolean } = {}
   ) => {
+    const tab = tabsRef.current.find((item) => item.id === tabId)
+    if (!tab) return
+    // Enforce I/O gate: never perform background disk reads when the panel is inactive or for non-active tabs.
+    if (!panelActiveRef.current && !opts.forceRead) return
+    if (activeIdRef.current && activeIdRef.current !== tabId && !opts.forceRead) return
+
+    const expectedGen = generationIdRef.current
     const request = Symbol()
     readsByTab.current.set(tabId, request)
-    const res: EditorReadResult = await window.agentswitch.editor.readFile({ path, workspaceDir }).catch((err: unknown): EditorReadResult => ({
+    const isStale = () => generationIdRef.current !== expectedGen || readsByTab.current.get(tabId) !== request
+
+    const allowLarge = opts.allowLarge ?? tab.allowLarge ?? false
+
+    // Step 1: Cheap `fs.stat` pre-check (if available; fallback directly to readFile in older mocks).
+    const statFn = window.agentswitch.editor.statFile
+    if (typeof statFn === 'function') {
+      const statRes: EditorStatResult = await statFn({ path: tab.path, workspaceDir: tab.workspaceDir }).catch((err: unknown): EditorStatResult => ({
+        ok: false,
+        code: 'IO_ERROR',
+        message: err instanceof Error ? err.message : String(err)
+      }))
+      if (isStale()) return
+
+      if (!statRes.ok) {
+        const failed = statRes
+        readsByTab.current.delete(tabId)
+        if (opts.skipIfMissing && (failed.code === 'NOT_FOUND' || failed.code === 'OUT_OF_BOUNDS')) {
+          removeTabsNow([tabId], false)
+          return
+        }
+        const deleted = failed.code === 'NOT_FOUND'
+        setTabs((prev) => prev.map((item) => {
+          if (item.id !== tabId) return item
+          if ((opts.silentReload || item.status === 'ready' || item.status === 'image') && deleted) {
+            return {
+              ...item,
+              externalChange: 'deleted',
+              syncVersion: item.viewMode === 'preview' ? item.syncVersion + 1 : item.syncVersion
+            }
+          }
+          return {
+            ...item,
+            realPath: failed.realPath ?? item.realPath,
+            status: 'error',
+            externalChange: null,
+            conflictMtimeMs: null,
+            diffMode: 'none',
+            diskContent: null,
+            loadingDiff: false,
+            error: { code: failed.code, message: failed.message, size: failed.size }
+          }
+        }))
+        return
+      }
+
+      const st = statRes
+
+      // Previewable image check without readFile
+      if (st.isBinary && isPreviewableEditorImage(st.realPath)) {
+        readsByTab.current.delete(tabId)
+        setTabs((prev) => applyLru(prev.map((item) => {
+          if (item.id !== tabId) return item
+          const changed = item.status !== 'image' || item.mtimeMs !== st.mtimeMs || item.size !== st.size
+          return {
+            ...exitDiffState(item),
+            status: 'image',
+            viewMode: 'preview',
+            realPath: st.realPath,
+            mtimeMs: st.mtimeMs,
+            size: st.size,
+            syncVersion: changed ? item.syncVersion + 1 : item.syncVersion,
+            externalChange: null,
+            conflictMtimeMs: null,
+            loadingDiff: false,
+            lastAccessedAt: Date.now(),
+            error: undefined
+          }
+        }), activeIdRef.current))
+        return
+      }
+
+      // Large file interception at stat stage (zero readFile!)
+      if (st.tooLarge && !allowLarge) {
+        readsByTab.current.delete(tabId)
+        setTabs((prev) => prev.map((item) => {
+          if (item.id !== tabId) return item
+          return {
+            ...item,
+            realPath: st.realPath,
+            status: 'error',
+            mtimeMs: st.mtimeMs,
+            size: st.size,
+            externalChange: null,
+            conflictMtimeMs: null,
+            diffMode: 'none',
+            diskContent: null,
+            loadingDiff: false,
+            lastAccessedAt: Date.now(),
+            error: { code: 'FILE_TOO_LARGE', message: 'File exceeds the editor size limit', size: st.size }
+          }
+        }))
+        return
+      }
+
+      // Binary non-image interception at stat stage
+      if (st.isBinary) {
+        readsByTab.current.delete(tabId)
+        setTabs((prev) => prev.map((item) => {
+          if (item.id !== tabId) return item
+          return {
+            ...item,
+            realPath: st.realPath,
+            status: 'error',
+            size: st.size,
+            externalChange: null,
+            conflictMtimeMs: null,
+            diffMode: 'none',
+            diskContent: null,
+            loadingDiff: false,
+            lastAccessedAt: Date.now(),
+            error: { code: 'BINARY_FILE', message: 'File is binary', size: st.size }
+          }
+        }))
+        return
+      }
+
+      const latest = tabsRef.current.find((item) => item.id === tabId)
+      if (!latest) return
+
+      // Fast path: already loaded and mtimeMs + size unchanged -> skip readFile completely!
+      if (!opts.forceRead && latest.status === 'ready' && latest.mtimeMs === st.mtimeMs && latest.size === st.size) {
+        readsByTab.current.delete(tabId)
+        setTabs((prev) => prev.map((item) => (item.id === tabId ? { ...item, lastAccessedAt: Date.now() } : item)))
+        return
+      }
+
+      // Unsaved edit protection: disk changed while user has unsaved edits -> never overwrite silently!
+      if (!opts.forceRead && (isTabDirty(latest) || latest.saving)) {
+        readsByTab.current.delete(tabId)
+        setTabs((prev) => prev.map((item) => (item.id === tabId ? {
+          ...item,
+          externalChange: 'modified',
+          conflictMtimeMs: st.mtimeMs
+        } : item)))
+        return
+      }
+    }
+
+    // Mark loading only if the tab does not currently have ready content on screen.
+    if (tab.status === 'unloaded' || tab.status === 'error') {
+      setTabs((prev) => prev.map((item) => (item.id === tabId ? { ...item, status: 'loading', error: undefined } : item)))
+    }
+
+    // Step 2: Read file content from disk
+    const res: EditorReadResult = await window.agentswitch.editor.readFile({
+      path: tab.path,
+      workspaceDir: tab.workspaceDir,
+      allowLarge
+    }).catch((err: unknown): EditorReadResult => ({
       ok: false,
       code: 'IO_ERROR',
       message: err instanceof Error ? err.message : String(err)
     }))
-    if (readsByTab.current.get(tabId) !== request) return
+    if (isStale()) return
     readsByTab.current.delete(tabId)
 
-    const image = !res.ok && res.code === 'BINARY_FILE' && isPreviewableEditorImage(res.realPath ?? path)
+    const image = !res.ok && res.code === 'BINARY_FILE' && isPreviewableEditorImage(res.realPath ?? tab.path)
     if (!res.ok && !image) {
-      if (skipIfMissing && (res.code === 'NOT_FOUND' || res.code === 'OUT_OF_BOUNDS')) {
-        removeTabsNow([tabId], true)
+      if (opts.skipIfMissing && (res.code === 'NOT_FOUND' || res.code === 'OUT_OF_BOUNDS')) {
+        removeTabsNow([tabId], false)
         return
       }
-      const current = tabsRef.current.find((tab) => tab.id === tabId)
       const deleted = res.code === 'NOT_FOUND'
-      const preserveWatch = silentReload && (deleted || (current && (current.saving || isTabDirty(current))))
-      if (!preserveWatch) unwatchPath(path)
-      setTabs((prev) => prev.map((tab) => {
-        if (tab.id !== tabId) return tab
-        if (silentReload && (deleted || isTabDirty(tab) || tab.saving)) {
+      setTabs((prev) => prev.map((item) => {
+        if (item.id !== tabId) return item
+        if (opts.silentReload && (deleted || isTabDirty(item) || item.saving)) {
           return {
-            ...tab,
+            ...item,
             externalChange: deleted ? 'deleted' : 'modified',
-            syncVersion: deleted && tab.viewMode === 'preview' ? tab.syncVersion + 1 : tab.syncVersion
+            syncVersion: deleted && item.viewMode === 'preview' ? item.syncVersion + 1 : item.syncVersion
           }
         }
         return {
-          ...tab,
-          realPath: res.realPath ?? tab.realPath,
+          ...item,
+          realPath: res.realPath ?? item.realPath,
           status: 'error',
           externalChange: null,
           conflictMtimeMs: null,
@@ -212,10 +389,9 @@ export function useCodeEditor(projectDir: string | null) {
     }
 
     // Deduplicate if another tab already holds the same canonical realPath (e.g. symlink).
-    const existingDuplicate = res.realPath && tabsRef.current.find((tab) => tab.id !== tabId && tab.realPath === res.realPath)
+    const existingDuplicate = res.realPath && tabsRef.current.find((item) => item.id !== tabId && item.realPath === res.realPath)
     if (existingDuplicate) {
-      unwatchPath(path)
-      setTabs((prev) => prev.filter((tab) => tab.id !== tabId))
+      setTabs((prev) => prev.filter((item) => item.id !== tabId))
       if (activeIdRef.current === tabId) {
         setActiveId(existingDuplicate.id)
         setFocusToken((n) => n + 1)
@@ -223,44 +399,103 @@ export function useCodeEditor(projectDir: string | null) {
       return
     }
 
-    setTabs((prev) => prev.map((tab) => {
-      if (tab.id !== tabId) return tab
+    setTabs((prev) => applyLru(prev.map((item) => {
+      if (item.id !== tabId) return item
       // If a silent reload raced with the user typing, avoid clobbering their draft.
-      if (silentReload && (isTabDirty(tab) || tab.saving)) {
-        return { ...tab, externalChange: 'modified' }
+      if (opts.silentReload && !opts.forceRead && (isTabDirty(item) || item.saving)) {
+        return { ...item, externalChange: 'modified' }
       }
       if (!res.ok) {
         return {
-          ...exitDiffState(tab),
+          ...exitDiffState(item),
           status: 'image',
           viewMode: 'preview',
           realPath: res.realPath ?? null,
           size: res.size ?? 0,
-          syncVersion: tab.syncVersion + 1,
+          syncVersion: item.syncVersion + 1,
           externalChange: null,
           conflictMtimeMs: null,
           loadingDiff: false,
+          lastAccessedAt: Date.now(),
           error: undefined
         }
       }
       return {
-        ...applyAcceptDiskVersion(tab, {
+        ...applyAcceptDiskVersion(item, {
           content: res.content,
           mtimeMs: res.mtimeMs,
           size: res.size
         }),
         realPath: res.realPath,
-        viewMode: tab.status === 'loading' || tab.status === 'image'
+        viewMode: item.status === 'loading' || item.status === 'unloaded' || item.status === 'image'
           ? (/\.svg$/i.test(res.realPath) ? 'preview' : 'source')
-          : tab.viewMode,
+          : item.viewMode,
         eol: res.eol,
         language: res.language,
         loadingDiff: false,
+        lastAccessedAt: Date.now(),
+        allowLarge,
         error: undefined
       }
-    }))
-    watchPath(path, workspaceDir)
-  }, [removeTabsNow, unwatchPath, watchPath])
+    }), activeIdRef.current))
+  }, [applyLru, removeTabsNow])
+
+  // Global single-active native workspace watcher: mounted ONLY when panelActive && projectDir.
+  useEffect(() => {
+    const gen = ++generationIdRef.current
+    readsByTab.current.clear()
+
+    if (!panelActive || !projectDir) {
+      void window.agentswitch.editor.unwatchWorkspace?.(gen).catch(() => {})
+      return
+    }
+
+    void window.agentswitch.editor.watchWorkspace?.({ workspaceDir: projectDir, generationId: gen }).catch(() => {})
+    return () => {
+      const nextGen = ++generationIdRef.current
+      readsByTab.current.clear()
+      void window.agentswitch.editor.unwatchWorkspace?.(nextGen).catch(() => {})
+    }
+  }, [panelActive, projectDir])
+
+  // When panel becomes active or active tab changes, stat-check ONLY the single active tab.
+  const activeTabId = activeId ?? tabs[0]?.id ?? null
+  useEffect(() => {
+    if (!panelActive || !activeTabId) return
+    const tab = tabsRef.current.find((item) => item.id === activeTabId)
+    if (!tab) return
+    void syncTabFromDisk(tab.id, {
+      silentReload: tab.status === 'ready' || tab.status === 'image',
+      skipIfMissing: tab.status === 'unloaded'
+    })
+  }, [panelActive, activeTabId, projectDir, syncTabFromDisk])
+
+  // Subscribe to single-active workspace watcher events for the active tab ONLY.
+  useEffect(() => {
+    if (!panelActive || !projectDir) return
+    const onWorkspaceChanged = window.agentswitch.editor.onWorkspaceChanged
+    if (typeof onWorkspaceChanged !== 'function') return
+
+    return onWorkspaceChanged((event: WorkspaceFsChangedEvent) => {
+      if (!panelActiveRef.current) return
+      if (event.generationId !== generationIdRef.current) return
+      if (normalizeProjectId(event.workspaceDir) !== normalizeProjectId(projectDirRef.current)) return
+
+      const currentActiveId = activeIdRef.current
+      if (!currentActiveId) return
+      const active = tabsRef.current.find((tab) => tab.id === currentActiveId)
+      if (!active || active.status === 'unloaded') return
+
+      const rel = relPathWithin(active.realPath ?? active.path, event.realWorkspaceDir)
+        ?? relPathWithin(active.path, event.workspaceDir)
+      const hit = event.coarse || (rel !== null && event.changedRelPaths.some(
+        (changed) => normalizedFilePathKey(changed) === normalizedFilePathKey(rel)
+      ))
+      if (!hit) return
+
+      void syncTabFromDisk(active.id, { silentReload: true })
+    })
+  }, [panelActive, projectDir, syncTabFromDisk])
 
   const openFile = useCallback((path: string, workspaceOverride?: string | null) => {
     if (!path.trim()) return
@@ -271,24 +506,23 @@ export function useCodeEditor(projectDir: string | null) {
       setOpen(true)
       setActiveId(existing.id)
       setFocusToken((n) => n + 1)
-      if (existing.status === 'error') {
-        void loadTabContent(existing.id, existing.path, ws)
+      if (panelActiveRef.current && (existing.status === 'error' || existing.status === 'unloaded')) {
+        void syncTabFromDisk(existing.id)
       }
       return
     }
 
-    const newTab = makeLoadingTab(path, ws)
+    const newTab = makeTab(path, ws, 'unloaded')
     setTabs((prev) => [...prev, newTab])
     setActiveId(newTab.id)
     setOpen(true)
     setFocusToken((n) => n + 1)
-    void loadTabContent(newTab.id, path, ws)
-  }, [projectDir, loadTabContent])
+  }, [projectDir, syncTabFromDisk])
 
   const updateContent = useCallback((tabId: string, nextContent: string) => {
     setTabs((prev) => prev.map((tab) => {
       if (tab.id !== tabId || tab.content === nextContent) return tab
-      return { ...tab, content: nextContent }
+      return { ...tab, content: nextContent, lastAccessedAt: Date.now() }
     }))
   }, [])
 
@@ -336,6 +570,7 @@ export function useCodeEditor(projectDir: string | null) {
           size: res.size
         }),
         saving: false,
+        lastAccessedAt: Date.now(),
         syncVersion: /\.svg$/i.test(item.realPath ?? item.path) ? item.syncVersion + 1 : item.syncVersion
       }
     }))
@@ -343,17 +578,23 @@ export function useCodeEditor(projectDir: string | null) {
   }, [toast])
 
   const reloadTab = useCallback((tabId: string) => {
-    const tab = tabsRef.current.find((item) => item.id === tabId)
-    if (!tab) return
-    void loadTabContent(tab.id, tab.path, tab.workspaceDir, false)
-  }, [loadTabContent])
+    void syncTabFromDisk(tabId, { forceRead: true })
+  }, [syncTabFromDisk])
+
+  const forceLoadLargeTab = useCallback((tabId: string) => {
+    void syncTabFromDisk(tabId, { forceRead: true, allowLarge: true })
+  }, [syncTabFromDisk])
 
   const setTabViewMode = useCallback((tabId: string, viewMode: EditorViewMode) => {
     setTabs((prev) => prev.map((tab) => tab.id === tabId && tab.status === 'ready' ? { ...tab, viewMode } : tab))
   }, [])
 
   const dismissExternalChange = useCallback((tabId: string) => {
-    setTabs((prev) => prev.map((item) => (item.id === tabId ? { ...item, externalChange: null } : item)))
+    setTabs((prev) => prev.map((item) => (item.id === tabId ? {
+      ...item,
+      externalChange: null,
+      conflictMtimeMs: null
+    } : item)))
   }, [])
 
   const openConflictDiff = useCallback(async (tabId: string) => {
@@ -362,7 +603,8 @@ export function useCodeEditor(projectDir: string | null) {
     setTabs((prev) => prev.map((item) => (item.id === tabId ? { ...item, loadingDiff: true } : item)))
     const res: EditorReadResult = await window.agentswitch.editor.readFile({
       path: tab.path,
-      workspaceDir: tab.workspaceDir
+      workspaceDir: tab.workspaceDir,
+      allowLarge: tab.allowLarge
     }).catch((err: unknown): EditorReadResult => ({
       ok: false,
       code: 'IO_ERROR',
@@ -408,43 +650,29 @@ export function useCodeEditor(projectDir: string | null) {
     }
   }, [])
 
-  // Subscribe to main-process file watcher notifications.
-  useEffect(() => {
-    return window.agentswitch.editor.onFileChanged((event: EditorFileChangedEvent) => {
-      const matched = tabsRef.current.filter((tab) =>
-        tab.path === event.path || (tab.realPath && tab.realPath === event.realPath)
-      )
-      for (const tab of matched) {
-        if (event.deleted) {
-          setTabs((prev) => prev.map((item) => item.id === tab.id ? {
-            ...item, externalChange: 'deleted', syncVersion: item.viewMode === 'preview' ? item.syncVersion + 1 : item.syncVersion
-          } : item))
-          continue
-        }
-        if (tab.status !== 'ready' && tab.status !== 'image') continue
-        if (!isTabDirty(tab) && !tab.saving) {
-          void loadTabContent(tab.id, tab.path, tab.workspaceDir, true)
-        } else {
-          setTabs((prev) => prev.map((item) => (item.id === tab.id ? { ...item, externalChange: 'modified' } : item)))
-          // If the user already has conflict diff open, refresh diskContent live too.
-          if (tab.diffMode === 'conflict') {
-            void openConflictDiff(tab.id)
-          }
-        }
-      }
-    })
-  }, [loadTabContent, openConflictDiff])
-
-  // Restore saved workspace tabs cleanly (skipping deleted files) and handle workspace switches.
+  // Handle workspace switching with zero background disk I/O:
+  // - Outgoing project's tabs (including unsaved drafts!) are parked in memory (`workspaceCacheRef`).
+  // - Incoming project restores from memory or from localStorage as lightweight `'unloaded'` tabs;
+  //   only the single active tab will stat/load when `panelActive === true`.
   useEffect(() => {
     const prev = prevProjectDirRef.current
     if (prev === projectDir) return
     prevProjectDirRef.current = projectDir
 
-    // Persist outgoing workspace before switching away.
+    // Cancel any in-flight reads from the previous workspace immediately.
+    generationIdRef.current += 1
+    readsByTab.current.clear()
+
     if (prev && restoredWorkspaceRef.current === prev) {
+      const prevKey = normalizeProjectId(prev)
       const prevTabs = tabsRef.current.filter((tab) => tab.workspaceDir === prev)
       const prevActive = prevTabs.find((tab) => tab.id === activeIdRef.current)
+      if (prevKey) {
+        workspaceCacheRef.current.set(prevKey, {
+          tabs: prevTabs,
+          activeId: prevActive?.id ?? prevTabs[0]?.id ?? null
+        })
+      }
       saveWorkspaceEditorState(prev, {
         tabs: prevTabs.map((tab) => tab.path),
         activePath: prevActive?.path ?? prevTabs[0]?.path ?? null,
@@ -452,70 +680,44 @@ export function useCodeEditor(projectDir: string | null) {
       })
     }
 
-    // Close clean tabs from the previous workspace; prompt for dirty ones.
-    let hasDirtyStale = false
-    if (prev !== undefined) {
-      const stale = tabsRef.current.filter((tab) => tab.workspaceDir !== projectDir)
-      if (stale.length) {
-        const cleanIds = stale.filter((tab) => !isTabDirty(tab)).map((tab) => tab.id)
-        const dirtyTabs = stale.filter(isTabDirty)
-        hasDirtyStale = dirtyTabs.length > 0
-        if (cleanIds.length) removeTabsNow(cleanIds, !hasDirtyStale)
-        if (dirtyTabs.length) {
-          setOpen(true)
-          setPendingClose({
-            kind: 'workspace',
-            tabIds: dirtyTabs.map((tab) => tab.id),
-            names: dirtyTabs.map((tab) => tab.name)
-          })
-        }
-      }
-      if (!hasDirtyStale) {
-        setOpen(false)
-      }
-    }
-
     restoredWorkspaceRef.current = null
-    const seq = ++restoreSeqRef.current
-    if (!projectDir) return
+    setPendingClose(null)
 
-    const saved = loadWorkspaceEditorState(projectDir)
-    if (!saved || !saved.tabs.length) {
-      restoredWorkspaceRef.current = projectDir
-      if (saved?.open) setOpen(true)
+    if (!projectDir) {
+      setTabs([])
+      setActiveId(null)
+      setOpen(false)
       return
     }
 
-    const restore = async () => {
-      const existingMap = await window.agentswitch.sys.pathsExist(saved.tabs).catch(() => {
-        const fallback: Record<string, boolean> = {}
-        for (const p of saved.tabs) fallback[p] = true
-        return fallback
-      })
-      if (restoreSeqRef.current !== seq) return
-      const resolved = resolveRestoredWorkspaceTabs(saved, existingMap)
-      restoredWorkspaceRef.current = projectDir
-      if (!resolved.tabs.length) {
-        saveWorkspaceEditorState(projectDir, { tabs: [], activePath: null, open: false })
-        return
-      }
-      const existingIds = new Set(tabsRef.current.map((tab) => tab.path))
-      const toCreate = resolved.tabs.filter((p) => !existingIds.has(p)).map((p) => makeLoadingTab(p, projectDir))
-      if (toCreate.length) {
-        setTabs((cur) => [...cur, ...toCreate])
-      }
-      if (!hasDirtyStale && resolved.activePath) {
-        setActiveId(resolved.activePath)
-      }
-      if (resolved.open) {
-        setOpen(true)
-      }
-      for (const tab of toCreate) {
-        void loadTabContent(tab.id, tab.path, projectDir, false, true)
-      }
+    const nextKey = normalizeProjectId(projectDir)
+    const cached = nextKey ? workspaceCacheRef.current.get(nextKey) : undefined
+    const saved = loadWorkspaceEditorState(projectDir)
+    restoredWorkspaceRef.current = projectDir
+
+    if (cached) {
+      setTabs(cached.tabs)
+      setActiveId(cached.activeId ?? cached.tabs[0]?.id ?? null)
+      setOpen(saved?.open ?? openRef.current)
+      return
     }
-    void restore()
-  }, [projectDir, loadTabContent, removeTabsNow])
+
+    if (!saved || !saved.tabs.length) {
+      setTabs([])
+      setActiveId(null)
+      setOpen(saved?.open === true)
+      return
+    }
+
+    // Restore as lightweight 'unloaded' metadata entries — zero disk I/O until active & panel open!
+    const restoredTabs = saved.tabs.map((p) => makeTab(p, projectDir, 'unloaded'))
+    const restoredActive = saved.activePath && saved.tabs.includes(saved.activePath)
+      ? saved.activePath
+      : restoredTabs[0]?.id ?? null
+    setTabs(restoredTabs)
+    setActiveId(restoredActive)
+    setOpen(saved.open)
+  }, [projectDir])
 
   // Persist current workspace's tabs & open state whenever they change.
   useEffect(() => {
@@ -595,6 +797,7 @@ export function useCodeEditor(projectDir: string | null) {
     tabs,
     activeTab,
     open,
+    panelActive,
     focusToken,
     pendingClose,
     setOpen,
@@ -607,6 +810,7 @@ export function useCodeEditor(projectDir: string | null) {
     updateContent,
     saveTab,
     reloadTab,
+    forceLoadLargeTab,
     dismissExternalChange,
     openConflictDiff,
     toggleUnsavedDiff,

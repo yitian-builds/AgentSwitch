@@ -1720,6 +1720,7 @@ export const ja: Dict = {
   'editor.quickOpenPlaceholder': 'ファイル名を入力してエディタで開く… (⌘P)',
   'editor.errTooLargeTitle': 'ファイルが大きすぎるため編集できません',
   'editor.errTooLargeDesc': 'ファイルサイズは {size} で、2 MB の上限を超えています。外部エディタで開いてください。',
+  'editor.loadLargeAnyway': '強制的に読み込む',
   'editor.errBinaryTitle': 'バイナリファイルはテキスト編集できません',
   'editor.errBinaryDesc': '内蔵エディタはソースコードとプレーンテキスト設定ファイルのみ対応しています。',
   'editor.errOutOfBoundsTitle': 'ワークスペース外のファイルにはアクセスできません',

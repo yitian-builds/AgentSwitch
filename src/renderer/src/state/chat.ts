@@ -13,6 +13,7 @@ import { toTranscript } from '@shared/transcript'
 import { addPermission, isPendingPermission, reconcilePermissions, resolvePermission } from './permissionState'
 import { dequeueMessage, enqueueMessage, shouldAutoSendQueued } from './messageQueue'
 import { clearThreadTurnBookmarks } from '../lib/turnNavigator'
+import { markProjectDirty } from './workspaceIoGate'
 
 /**
  * Threads: one unified multi-model conversation each. Module-level store (survives page
@@ -705,6 +706,11 @@ function onEvent(e: ChatEvent) {
             return { ...m, thinking: { ...th, text: th.text + ev.delta, tokens: ev.tokens ?? th.tokens, timed: true } }
           }
           case 'activity': {
+            if (ev.type === 'write' && ev.status !== 'error') {
+              const th = state.threads.find((t) => t.id === e.threadId)
+              const dir = th?.workdir ?? th?.projectDir
+              if (dir) markProjectDirty(dir, ev.target)
+            }
             const a: Activity = { id: ev.id, type: ev.type, target: ev.target, status: ev.status, detail: ev.detail }
             const i = ev.id ? m.activity.findIndex((x) => x.id === ev.id) : -1
             const activity = i < 0 ? [...m.activity, { ...a, startedAt: now() }] : m.activity.map((x, j) => (j === i ? { ...x, ...a, detail: { ...x.detail, ...a.detail } } : x))
@@ -788,6 +794,8 @@ function onEvent(e: ChatEvent) {
     case 'turn-end': {
       nativeTitleTurns.delete(`${e.threadId}:${e.turnId}`)
       const prev = state.threads.find((t) => t.id === e.threadId)
+      const prevProjectDir = prev?.workdir ?? prev?.projectDir
+      if (prevProjectDir) markProjectDirty(prevProjectDir)
       const autoSend = prev && shouldAutoSendQueued(prev, e.turnId, e.status)
       const turnSteps = prev ? prev.messages.filter((m): m is AssistantMessage => m.role === 'assistant' && m.turnId === e.turnId) : []
       const hadError = turnSteps.some((m) => m.status === 'error' || !!m.error)

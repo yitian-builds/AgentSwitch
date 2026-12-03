@@ -1720,6 +1720,7 @@ export const en: Dict = {
   'editor.quickOpenPlaceholder': 'Type a file name to open in editor… (⌘P)',
   'editor.errTooLargeTitle': 'File too large to edit here',
   'editor.errTooLargeDesc': 'This file is {size}, above the 2 MB limit. Open it in an external editor instead.',
+  'editor.loadLargeAnyway': 'Load anyway',
   'editor.errBinaryTitle': 'Binary files cannot be edited as text',
   'editor.errBinaryDesc': 'The built-in editor only supports source code and plain-text config files.',
   'editor.errOutOfBoundsTitle': 'File outside authorized workspace',

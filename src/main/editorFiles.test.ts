@@ -2,8 +2,8 @@ import { mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, sy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { EDITOR_MAX_BYTES, detectEditorLanguage, isKnownBinaryPath, isPreviewableEditorImage, type EditorEol, type EditorFileChangedEvent } from '@shared/editor'
-import { EditorFileWatcher, listEditorDir, readEditorFile, resolveAuthorizedEditorPath, saveEditorFile } from './editorFiles'
+import { EDITOR_MAX_BYTES, detectEditorLanguage, isKnownBinaryPath, isPreviewableEditorImage, type EditorEol, type EditorFileChangedEvent, type WorkspaceFsChangedEvent } from '@shared/editor'
+import { EditorFileWatcher, WorkspaceSingleWatcher, listEditorDir, readEditorFile, resolveAuthorizedEditorPath, saveEditorFile, statEditorFile } from './editorFiles'
 import { allowFile, allowRoot, isAllowedEditorAttachment, isAllowedEditorWorkspace } from './fileProtocol'
 
 vi.mock('electron', () => ({ app: { getPath: () => scratch } }))
@@ -330,5 +330,105 @@ describe('editor directory listing (editor:listDir)', () => {
     expect(await listEditorDir({ workspaceDir }, { isWorkspaceAllowed: () => false })).toMatchObject({
       ok: false, code: 'OUT_OF_BOUNDS'
     })
+  })
+})
+
+describe('editor statFile pre-check & allowLarge (Scenario D)', () => {
+  it('returns mtimeMs, size, and tooLarge flag without reading file content, and allows confirmed large loads', async () => {
+    const small = await fixture('small.ts', 'const x = 1\n')
+    const smallStat = await statEditorFile({ path: small, workspaceDir })
+    expect(smallStat).toMatchObject({ ok: true, size: 12, tooLarge: false, isBinary: false, language: 'typescript' })
+
+    const large = await fixture('big.log', 'a'.repeat(EDITOR_MAX_BYTES + 128))
+    const largeStat = await statEditorFile({ path: large, workspaceDir })
+    expect(largeStat).toMatchObject({ ok: true, size: EDITOR_MAX_BYTES + 128, tooLarge: true, isBinary: false })
+
+    expect(await readEditorFile({ path: large, workspaceDir })).toMatchObject({ ok: false, code: 'FILE_TOO_LARGE' })
+    expect(await readEditorFile({ path: large, workspaceDir, allowLarge: true })).toMatchObject({
+      ok: true, size: EDITOR_MAX_BYTES + 128
+    })
+  })
+})
+
+describe('WorkspaceSingleWatcher (Scenario A, C, E)', () => {
+  it('maintains at most one active watcher, ignores heavy dirs, debounces events, suppresses self-writes, and tears down cleanly', async () => {
+    const wsA = join(scratch, 'ws-a')
+    const wsB = join(scratch, 'ws-b')
+    await mkdir(join(wsA, 'src'), { recursive: true })
+    await mkdir(join(wsA, 'node_modules', 'pkg'), { recursive: true })
+    await mkdir(join(wsB, 'src'), { recursive: true })
+
+    type FakeHandle = {
+      dir: string
+      closed: boolean
+      emit: (filename: string | null) => void
+    }
+    const handles: FakeHandle[] = []
+    const fakeWatch = ((dir: string, _opts: unknown, listener: (event: string, filename: string | null) => void) => {
+      const handle: FakeHandle = {
+        dir: String(dir),
+        closed: false,
+        emit: (filename) => { if (!handle.closed) listener('change', filename) }
+      }
+      handles.push(handle)
+      return {
+        close: () => { handle.closed = true },
+        on: () => {}
+      }
+    }) as unknown as typeof import('node:fs').watch
+
+    const events: WorkspaceFsChangedEvent[] = []
+    const watcher = new WorkspaceSingleWatcher((e) => events.push(e), 40, fakeWatch)
+    try {
+      expect(await watcher.subscribe(wsA, 1)).toEqual({ ok: true })
+      expect(watcher.isActive()).toBe(true)
+      expect(watcher.activeWorkspaceDir).toBe(wsA)
+      expect(handles).toHaveLength(1)
+
+      // Writes inside pruned heavy dirs (node_modules, .git, dist) must be ignored.
+      handles[0].emit('node_modules/pkg/index.js')
+      handles[0].emit('.git/HEAD')
+      handles[0].emit('dist/bundle.js')
+      await new Promise((resolve) => setTimeout(resolve, 90))
+      expect(events).toHaveLength(0)
+
+      // Self-writes are suppressed.
+      watcher.markSelfWrite(join(wsA, 'src', 'self.ts'))
+      handles[0].emit('src/self.ts')
+      await new Promise((resolve) => setTimeout(resolve, 90))
+      expect(events).toHaveLength(0)
+
+      // Multiple regular file changes within debounce window coalesce into one event.
+      handles[0].emit('src/a.ts')
+      handles[0].emit('src/b.ts')
+      await vi.waitFor(() => expect(events).toHaveLength(1), { timeout: 1000 })
+      expect(events[0].generationId).toBe(1)
+      expect(events[0].changedParentDirs).toEqual(['src'])
+      expect(events[0].changedRelPaths.sort()).toEqual(['src/a.ts', 'src/b.ts'])
+
+      // Switching to wsB immediately closes wsA watcher (global single-active invariant).
+      expect(await watcher.subscribe(wsB, 2)).toEqual({ ok: true })
+      expect(handles[0].closed).toBe(true)
+      expect(handles).toHaveLength(2)
+      expect(handles[1].closed).toBe(false)
+      expect(watcher.activeWorkspaceDir).toBe(wsB)
+
+      handles[0].emit('src/after-switch.ts')
+      handles[1].emit('src/from-b.ts')
+      await vi.waitFor(() => expect(events).toHaveLength(2), { timeout: 1000 })
+      expect(events[1].workspaceDir).toBe(wsB)
+      expect(events[1].generationId).toBe(2)
+      expect(events[1].changedRelPaths).toEqual(['src/from-b.ts'])
+
+      // Unsubscribe immediately closes the active watcher and stops all events.
+      watcher.unsubscribe(2)
+      expect(watcher.isActive()).toBe(false)
+      expect(handles[1].closed).toBe(true)
+      handles[1].emit('src/after-unwatch.ts')
+      await new Promise((resolve) => setTimeout(resolve, 90))
+      expect(events).toHaveLength(2)
+    } finally {
+      watcher.unsubscribe()
+    }
   })
 })

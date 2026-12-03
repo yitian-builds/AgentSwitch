@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { readSettings, writeSettings } from './appSettings'
 import { initProfiles } from './profiles'
 import { registerIpc } from './ipc'
-import type { EditorFileWatcher } from './editorFiles'
+import type { EditorFileWatcher, WorkspaceSingleWatcher } from './editorFiles'
 import { initShellEnv } from './shellEnv'
 import { handleFileProtocol, registerFileScheme } from './fileProtocol'
 import { initTheme, themeState, windowBackgroundColor } from './theme'
@@ -183,7 +183,7 @@ async function finishClose(win: BrowserWindow): Promise<void> {
   if (quitRequested || decision === 'discarded') app.quit()
 }
 
-function createWindow(editorWatcher: EditorFileWatcher): void {
+function createWindow(editorWatcher: EditorFileWatcher, workspaceWatcher: WorkspaceSingleWatcher): void {
   const saved = loadWindowBounds()
   mainWindow = new BrowserWindow({
     width: saved.width,
@@ -222,6 +222,7 @@ function createWindow(editorWatcher: EditorFileWatcher): void {
   })
   mainWindow.on('closed', () => {
     editorWatcher.unwatchAll()
+    workspaceWatcher.unsubscribe()
     mainWindow = null
   })
 
@@ -264,6 +265,7 @@ app.whenReady().then(async () => {
     }
     appUpdater.dispose()
     ipc.editorWatcher.unwatchAll()
+    ipc.workspaceWatcher.unsubscribe()
     ipc.orchestrator.stopAll()
     permissions.cancelAll(() => true)
     ptys.killAll()
@@ -278,10 +280,10 @@ app.whenReady().then(async () => {
     })
   })
 
-  createWindow(ipc.editorWatcher)
+  createWindow(ipc.editorWatcher, ipc.workspaceWatcher)
   appUpdater.scheduleStartupCheck()
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow(ipc.editorWatcher)
+    if (BrowserWindow.getAllWindows().length === 0) createWindow(ipc.editorWatcher, ipc.workspaceWatcher)
   })
 })
 

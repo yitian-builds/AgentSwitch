@@ -73,12 +73,19 @@ export function gitErrorDetail(result: Extract<GitMutationResult, { ok: false }>
   return [t('git.pullConflictHint', { n: files.length }), ...visible, ...(rest ? [t('git.moreFiles', { n: rest })] : [])].join('\n')
 }
 
-export function useProjectGit(dir: string | null, threadId: string | null, agentRunning: boolean, refreshFiles: () => void) {
+export function useProjectGit(
+  dir: string | null,
+  threadId: string | null,
+  agentRunning: boolean,
+  refreshFiles: () => void,
+  active = true
+) {
   const { toast } = useAppActions()
   const [snapshot, setSnapshot] = useState<{ dir: string; status: GitStatus } | null>(null)
   const [pullConflict, setPullConflict] = useState<{ dir: string; files: string[] } | null>(null)
   const [revision, setRevision] = useState(0)
   const request = useRef(0)
+  const pendingRefresh = useRef(false)
   const status = dir && snapshot?.dir === dir && snapshot.status.repo ? snapshot.status : null
   const repoPath = status?.repoPath ?? dir
   const pending = useGitPending(repoPath)
@@ -86,6 +93,7 @@ export function useProjectGit(dir: string | null, threadId: string | null, agent
   const refresh = useCallback(() => {
     const id = ++request.current
     if (!dir || !getSettings().showGitTools) return setSnapshot(null)
+    pendingRefresh.current = false
     void window.agentswitch.git.status(dir).then((result) => {
       if (id !== request.current) return
       if (result.ok) setSnapshot({ dir, status: result })
@@ -97,20 +105,35 @@ export function useProjectGit(dir: string | null, threadId: string | null, agent
 
   useEffect(() => {
     setPullConflict(null)
+    if (!dir) {
+      setSnapshot(null)
+      pendingRefresh.current = false
+      return
+    }
+    if (!active) {
+      pendingRefresh.current = true
+      request.current++
+      return
+    }
     refresh()
-    if (!dir) return
-    window.addEventListener('focus', refresh)
     return () => {
       request.current++
-      window.removeEventListener('focus', refresh)
     }
-  }, [dir, refresh])
+  }, [dir, active, refresh])
 
   const wasRunning = useRef(agentRunning)
   useEffect(() => {
-    if (wasRunning.current && !agentRunning) refresh()
+    if (wasRunning.current && !agentRunning) {
+      if (active) refresh()
+      else pendingRefresh.current = true
+    }
     wasRunning.current = agentRunning
-  }, [agentRunning, refresh])
+  }, [agentRunning, active, refresh])
+
+  // Flush any deferred refresh once the window becomes active again.
+  useEffect(() => {
+    if (active && dir && pendingRefresh.current) refresh()
+  }, [active, dir, refresh])
 
   const refreshAll = () => {
     refresh()

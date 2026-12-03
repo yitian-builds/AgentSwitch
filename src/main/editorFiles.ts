@@ -4,7 +4,9 @@ import { lstat, open, readdir, readFile, realpath, rename, unlink } from 'node:f
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import ignore from 'ignore'
 import {
+  EDITOR_FORCE_MAX_BYTES,
   EDITOR_MAX_BYTES,
+  WORKSPACE_WATCH_DEBOUNCE_MS,
   detectEditorLanguage,
   isKnownBinaryPath,
   type EditorActionResult,
@@ -17,7 +19,10 @@ import {
   type EditorReadRequest,
   type EditorReadResult,
   type EditorSaveRequest,
-  type EditorSaveResult
+  type EditorSaveResult,
+  type EditorStatRequest,
+  type EditorStatResult,
+  type WorkspaceFsChangedEvent
 } from '@shared/editor'
 import { isAllowedPath } from './fileProtocol'
 
@@ -28,6 +33,7 @@ type EditorFileOptions = {
   isExtraAllowed?: PathCheck
   isWorkspaceAllowed?: PathCheck
   watcher?: EditorFileWatcher
+  workspaceWatcher?: WorkspaceSingleWatcher
 }
 
 const failure = (code: EditorErrorCode, message: string): EditorFailure => ({ ok: false, code, message })
@@ -98,16 +104,16 @@ function sameVersion(a: Stats, b: Stats): boolean {
 const BINARY_PROBE_BYTES = 8 * 1024
 const eolOf = (text: string): EditorEol => text.includes('\r\n') ? 'CRLF' : 'LF'
 
-async function readTextFile(realPath: string): Promise<{ text: string; st: Stats }> {
+async function readTextFile(realPath: string, maxBytes = EDITOR_MAX_BYTES): Promise<{ text: string; st: Stats }> {
   const original = await statCanonicalFile(realPath)
-  if (original.size > EDITOR_MAX_BYTES) throw new EditorFileError({ ...tooLarge(), size: original.size })
+  if (original.size > maxBytes) throw new EditorFileError({ ...tooLarge(), size: original.size })
   if (isKnownBinaryPath(realPath)) throw new EditorFileError(binary(original.size))
 
   const file = await open(realPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const st = await file.stat()
     if (!sameFile(st, original) || await realpath(realPath) !== realPath) throw new EditorFileError(outside())
-    if (st.size > EDITOR_MAX_BYTES) throw new EditorFileError({ ...tooLarge(), size: st.size })
+    if (st.size > maxBytes) throw new EditorFileError({ ...tooLarge(), size: st.size })
     // Read at most the snapshot size plus one byte to catch growth without an unbounded allocation.
     const buf = Buffer.allocUnsafe(st.size + 1)
     let size = 0
@@ -117,7 +123,7 @@ async function readTextFile(realPath: string): Promise<{ text: string; st: Stats
       size += bytesRead
     }
     const after = await file.stat()
-    if (after.size > EDITOR_MAX_BYTES) throw new EditorFileError({ ...tooLarge(), size: after.size })
+    if (after.size > maxBytes) throw new EditorFileError({ ...tooLarge(), size: after.size })
     if (size !== st.size || !sameVersion(st, after)) {
       throw new EditorFileError(failure('IO_ERROR', 'File changed while reading'))
     }
@@ -128,12 +134,34 @@ async function readTextFile(realPath: string): Promise<{ text: string; st: Stats
   }
 }
 
-export async function readEditorFile(req: EditorReadRequest, opts: EditorFileOptions = {}): Promise<EditorReadResult> {
+export async function statEditorFile(req: EditorStatRequest, opts: EditorFileOptions = {}): Promise<EditorStatResult> {
   const resolved = await resolveAuthorizedEditorPath(req?.path, req?.workspaceDir, opts.isExtraAllowed, opts.isWorkspaceAllowed)
   if (!resolved.ok) return resolved
   const { realPath } = resolved
   try {
-    const { text, st } = await readTextFile(realPath)
+    const st = await statCanonicalFile(realPath)
+    return {
+      ok: true,
+      path: req.path,
+      realPath,
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      tooLarge: st.size > EDITOR_MAX_BYTES,
+      isBinary: isKnownBinaryPath(realPath),
+      language: detectEditorLanguage(realPath)
+    }
+  } catch (error) {
+    return fileError(error)
+  }
+}
+
+export async function readEditorFile(req: EditorReadRequest, opts: EditorFileOptions = {}): Promise<EditorReadResult> {
+  const resolved = await resolveAuthorizedEditorPath(req?.path, req?.workspaceDir, opts.isExtraAllowed, opts.isWorkspaceAllowed)
+  if (!resolved.ok) return resolved
+  const { realPath } = resolved
+  const maxBytes = req?.allowLarge === true ? EDITOR_FORCE_MAX_BYTES : EDITOR_MAX_BYTES
+  try {
+    const { text, st } = await readTextFile(realPath, maxBytes)
     return {
       ok: true, path: req.path, realPath, content: text.replace(/\r\n/g, '\n'),
       mtimeMs: st.mtimeMs, size: st.size, eol: eolOf(text), language: detectEditorLanguage(realPath)
@@ -166,12 +194,13 @@ export async function saveEditorFile(req: EditorSaveRequest, opts: EditorFileOpt
 
   let tempPath: string | undefined
   try {
-    const { text, st } = await readTextFile(realPath)
+    const maxBytes = Buffer.byteLength(req.content) > EDITOR_MAX_BYTES ? EDITOR_FORCE_MAX_BYTES : EDITOR_MAX_BYTES
+    const { text, st } = await readTextFile(realPath, maxBytes)
     if (req.force !== true && Math.abs(st.mtimeMs - req.expectedMtimeMs) > MTIME_TOLERANCE_MS) return conflict(st)
 
     const normalized = req.content.replace(/\r\n/g, '\n')
     const content = (req.eol ?? eolOf(text)) === 'CRLF' ? normalized.replace(/\n/g, '\r\n') : normalized
-    if (Buffer.byteLength(content) > EDITOR_MAX_BYTES) return tooLarge()
+    if (Buffer.byteLength(content) > maxBytes) return tooLarge()
     const bytes = Buffer.from(content)
     if (bytes.subarray(0, BINARY_PROBE_BYTES).includes(0)) return binary()
 
@@ -199,6 +228,7 @@ export async function saveEditorFile(req: EditorSaveRequest, opts: EditorFileOpt
     await rename(temp, realPath)
     tempPath = undefined
     opts.watcher?.markSelfWrite(realPath, saved.mtimeMs)
+    opts.workspaceWatcher?.markSelfWrite(realPath)
     const after = await lstat(realPath).catch(() => null)
     // An external edit after rename must keep its own event and conflict baseline.
     const result = after && sameFile(saved, after) && after.mtimeMs === saved.mtimeMs ? after : saved
@@ -304,6 +334,171 @@ const TREE_PRUNED_NAMES = new Set([
   '.cache', 'coverage', 'target', 'vendor', 'Pods', '.venv', 'venv', '__pycache__',
   '.gradle', '.DS_Store', '.agentswitch'
 ])
+
+function hasPrunedSegment(relPosix: string): boolean {
+  for (const segment of relPosix.split('/')) {
+    if (segment && TREE_PRUNED_NAMES.has(segment)) return true
+  }
+  return false
+}
+
+/**
+ * Global single-active native workspace watcher (macOS FSEvents via `fs.watch(..., { recursive: true })`).
+ * At most ONE watcher is mounted across the entire app at any instant; never falls back to polling.
+ */
+export class WorkspaceSingleWatcher {
+  private active: {
+    workspaceDir: string
+    realWorkspaceDir: string
+    generationId: number
+    watcher: FSWatcher
+    timer?: NodeJS.Timeout
+    pendingRelPaths: Set<string>
+    pendingParentDirs: Set<string>
+    coarse: boolean
+  } | null = null
+  private readonly recentSelfWrites = new Map<string, number>()
+
+  constructor(
+    private readonly onChange: (event: WorkspaceFsChangedEvent) => void,
+    private readonly debounceMs = WORKSPACE_WATCH_DEBOUNCE_MS,
+    private readonly watchFactory: typeof watch = watch
+  ) {}
+
+  get activeWorkspaceDir(): string | null {
+    return this.active?.workspaceDir ?? null
+  }
+
+  get activeGenerationId(): number | null {
+    return this.active?.generationId ?? null
+  }
+
+  isActive(): boolean {
+    return this.active !== null
+  }
+
+  async subscribe(
+    workspaceDir: string,
+    generationId: number,
+    isWorkspaceAllowed?: PathCheck
+  ): Promise<EditorActionResult> {
+    if (!absolutePath(workspaceDir)) return outside()
+    let realRoot: string
+    try {
+      realRoot = await realpath(workspaceDir)
+      if (isWorkspaceAllowed && !isWorkspaceAllowed(realRoot)) return outside()
+      const st = await lstat(realRoot)
+      if (!st.isDirectory()) return failure('NOT_A_FILE', 'Workspace is not a directory')
+    } catch (error) {
+      return fileError(error)
+    }
+
+    // Reuse the existing native FSEvents subscription if it already targets the same canonical root.
+    if (this.active && this.active.realWorkspaceDir === realRoot) {
+      this.active.workspaceDir = workspaceDir
+      this.active.generationId = generationId
+      return { ok: true }
+    }
+
+    // Strictly enforce single-active watcher: tear down any prior workspace watcher first.
+    this.unsubscribe()
+
+    try {
+      const watcher = this.watchFactory(realRoot, { recursive: true, persistent: false }, (_eventType, filename) => {
+        const current = this.active
+        if (!current || current.watcher !== watcher) return
+
+        if (filename === null || filename === undefined) {
+          current.coarse = true
+          current.pendingParentDirs.add('')
+          this.scheduleFlush(current)
+          return
+        }
+
+        const relPosix = String(filename).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+        if (!relPosix || hasPrunedSegment(relPosix)) return
+        // Skip our own atomic save temp files.
+        const base = relPosix.slice(relPosix.lastIndexOf('/') + 1)
+        if (base.startsWith('.agentswitch-edit-') && base.endsWith('.tmp')) return
+
+        const absPath = join(realRoot, ...relPosix.split('/'))
+        const selfExp = this.recentSelfWrites.get(absPath)
+        if (selfExp !== undefined) {
+          if (selfExp > Date.now()) return
+          this.recentSelfWrites.delete(absPath)
+        }
+
+        current.pendingRelPaths.add(relPosix)
+        const slash = relPosix.lastIndexOf('/')
+        current.pendingParentDirs.add(slash < 0 ? '' : relPosix.slice(0, slash))
+        this.scheduleFlush(current)
+      })
+
+      const state = {
+        workspaceDir,
+        realWorkspaceDir: realRoot,
+        generationId,
+        watcher,
+        pendingRelPaths: new Set<string>(),
+        pendingParentDirs: new Set<string>(),
+        coarse: false
+      }
+      watcher.on('error', () => {
+        if (this.active === state) this.unsubscribe()
+      })
+      this.active = state
+      return { ok: true }
+    } catch (error) {
+      return fileError(error)
+    }
+  }
+
+  unsubscribe(expectedGenerationId?: number): void {
+    if (!this.active) return
+    if (expectedGenerationId !== undefined && this.active.generationId !== expectedGenerationId) return
+    const current = this.active
+    this.active = null
+    if (current.timer) clearTimeout(current.timer)
+    try {
+      current.watcher.close()
+    } catch {
+      /* ignore close errors */
+    }
+  }
+
+  markSelfWrite(realPath: string): void {
+    const now = Date.now()
+    this.recentSelfWrites.set(realPath, now + SELF_WRITE_TTL_MS)
+    if (this.recentSelfWrites.size > 64) {
+      for (const [k, exp] of this.recentSelfWrites) {
+        if (exp <= now) this.recentSelfWrites.delete(k)
+      }
+    }
+  }
+
+  private scheduleFlush(state: NonNullable<WorkspaceSingleWatcher['active']>): void {
+    if (state.timer) clearTimeout(state.timer)
+    state.timer = setTimeout(() => {
+      state.timer = undefined
+      if (this.active !== state) return
+      if (!state.coarse && state.pendingRelPaths.size === 0 && state.pendingParentDirs.size === 0) return
+      const changedRelPaths = Array.from(state.pendingRelPaths)
+      const changedParentDirs = Array.from(state.pendingParentDirs)
+      const coarse = state.coarse
+      state.pendingRelPaths.clear()
+      state.pendingParentDirs.clear()
+      state.coarse = false
+      this.onChange({
+        workspaceDir: state.workspaceDir,
+        realWorkspaceDir: state.realWorkspaceDir,
+        generationId: state.generationId,
+        changedRelPaths,
+        changedParentDirs,
+        ...(coarse && { coarse: true })
+      })
+    }, this.debounceMs)
+  }
+}
 
 const MAX_DIR_ENTRIES = 1000
 const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })

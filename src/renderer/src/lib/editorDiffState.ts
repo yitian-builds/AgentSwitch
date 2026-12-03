@@ -1,7 +1,7 @@
 export type EditorDiffMode = 'none' | 'conflict' | 'unsaved' | 'git'
 
 export interface EditorDiffSnapshot {
-  status: 'loading' | 'ready' | 'image' | 'error'
+  status: 'unloaded' | 'loading' | 'ready' | 'image' | 'error'
   content: string
   savedContent: string
   mtimeMs: number

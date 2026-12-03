@@ -118,6 +118,7 @@ export interface CodeEditorPanelProps {
   panelHeight: number
   fileTreeWidth: number
   collapsed?: boolean
+  panelActive?: boolean
   needsTrafficLightSafeArea: boolean
   showSidebarToggle: boolean
   onShowSidebar: () => void
@@ -144,6 +145,7 @@ export interface CodeEditorPanelProps {
   onChangeContent: (tabId: string, content: string) => void
   onSaveTab: (tabId: string, options?: { force?: boolean }) => void
   onReloadTab: (tabId: string) => void
+  onForceLoadLargeTab?: (tabId: string) => void
   onDismissExternalChange: (tabId: string) => void
   onOpenConflictDiff: (tabId: string) => void
   onToggleUnsavedDiff: (tabId: string) => void
@@ -170,6 +172,7 @@ export function CodeEditorPanel({
   panelHeight,
   fileTreeWidth,
   collapsed = false,
+  panelActive = true,
   needsTrafficLightSafeArea,
   showSidebarToggle,
   onShowSidebar,
@@ -196,6 +199,7 @@ export function CodeEditorPanel({
   onChangeContent,
   onSaveTab,
   onReloadTab,
+  onForceLoadLargeTab,
   onDismissExternalChange,
   onOpenConflictDiff,
   onToggleUnsavedDiff,
@@ -299,8 +303,8 @@ export function CodeEditorPanel({
 
   useEffect(() => {
     const tabId = activeTab?.id ?? ''
-    if (!activeTab || activeTab.status !== 'ready' || !activeWorkspace || !activeRelPath) {
-      setGitBaseline({ tabId, result: EMPTY_BASELINE })
+    if (!panelActive || collapsed || !activeTab || activeTab.status !== 'ready' || !activeWorkspace || !activeRelPath) {
+      if (!activeTab || activeTab.status !== 'ready') setGitBaseline({ tabId, result: EMPTY_BASELINE })
       return
     }
     const seq = ++baselineSeqRef.current
@@ -316,7 +320,7 @@ export function CodeEditorPanel({
       .catch(() => {
         if (baselineSeqRef.current === seq) setGitBaseline({ tabId, result: EMPTY_BASELINE })
       })
-  }, [activeTab?.id, activeTab?.status, activeTab?.syncVersion, activeTab?.mtimeMs, activeWorkspace, activeRelPath, changedFiles])
+  }, [panelActive, collapsed, activeTab?.id, activeTab?.status, activeTab?.syncVersion, activeTab?.mtimeMs, activeWorkspace, activeRelPath, changedFiles])
 
   // Debounced line-level Git diff calculation (180ms while typing, immediate on baseline/reload).
   const activeBaseline = activeTab && gitBaseline.tabId === activeTab.id ? gitBaseline.result : EMPTY_BASELINE
@@ -533,6 +537,7 @@ export function CodeEditorPanel({
         {treeOpen && (
           <EditorFileTree
             projectDir={projectDir}
+            panelActive={panelActive && !collapsed}
             activeFilePath={activeTab?.path ?? null}
             activeRealPath={activeTab?.realPath ?? null}
             dirtyPaths={dirtyPaths}
@@ -879,7 +884,7 @@ export function CodeEditorPanel({
                   )}
                 </div>
               </div>
-            ) : activeTab.status === 'loading' ? (
+            ) : activeTab.status === 'loading' || activeTab.status === 'unloaded' ? (
               <div className="flex h-full items-center justify-center gap-2 text-[13px] text-ink-3">
                 <Spinner size={16} />
                 <span>{t('ext.loading')}</span>
@@ -890,6 +895,7 @@ export function CodeEditorPanel({
                 canExternalAction={canExternalAction}
                 onReveal={revealInFinder}
                 onOpenExternal={openExternal}
+                onForceLoadLarge={onForceLoadLargeTab ? () => onForceLoadLargeTab(activeTab.id) : undefined}
               />
             ) : showingDiff ? (
               <Suspense fallback={null}>
@@ -1035,12 +1041,14 @@ function EditorBlockedState({
   tab,
   canExternalAction,
   onReveal,
-  onOpenExternal
+  onOpenExternal,
+  onForceLoadLarge
 }: {
   tab: EditorTab
   canExternalAction: boolean
   onReveal: () => void
   onOpenExternal: () => void
+  onForceLoadLarge?: () => void
 }) {
   const code = tab.error?.code
   const title =
@@ -1078,6 +1086,11 @@ function EditorBlockedState({
       </div>
       {canExternalAction && (
         <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+          {code === 'FILE_TOO_LARGE' && onForceLoadLarge && (
+            <button type="button" onClick={onForceLoadLarge} className={btnSecondary + ' flex items-center gap-1.5'}>
+              {t('editor.loadLargeAnyway')}
+            </button>
+          )}
           <button type="button" onClick={onOpenExternal} className={btnPrimary + ' flex items-center gap-1.5'}>
             <IconExternal size={13} />
             {t('editor.openExternal')}

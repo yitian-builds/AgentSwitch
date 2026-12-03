@@ -111,9 +111,9 @@ import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
 import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags } from './gitOps'
 import { invalidateFileIndex, searchProjectFiles } from './fileSearch'
 import { allowFile, allowRoot, attachmentsDir, fileAccessSnapshot, isAllowedEditorAttachment, isAllowedEditorWorkspace, isAllowedPath } from './fileProtocol'
-import { EditorFileWatcher, listEditorDir, readEditorFile, resolveAuthorizedEditorPath, saveEditorFile } from './editorFiles'
+import { EditorFileWatcher, WorkspaceSingleWatcher, listEditorDir, readEditorFile, resolveAuthorizedEditorPath, saveEditorFile, statEditorFile } from './editorFiles'
 import { WorkspaceTextSearcher } from './workspaceSearch'
-import type { EditorActionResult, EditorListDirRequest, EditorReadRequest, EditorSaveRequest, EditorWatchRequest, WorkspaceSearchRequest, WorkspaceSearchResult } from '@shared/editor'
+import type { EditorActionResult, EditorListDirRequest, EditorReadRequest, EditorSaveRequest, EditorStatRequest, EditorWatchRequest, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceWatchRequest } from '@shared/editor'
 import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { basename, isAbsolute, join, sep } from 'node:path'
@@ -151,6 +151,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   ptys: PtyManager
   orchestrator: Orchestrator
   editorWatcher: EditorFileWatcher
+  workspaceWatcher: WorkspaceSingleWatcher
   broadcastAll: () => void
 } {
   const send = (channel: string, payload: unknown): void => {
@@ -534,16 +535,20 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   ipcMain.handle(IPC.filesSearch, (_e, request: FileSearchRequest) => searchProjectFiles(request))
 
   const editorWatcher = new EditorFileWatcher((event) => send(IPC.editorFileChanged, event))
+  const workspaceWatcher = new WorkspaceSingleWatcher((event) => send(IPC.editorWorkspaceChanged, event))
   const editorOptions = {
     isExtraAllowed: isAllowedEditorAttachment,
     isWorkspaceAllowed: isAllowedEditorWorkspace,
-    watcher: editorWatcher
+    watcher: editorWatcher,
+    workspaceWatcher
   }
   const resolveEditorRequest = (req: EditorWatchRequest) =>
     resolveAuthorizedEditorPath(req?.path, req?.workspaceDir, editorOptions.isExtraAllowed, editorOptions.isWorkspaceAllowed)
   const pendingEditorWatches = new Map<string, symbol>()
+  let latestWorkspaceWatchGen = 0
 
   ipcMain.handle(IPC.editorReadFile, (_e, req: EditorReadRequest) => readEditorFile(req, editorOptions))
+  ipcMain.handle(IPC.editorStatFile, (_e, req: EditorStatRequest) => statEditorFile(req, editorOptions))
   ipcMain.handle(IPC.editorSaveFile, (_e, req: EditorSaveRequest) => saveEditorFile(req, editorOptions))
   ipcMain.handle(IPC.editorWatchFile, async (e, req: EditorWatchRequest): Promise<EditorActionResult> => {
     const path = req?.path
@@ -562,6 +567,33 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     if (typeof path !== 'string') return
     pendingEditorWatches.delete(path)
     editorWatcher.unwatch(path)
+  })
+  ipcMain.handle(IPC.editorWatchWorkspace, async (e, req: WorkspaceWatchRequest): Promise<EditorActionResult> => {
+    const workspaceDir = req?.workspaceDir
+    const generationId = typeof req?.generationId === 'number' && Number.isFinite(req.generationId) ? req.generationId : 0
+    if (generationId < latestWorkspaceWatchGen) {
+      return { ok: false, code: 'IO_ERROR', message: 'Stale workspace watch request' }
+    }
+    latestWorkspaceWatchGen = generationId
+    if (e.sender.isDestroyed() || getWindow()?.webContents !== e.sender) {
+      return { ok: false, code: 'IO_ERROR', message: 'Watch request was cancelled' }
+    }
+    const result = await workspaceWatcher.subscribe(workspaceDir, generationId, editorOptions.isWorkspaceAllowed)
+    if (latestWorkspaceWatchGen !== generationId || e.sender.isDestroyed() || getWindow()?.webContents !== e.sender) {
+      workspaceWatcher.unsubscribe(generationId)
+      return { ok: false, code: 'IO_ERROR', message: 'Watch request was superseded' }
+    }
+    return result
+  })
+  ipcMain.handle(IPC.editorUnwatchWorkspace, (_e, generationId?: unknown) => {
+    if (typeof generationId === 'number' && Number.isFinite(generationId)) {
+      if (generationId >= latestWorkspaceWatchGen) {
+        latestWorkspaceWatchGen = generationId
+        workspaceWatcher.unsubscribe()
+      }
+      return
+    }
+    workspaceWatcher.unsubscribe()
   })
   ipcMain.handle(IPC.editorRevealInFinder, async (_e, req: EditorWatchRequest): Promise<EditorActionResult> => {
     const resolved = await resolveEditorRequest(req)
@@ -1221,5 +1253,5 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     }
   })
 
-  return { ptys, orchestrator, editorWatcher, broadcastAll: broadcast }
+  return { ptys, orchestrator, editorWatcher, workspaceWatcher, broadcastAll: broadcast }
 }

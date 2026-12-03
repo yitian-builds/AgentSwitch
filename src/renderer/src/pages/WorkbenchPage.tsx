@@ -33,6 +33,7 @@ import { ActivityBar, LiveProgress, PermissionCard, ThinkingCard, UsageLine } fr
 import { CHANGES_PANEL_MIN_W, ChangesPanel, Counts, useFileChanges } from '../components/ChangesPanel'
 import { QuickOpenModal } from '../components/QuickOpenModal'
 import { useCodeEditor } from '../state/useCodeEditor'
+import { useWindowActive } from '../state/workspaceIoGate'
 
 const CodeEditorPanel = lazy(() => import('../components/CodeEditorPanel').then((m) => ({ default: m.CodeEditorPanel })))
 const GitGraphView = lazy(() => import('../components/GitGraphView').then((m) => ({ default: m.GitGraphView })))
@@ -703,9 +704,11 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const toggleChanges = () => setChangesVisible(!changesOpen)
   const openHistory = () => setHistory(ctx.projectDir ? { dir: ctx.projectDir, open: true } : null)
   const closeHistory = () => setHistory((current) => current && { ...current, open: false })
+  const windowActive = useWindowActive()
   const agentRunning = isThreadBusy(thread)
-  const fc = useFileChanges(thread, ctx.projectDir, agentRunning, showGitTools && changesOpen)
-  const git = useProjectGit(showGitTools ? ctx.projectDir : null, thread?.id ?? null, agentRunning, fc.refresh)
+  const changesGateActive = windowActive && (changesOpen || (codeEditor.panelActive && !editorCollapsedByWidth && fileTreeVisible))
+  const fc = useFileChanges(thread, ctx.projectDir, agentRunning, showGitTools && changesOpen, changesGateActive)
+  const git = useProjectGit(showGitTools ? ctx.projectDir : null, thread?.id ?? null, agentRunning, fc.refresh, windowActive)
   const gitTools = showGitTools && git.status ? { status: git.status, disabled: git.disabled, run: git.run } : null
   const conflictLabel = gitTools ? gitConflictLabel(gitTools.status.inProgress, gitTools.status.conflicts) : null
   const nChanged = (fc.changes?.files.length ?? 0) + (fc.changes?.more ?? 0)
@@ -1211,6 +1214,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           panelHeight={panelHeight}
           fileTreeWidth={treeWidth}
           collapsed={editorCollapsedByWidth}
+          panelActive={codeEditor.panelActive && !editorCollapsedByWidth}
           needsTrafficLightSafeArea={trafficLightOwner === 'editor'}
           showSidebarToggle={editorMaximized || (!sidebarOpen && editorOnLeft)}
           onShowSidebar={toggleSidebar}
@@ -1245,6 +1249,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           onChangeContent={codeEditor.updateContent}
           onSaveTab={(id, opts) => void codeEditor.saveTab(id, opts)}
           onReloadTab={codeEditor.reloadTab}
+          onForceLoadLargeTab={codeEditor.forceLoadLargeTab}
           onDismissExternalChange={codeEditor.dismissExternalChange}
           onOpenConflictDiff={(id) => void codeEditor.openConflictDiff(id)}
           onToggleUnsavedDiff={codeEditor.toggleUnsavedDiff}

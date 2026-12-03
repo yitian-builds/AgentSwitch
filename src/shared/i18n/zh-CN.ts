@@ -1744,6 +1744,7 @@ export const zhCN = {
   'editor.quickOpenPlaceholder': '输入文件名快速打开编辑… (⌘P)',
   'editor.errTooLargeTitle': '文件过大，暂不支持内置编辑',
   'editor.errTooLargeDesc': '当前文件大小为 {size}，超过 2 MB 编辑上限。可使用外部编辑器打开。',
+  'editor.loadLargeAnyway': '仍然加载',
   'editor.errBinaryTitle': '二进制文件不支持文本编辑',
   'editor.errBinaryDesc': '内置编辑器仅支持代码与纯文本配置文件，请使用外部应用打开。',
   'editor.errOutOfBoundsTitle': '无法访问工作区外的文件',

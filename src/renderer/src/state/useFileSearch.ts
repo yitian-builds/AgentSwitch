@@ -6,6 +6,8 @@ import { joinPosixRelative } from '@shared/fileResolve'
 import type { FileSearchItem, FileSearchResponse } from '@shared/types'
 import type { FileTrigger } from '../lib/fileMention'
 
+import { consumeProjectSearchDirty } from './workspaceIoGate'
+
 interface Search {
   cwd: string
   trigger: FileTrigger
@@ -28,7 +30,7 @@ export function useFileSearch(cwd: string | null, trigger: FileTrigger | null, a
       setResult(null)
       return
     }
-    const force = refresh?.cwd === cwd && refresh.trigger === trigger
+    const force = (refresh?.cwd === cwd && refresh.trigger === trigger) || consumeProjectSearchDirty(cwd)
     let cancelled = false
     const run = () => {
       void window.agentswitch.files.search({ cwd, query: trigger.query, limit: 20 + COMPOSER_ATTACHMENT_LIMIT, refresh: force }).then(

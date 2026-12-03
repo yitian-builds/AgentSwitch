@@ -1742,6 +1742,7 @@ export const zhTW: Dict = {
   'editor.quickOpenPlaceholder': '輸入檔名快速開啟編輯… (⌘P)',
   'editor.errTooLargeTitle': '檔案過大，暫不支援內建編輯',
   'editor.errTooLargeDesc': '目前檔案大小為 {size}，超過 2 MB 編輯上限。可使用外部編輯器開啟。',
+  'editor.loadLargeAnyway': '仍然載入',
   'editor.errBinaryTitle': '二進位檔案不支援文字編輯',
   'editor.errBinaryDesc': '內建編輯器僅支援程式碼與純文字設定檔，請使用外部應用程式開啟。',
   'editor.errOutOfBoundsTitle': '無法存取工作區外的檔案',

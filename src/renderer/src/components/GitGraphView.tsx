@@ -15,6 +15,7 @@ import {
 import { gitFileStatusTone } from '../lib/ui'
 import { useAppActions, useAppOverlays } from '../state/AppContext'
 import { currentLocale, fmtAgo, t } from '../state/i18n'
+import { useWindowActive } from '../state/workspaceIoGate'
 import { gitErrorDetail, gitErrorTitle, type ProjectGitTools, type RunGit } from '../state/useProjectGit'
 import { Counts } from './ChangesPanel'
 import { EditorResizeHandle } from './EditorResizeHandle'
@@ -86,6 +87,8 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
 }) {
   const { toast } = useAppActions()
   const { confirmState } = useAppOverlays()
+  const windowActive = useWindowActive()
+  const graphActive = open && windowActive
   const overlay = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const sentinel = useRef<HTMLDivElement>(null)
@@ -209,7 +212,9 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   }, [cancelSearch, resetList])
 
   const refreshStatus = remote?.refresh
-  useEffect(() => { refreshStatus?.() }, [refreshStatus])
+  useEffect(() => {
+    if (graphActive) refreshStatus?.()
+  }, [graphActive, refreshStatus])
 
   const openCommit = async (hash: string) => {
     const request = ++detailRequest.current
@@ -245,13 +250,14 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   const reload = () => resetList(filters.current.branch, currentQuery())
 
   // Any Git mutation (from this view, the changes panel or a commit menu) bumps the revision.
+  // Only reload immediately when the graph sheet is open and window is active.
   const reloadOnRevision = useRef(reload)
   reloadOnRevision.current = reload
   useEffect(() => {
-    if (gitRevision === lastGitRevision.current) return
+    if (!graphActive || gitRevision === lastGitRevision.current) return
     lastGitRevision.current = gitRevision
     void reloadOnRevision.current()
-  }, [gitRevision])
+  }, [graphActive, gitRevision])
 
   const syncRemote = async (kind: RemoteAction) => {
     if (!remote || remote.disabled || remoteRunning.current) return

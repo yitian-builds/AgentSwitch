@@ -11,10 +11,25 @@ export type EditorErrorCode =
 
 type EditorFailure = { ok: false; code: EditorErrorCode; message: string }
 
-export type EditorReadRequest = { path: string; workspaceDir?: string | null }
+export type EditorReadRequest = { path: string; workspaceDir?: string | null; allowLarge?: boolean }
 
 export type EditorReadResult =
   | { ok: true; path: string; realPath: string; content: string; mtimeMs: number; size: number; eol: EditorEol; language: string }
+  | (EditorFailure & { size?: number; realPath?: string })
+
+export type EditorStatRequest = { path: string; workspaceDir?: string | null }
+
+export type EditorStatResult =
+  | {
+      ok: true
+      path: string
+      realPath: string
+      mtimeMs: number
+      size: number
+      tooLarge: boolean
+      isBinary: boolean
+      language: string
+    }
   | (EditorFailure & { size?: number; realPath?: string })
 
 export type EditorSaveRequest = {
@@ -31,6 +46,7 @@ export type EditorSaveResult =
   | (EditorFailure & { currentMtimeMs?: number })
 
 export type EditorWatchRequest = { path: string; workspaceDir?: string | null }
+export type WorkspaceWatchRequest = { workspaceDir: string; generationId: number }
 export type EditorActionResult = { ok: true } | EditorFailure
 
 export interface EditorDirEntry {
@@ -56,6 +72,21 @@ export type EditorFileChangedEvent = {
   size: number
   deleted?: boolean
 }
+
+export type WorkspaceFsChangedEvent = {
+  workspaceDir: string
+  realWorkspaceDir: string
+  generationId: number
+  /** Relative POSIX paths (from workspace root) of changed files/entries; empty if unknown/coarse. */
+  changedRelPaths: string[]
+  /** Relative POSIX paths of affected parent directories ('' represents workspace root). */
+  changedParentDirs: string[]
+  /** True when the OS reported a coarse/overflow event without filenames. */
+  coarse?: boolean
+}
+
+export const WORKSPACE_WATCH_DEBOUNCE_MS = 400
+export const EDITOR_FORCE_MAX_BYTES = 10 * 1024 * 1024
 
 export interface WorkspaceSearchRequest {
   requestId: number

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { EditorDirEntry, WorkspaceSearchFileGroup, WorkspaceSearchMatch, WorkspaceSearchResponse } from '@shared/editor'
+import type { EditorDirEntry, WorkspaceFsChangedEvent, WorkspaceSearchFileGroup, WorkspaceSearchMatch, WorkspaceSearchResponse } from '@shared/editor'
 import type { FileChange } from '@shared/types'
 import { normalizedFilePathKey } from '@shared/fileResolve'
 import { useEscape } from '../lib/escStack'
@@ -9,6 +9,14 @@ import { gitFileStatusTone } from '../lib/ui'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
 import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
+import {
+  clearProjectDirty,
+  isProjectDirty,
+  normalizeProjectId,
+  runWithConcurrency,
+  TREE_RESCAN_CONCURRENCY,
+  useProjectDirtyVersion
+} from '../state/workspaceIoGate'
 import { EDITOR_TREE_MIN_W, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorFileTreePosition } from '../lib/editorLayout'
 import { EditorResizeHandle } from './EditorResizeHandle'
 import { FileTypeIcon, FolderIcon } from './FileTypeIcon'
@@ -16,6 +24,7 @@ import { IconChevronRight, IconCopy, IconExternal, IconFolder, IconFolderTree, I
 
 export interface EditorFileTreeProps {
   projectDir: string | null
+  panelActive?: boolean
   activeFilePath: string | null
   activeRealPath?: string | null
   dirtyPaths: ReadonlySet<string>
@@ -63,8 +72,15 @@ function renderHighlightedPreview(match: WorkspaceSearchMatch): ReactNode {
   )
 }
 
+type CachedTreeState = {
+  entriesByDir: Map<string, EditorDirEntry[]>
+  expandedDirs: Set<string>
+  rootRealDir: string | null
+}
+
 export function EditorFileTree({
   projectDir,
+  panelActive = true,
   activeFilePath,
   activeRealPath,
   dirtyPaths,
@@ -84,6 +100,7 @@ export function EditorFileTree({
   onOpenSearchMatch
 }: EditorFileTreeProps) {
   const { toast } = useAppActions()
+  const dirtyVersion = useProjectDirtyVersion(projectDir)
   const [entriesByDir, setEntriesByDir] = useState<Map<string, EditorDirEntry[]>>(() => new Map())
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set())
@@ -94,8 +111,17 @@ export function EditorFileTree({
   const [menu, setMenu] = useState<TreeMenu | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const seqRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
+  const treeCacheRef = useRef(new Map<string, CachedTreeState>())
+  const prevProjectDirRef = useRef<string | null | undefined>(undefined)
+  const entriesRef = useRef(entriesByDir)
+  entriesRef.current = entriesByDir
   const expandedRef = useRef(expandedDirs)
   expandedRef.current = expandedDirs
+  const rootRealDirRef = useRef(rootRealDir)
+  rootRealDirRef.current = rootRealDir
+  const panelActiveRef = useRef(panelActive)
+  panelActiveRef.current = panelActive
 
   // Global text search state
   const [searchQuery, setSearchQuery] = useState('')
@@ -292,8 +318,8 @@ export function EditorFileTree({
     </button>
   )
 
-  const loadDir = useCallback(async (dirPath: string | null, expectedSeq: number) => {
-    if (!projectDir) return
+  const loadDir = useCallback(async (dirPath: string | null, expectedSeq: number, signal?: AbortSignal) => {
+    if (!projectDir || !panelActiveRef.current || signal?.aborted) return
     const key = dirPath ?? projectDir
     setLoadingDirs((prev) => {
       const next = new Set(prev)
@@ -305,23 +331,25 @@ export function EditorFileTree({
         workspaceDir: projectDir,
         dirPath: dirPath ?? undefined
       })
-      if (seqRef.current !== expectedSeq) return
+      if (seqRef.current !== expectedSeq || signal?.aborted || !panelActiveRef.current) return
       if (!res.ok) {
         if (!dirPath || dirPath === projectDir) setError(res.message)
         return
       }
       setError(null)
       if (!dirPath || dirPath === projectDir) {
+        rootRealDirRef.current = res.dirPath
         setRootRealDir(res.dirPath)
       }
       setEntriesByDir((prev) => {
         const next = new Map(prev)
         next.set(res.dirPath, res.entries)
         if (dirPath && dirPath !== res.dirPath) next.set(dirPath, res.entries)
+        entriesRef.current = next
         return next
       })
     } catch (err) {
-      if (seqRef.current !== expectedSeq) return
+      if (seqRef.current !== expectedSeq || signal?.aborted) return
       if (!dirPath || dirPath === projectDir) {
         setError(err instanceof Error ? err.message : String(err))
       }
@@ -337,13 +365,64 @@ export function EditorFileTree({
     }
   }, [projectDir])
 
-  // Load workspace root whenever projectDir changes.
-  useEffect(() => {
+  const startBatch = useCallback(() => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     const seq = ++seqRef.current
-    setEntriesByDir(new Map())
-    setExpandedDirs(new Set())
+    return { seq, signal: controller.signal }
+  }, [])
+
+  const rescanExpandedDirs = useCallback(async (dirs: readonly (string | null)[]) => {
+    if (!projectDir || !panelActiveRef.current || !dirs.length) return
+    const { seq, signal } = startBatch()
+    await runWithConcurrency(
+      dirs,
+      TREE_RESCAN_CONCURRENCY,
+      async (dir, runSignal) => {
+        if (seqRef.current !== seq || runSignal.aborted) return
+        await loadDir(dir, seq, runSignal)
+      },
+      signal
+    )
+  }, [projectDir, loadDir, startBatch])
+
+  // Abort in-flight directory scans immediately when panel becomes inactive or unmounts.
+  useEffect(() => {
+    if (!panelActive) {
+      abortRef.current?.abort()
+      abortRef.current = null
+      seqRef.current += 1
+      setLoadingDirs(new Set())
+    }
+    return () => {
+      abortRef.current?.abort()
+      abortRef.current = null
+    }
+  }, [panelActive])
+
+  // Preserve per-project tree cache on project switch; zero disk I/O if panelActive is false.
+  useEffect(() => {
+    const prev = prevProjectDirRef.current
+    if (prev === projectDir) return
+    prevProjectDirRef.current = projectDir
+
+    abortRef.current?.abort()
+    abortRef.current = null
+    seqRef.current += 1
+
+    if (prev) {
+      const prevKey = normalizeProjectId(prev)
+      if (prevKey) {
+        treeCacheRef.current.set(prevKey, {
+          entriesByDir: entriesRef.current,
+          expandedDirs: expandedRef.current,
+          rootRealDir: rootRealDirRef.current
+        })
+      }
+    }
+
     setLoadingDirs(new Set())
-    setRootRealDir(null)
     setError(null)
     setFilter('')
     setSearchQuery('')
@@ -353,25 +432,115 @@ export function EditorFileTree({
     setCollapsedSearchFiles(new Set())
     setMode('all')
     setMenu(null)
-    if (!projectDir) return
-    void loadDir(null, seq)
-  }, [projectDir, loadDir])
+
+    if (!projectDir) {
+      entriesRef.current = new Map()
+      expandedRef.current = new Set()
+      rootRealDirRef.current = null
+      setEntriesByDir(new Map())
+      setExpandedDirs(new Set())
+      setRootRealDir(null)
+      return
+    }
+
+    const nextKey = normalizeProjectId(projectDir)
+    const cached = nextKey ? treeCacheRef.current.get(nextKey) : undefined
+    if (cached) {
+      entriesRef.current = cached.entriesByDir
+      expandedRef.current = cached.expandedDirs
+      rootRealDirRef.current = cached.rootRealDir
+      setEntriesByDir(cached.entriesByDir)
+      setExpandedDirs(cached.expandedDirs)
+      setRootRealDir(cached.rootRealDir)
+    } else {
+      entriesRef.current = new Map()
+      expandedRef.current = new Set()
+      rootRealDirRef.current = null
+      setEntriesByDir(new Map())
+      setExpandedDirs(new Set())
+      setRootRealDir(null)
+    }
+  }, [projectDir])
+
+  // When panel is active: load root (1 level) if uncached, or rescan ONLY root + expandedDirs if dirty.
+  useEffect(() => {
+    if (!panelActive || !projectDir) return
+    const rootKeyNow = rootRealDirRef.current ?? projectDir
+    const hasRoot = entriesRef.current.has(rootKeyNow)
+    const dirty = isProjectDirty(projectDir)
+
+    if (!hasRoot) {
+      const dirs: (string | null)[] = [null, ...expandedRef.current]
+      void rescanExpandedDirs(dirs).then(() => {
+        if (panelActiveRef.current) clearProjectDirty(projectDir)
+      })
+      return
+    }
+
+    if (dirty) {
+      const dirs: (string | null)[] = [null, ...expandedRef.current]
+      void rescanExpandedDirs(dirs).then(() => {
+        if (panelActiveRef.current) clearProjectDirty(projectDir)
+      })
+    }
+  }, [panelActive, projectDir, dirtyVersion, rescanExpandedDirs])
+
+  // Incremental refresh on debounced single-active workspace watcher events (expanded parent dirs ONLY).
+  useEffect(() => {
+    if (!panelActive || !projectDir) return
+    const onWorkspaceChanged = window.agentswitch.editor.onWorkspaceChanged
+    if (typeof onWorkspaceChanged !== 'function') return
+
+    return onWorkspaceChanged((event: WorkspaceFsChangedEvent) => {
+      if (!panelActiveRef.current) return
+      if (normalizeProjectId(event.workspaceDir) !== normalizeProjectId(projectDir)) return
+
+      if (event.coarse) {
+        void rescanExpandedDirs([null, ...expandedRef.current])
+        return
+      }
+
+      const baseRoot = (rootRealDirRef.current ?? event.realWorkspaceDir ?? projectDir).replace(/\/+$/, '')
+      const targets: (string | null)[] = []
+      const seen = new Set<string>()
+      for (const relDir of event.changedParentDirs) {
+        if (!relDir) {
+          if (!seen.has('')) {
+            seen.add('')
+            targets.push(null)
+          }
+          continue
+        }
+        const absDir = `${baseRoot}/${relDir}`
+        const expandedMatch = expandedRef.current.has(absDir)
+          ? absDir
+          : Array.from(expandedRef.current).find((d) => normalizedFilePathKey(d) === normalizedFilePathKey(absDir))
+        if (expandedMatch && !seen.has(expandedMatch)) {
+          seen.add(expandedMatch)
+          targets.push(expandedMatch)
+        }
+      }
+      if (targets.length) {
+        void rescanExpandedDirs(targets)
+      }
+    })
+  }, [panelActive, projectDir, rescanExpandedDirs])
 
   const refreshTree = useCallback(() => {
-    if (!projectDir) return
-    const seq = ++seqRef.current
-    const dirsToReload = [null, ...expandedRef.current]
-    for (const dir of dirsToReload) {
-      void loadDir(dir, seq)
-    }
-  }, [projectDir, loadDir])
+    if (!projectDir || !panelActiveRef.current) return
+    void rescanExpandedDirs([null, ...expandedRef.current]).then(() => {
+      if (panelActiveRef.current) clearProjectDirty(projectDir)
+    })
+  }, [projectDir, rescanExpandedDirs])
 
   const toggleDir = useCallback((dirPath: string) => {
     const next = new Set(expandedRef.current)
     if (next.has(dirPath)) next.delete(dirPath)
     else {
       next.add(dirPath)
-      if (!entriesByDir.has(dirPath) && !loadingDirs.has(dirPath)) void loadDir(dirPath, seqRef.current)
+      if (panelActiveRef.current && !entriesByDir.has(dirPath) && !loadingDirs.has(dirPath)) {
+        void loadDir(dirPath, seqRef.current, abortRef.current?.signal)
+      }
     }
     expandedRef.current = next
     setExpandedDirs(next)

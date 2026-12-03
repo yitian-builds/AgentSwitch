@@ -2,7 +2,7 @@ import type { AppInstallRestriction, AppUpdateState } from '@shared/appUpdate'
 import type { CheckpointChoice, CheckpointResult, RewindCheckResult, RewindExecuteResult, TurnCheckpoint } from '@shared/checkpoints'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { ChatChanges, OpenChats } from '@shared/chat'
-import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorWatchRequest, WorkspaceSearchRequest, WorkspaceSearchResult } from '@shared/editor'
+import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceWatchRequest } from '@shared/editor'
 import type { CommitImportRequest, CommitImportResult, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
 import {
@@ -238,10 +238,14 @@ const api = {
   },
   editor: {
     readFile: (req: EditorReadRequest): Promise<EditorReadResult> => ipcRenderer.invoke(IPC.editorReadFile, req),
+    statFile: (req: EditorStatRequest): Promise<EditorStatResult> => ipcRenderer.invoke(IPC.editorStatFile, req),
     saveFile: (req: EditorSaveRequest): Promise<EditorSaveResult> => ipcRenderer.invoke(IPC.editorSaveFile, req),
     watchFile: (req: EditorWatchRequest): Promise<EditorActionResult> => ipcRenderer.invoke(IPC.editorWatchFile, req),
     unwatchFile: (path: string): Promise<void> => ipcRenderer.invoke(IPC.editorUnwatchFile, path),
     onFileChanged: (cb: (event: EditorFileChangedEvent) => void) => subscribe(IPC.editorFileChanged, cb),
+    watchWorkspace: (req: WorkspaceWatchRequest): Promise<EditorActionResult> => ipcRenderer.invoke(IPC.editorWatchWorkspace, req),
+    unwatchWorkspace: (generationId?: number): Promise<void> => ipcRenderer.invoke(IPC.editorUnwatchWorkspace, generationId),
+    onWorkspaceChanged: (cb: (event: WorkspaceFsChangedEvent) => void) => subscribe(IPC.editorWorkspaceChanged, cb),
     revealInFinder: (req: EditorWatchRequest): Promise<EditorActionResult> => ipcRenderer.invoke(IPC.editorRevealInFinder, req),
     openExternal: (req: EditorWatchRequest): Promise<EditorActionResult> => ipcRenderer.invoke(IPC.editorOpenExternal, req),
     listDir: (req: EditorListDirRequest): Promise<EditorListDirResult> => ipcRenderer.invoke(IPC.editorListDir, req),
