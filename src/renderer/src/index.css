@@ -784,7 +784,6 @@ label {
   .as-composer-skills {
     display: flex;
     flex-direction: column;
-    width: min(620px, 100%);
     overflow: hidden;
   }
 
@@ -792,6 +791,9 @@ label {
     min-height: 0;
     flex: 1 1 auto;
     width: 100%;
+  }
+
+  .as-skills-list {
     max-height: min(380px, calc(100vh - 220px));
   }
 

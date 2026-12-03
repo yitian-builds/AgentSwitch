@@ -3052,7 +3052,7 @@ function Composer({
         {notice}
         {queue}
         {slash && slashMenu && (
-          <AnchoredPopover anchor={composerComposite} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false} constrainToAnchorWidth gap={8}
+          <AnchoredPopover anchor={composerComposite} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false} matchAnchorWidth gap={8}
             className={'as-composer-skills ' + completionSize}>
             <QuickSkillsPopover
               uiMode={uiMode}

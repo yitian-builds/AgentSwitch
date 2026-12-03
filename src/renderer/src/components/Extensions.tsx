@@ -690,7 +690,6 @@ export function QuickSkillsPopover({
   const activeIndex = flat.length ? Math.min(Math.max(0, active), flat.length - 1) : -1
   const selected = activeIndex >= 0 ? flat[activeIndex] : undefined
   const rowIndices = new Map(flat.map((item, index) => [item, index]))
-  const [descTruncated, setDescTruncated] = useState(false)
 
   useLayoutEffect(() => {
     const el = list.current
@@ -712,22 +711,6 @@ export function QuickSkillsPopover({
     }
     el.querySelector<HTMLElement>(`[data-skill-index="${activeIndex}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [activeIndex, flat])
-  useLayoutEffect(() => {
-    const el = list.current
-    if (!el || activeIndex < 0) {
-      setDescTruncated(false)
-      return
-    }
-    const measure = () => {
-      const descEl = el.querySelector<HTMLElement>(`[data-skill-index="${activeIndex}"] [data-skill-desc]`)
-      setDescTruncated(!!descEl && descEl.scrollWidth > descEl.clientWidth + 1)
-    }
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [activeIndex, flat, original, query, locale])
   useEffect(() => {
     const outside = (event: PointerEvent) => {
       const target = event.target
@@ -747,6 +730,8 @@ export function QuickSkillsPopover({
     const label = simple && entry.type === 'skills' && entry.item.insert === '/compact' ? t('mode.compact') : capabilityLabel(entry)
     const highlighted = index === activeIndex
     const badge = capabilitySourceBadge(entry, locale)
+    const typeLabel = entry.type !== 'skills' ? t(TYPE_BADGE_KEY[entry.type]) : null
+    const showSourceBadge = !simple && !!badge && badge !== typeLabel
     return (
       <div
         key={`${pinKey}:${index}`}
@@ -755,7 +740,7 @@ export function QuickSkillsPopover({
         onMouseMove={() => {
           if (index !== activeIndex) onHover(index)
         }}
-        className={`flex h-[34px] min-w-0 items-center gap-1 rounded-[8px] pr-1 transition-colors ${
+        className={`group flex min-w-0 items-start gap-2 rounded-lg px-3 py-2 transition-colors ${
           highlighted ? 'bg-(--as-active-bg)' : ''
         }`}
       >
@@ -767,37 +752,55 @@ export function QuickSkillsPopover({
           }}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => onPick(entry)}
-          className="flex h-full min-w-0 flex-1 items-center gap-2 pl-2 text-left"
+          className="flex min-w-0 flex-1 flex-col text-left"
         >
-          <CapabilityTypeDot type={entry.type} />
-          <span className={`shrink-0 max-w-[46%] truncate text-[13px] font-medium text-ink ${entry.type === 'skills' || entry.type === 'rules' ? 'font-mono' : ''}`}>
-            {label}
-          </span>
+          <div className="flex w-full min-w-0 items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <CapabilityTypeDot type={entry.type} />
+              <span className={`min-w-0 truncate text-[13px] leading-[1.35] font-medium text-ink ${entry.type === 'skills' || entry.type === 'rules' ? 'font-mono' : ''}`}>
+                {label}
+              </span>
+              {!simple && typeLabel && (
+                <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10.5px] leading-none font-medium ${EXT_CAPABILITY_TONE[entry.type].soft} ${EXT_CAPABILITY_TONE[entry.type].text}`}>
+                  {typeLabel}
+                </span>
+              )}
+            </div>
+            {showSourceBadge && (
+              <span
+                data-skill-badge
+                className="shrink-0 max-w-[120px] truncate rounded bg-(--as-hover-bg) px-1.5 py-0.5 text-[11px] leading-none text-ink-3 @min-[560px]/skills-popover:max-w-[240px]"
+              >
+                {badge}
+              </span>
+            )}
+          </div>
           {description && (
-            <span data-skill-desc className="min-w-0 flex-1 truncate text-[12px] text-ink-3">
+            <p
+              data-skill-desc
+              className="mt-1 pl-[14px] text-[12px] leading-[1.5] text-ink-3 whitespace-normal break-words"
+            >
               {description}
-            </span>
-          )}
-          {!simple && badge && (
-            <span className="shrink-0 max-w-[104px] truncate rounded bg-(--as-hover-bg) px-1.5 py-0.5 text-[11px] leading-none text-ink-3">
-              {badge}
-            </span>
+            </p>
           )}
         </button>
         {kind && (
-          <CapabilityPin
-            kind={kind}
-            pinKey={pinKey}
-            pinned={starred}
-            className={starred || highlighted ? '' : 'opacity-0 focus-visible:opacity-100'}
-          />
+          <div data-pin-slot className="flex h-5 w-5 shrink-0 items-center justify-center">
+            <CapabilityPin
+              kind={kind}
+              pinKey={pinKey}
+              pinned={starred}
+              className={`flex h-5 w-5 items-center justify-center !p-0 transition-opacity ${
+                starred || highlighted
+                  ? 'opacity-100 pointer-events-auto'
+                  : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto'
+              }`}
+            />
+          </div>
         )}
       </div>
     )
   }
-
-  const selectedDescription = selected ? (capabilitySubtitle(selected, original) || capabilityLabel(selected)) : ''
-  const selectedKey = selected ? extensionPinKey(selected) : ''
 
   return (
     <div
@@ -821,7 +824,7 @@ export function QuickSkillsPopover({
           onPick(selected)
         }
       }}
-      className="as-skills-panel flex min-h-0 flex-1 w-full flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]"
+      className="@container/skills-popover as-skills-panel flex min-h-0 flex-1 w-full flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]"
     >
       {picker && (
         <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3">
@@ -838,7 +841,7 @@ export function QuickSkillsPopover({
         </div>
       )}
 
-      <div ref={list} tabIndex={-1} className="max-h-[268px] min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pt-1.5 px-1.5 py-1.5">
+      <div ref={list} tabIndex={-1} className="as-skills-list min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pt-1.5 px-1.5 py-1.5">
         {simple ? (
           <>
             {flat.filter(isEverydayCapability).map(renderRow)}
@@ -861,8 +864,8 @@ export function QuickSkillsPopover({
         ) : searching ? (
           <div className="space-y-0.5">{flat.map(renderRow)}</div>
         ) : (
-          groups.map((group, groupIndex) => (
-            <div key={group.id} className={groupIndex > 0 ? 'mt-1.5' : ''}>
+          groups.map((group) => (
+            <div key={group.id} className="mt-2 first:mt-0">
               {group.id !== 'results' && (
                 <div className="px-3 py-1.5 text-[11px] leading-normal font-medium text-ink-3 select-none">
                   {t(CMD_GROUP_LABEL_KEY[group.id])}
@@ -873,7 +876,7 @@ export function QuickSkillsPopover({
           ))
         )}
         {!flat.length && !advancedCount && (
-          <div className="px-2.5 py-3 text-[12px] text-ink-2">
+          <div className="px-3 py-3 text-[12px] text-ink-2">
             {t(loading ? 'ext.quickLoading' : searching ? 'ext.quickNoMatch' : 'ext.quickEmpty')}
           </div>
         )}
@@ -882,23 +885,17 @@ export function QuickSkillsPopover({
       {!simple && (
         <div
           data-skill-footer
-          data-active-item={selectedKey}
-          className="flex min-h-[38px] shrink-0 items-center justify-between gap-3 border-t border-hairline bg-surface-2 px-3 py-2"
+          className="flex h-9 shrink-0 items-center justify-between gap-3 border-t border-hairline bg-surface-2 px-3"
         >
-          {descTruncated && selectedDescription ? (
-            <p data-skill-preview className="min-w-0 flex-1 line-clamp-2 text-[12px] leading-[1.45] text-ink-2">
-              {selectedDescription}
-            </p>
-          ) : (
-            <p data-skill-preview className="min-w-0 flex-1 truncate text-[11.5px] leading-[1.45] text-ink-3">
-              {t('ext.quickShortcutHint')}
-            </p>
-          )}
+          <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-3 @max-[360px]/skills-popover:hidden">
+            {t('ext.quickShortcutHint')}
+          </span>
           <button
             type="button"
+            data-skill-manage
             onMouseDown={(event) => event.preventDefault()}
             onClick={onManage}
-            className="shrink-0 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-ink-2 tabular-nums transition-colors hover:bg-(--as-hover-bg) hover:text-ink"
+            className="ml-auto shrink-0 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-ink-2 tabular-nums transition-colors hover:bg-(--as-hover-bg) hover:text-ink"
           >
             {t('ext.browseAllCount', { n: totalCount })}
           </button>

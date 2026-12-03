@@ -11,6 +11,7 @@ vi.hoisted(() => {
     removeItem: (key: string) => { storage.delete(key) }
   }
   Object.assign(globalThis, {
+    HTMLButtonElement: class HTMLButtonElement {},
     document: { documentElement: { lang: '', classList: { toggle: vi.fn() }, dataset: {}, style: { colorScheme: '' } } },
     localStorage,
     matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
@@ -43,7 +44,9 @@ vi.mock('../state/extensions', async (importOriginal) => {
   return { ...actual, useShowOriginalDesc: () => false }
 })
 
+import { isValidElement, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { QuickSkillsPopover } from '../components/Extensions'
+import { computeComposerPopoverGeometry } from './floatingPosition'
 import {
   applyCapabilityInsert,
   buildCapabilityInsert,
@@ -300,18 +303,62 @@ describe('buildCommandMenuView', () => {
   })
 })
 
-describe('QuickSkillsPopover active item sync & layout guards', () => {
+function collectElements(
+  node: ReactNode,
+  predicate: (el: ReactElement<Record<string, unknown>>) => boolean,
+  out: ReactElement<Record<string, unknown>>[] = []
+): ReactElement<Record<string, unknown>>[] {
+  if (!node) return out
+  if (Array.isArray(node)) {
+    for (const child of node) collectElements(child, predicate, out)
+    return out
+  }
+  if (!isValidElement(node)) return out
+  const el = node as ReactElement<Record<string, unknown>>
+  if (predicate(el)) out.push(el)
+  if (el.props?.children) collectElements(el.props.children as ReactNode, predicate, out)
+  return out
+}
+
+describe('QuickSkillsPopover 1:1 width sync, two-line full description & layout guards', () => {
   const noop = () => {}
 
-  it('binds row highlight and footer preview to the exact same clamped activeIndex without sticky headers or backdrop-blur', () => {
-    const menu = buildCommandMenuView(overview, builtins, {
+  it('syncs popover width 1:1 with the composer card across wide desktop and narrow split panes', () => {
+    const wide = computeComposerPopoverGeometry({
+      anchor: { left: 260, right: 1300, top: 640, bottom: 780 },
+      viewportWidth: 1600,
+      mode: 'match'
+    })
+    expect(wide).toEqual({ left: 260, width: 1040, maxWidth: 1040 })
+
+    const narrowSplit = computeComposerPopoverGeometry({
+      anchor: { left: 48, right: 508, top: 640, bottom: 780 },
+      viewportWidth: 1440,
+      mode: 'match'
+    })
+    expect(narrowSplit).toEqual({ left: 48, width: 460, maxWidth: 460 })
+  })
+
+  it('renders two-line items with untruncated full descriptions, fixed pin slots, and compact 36px footer', () => {
+    const longDescription = '全面审查架构边界、状态同步、深浅色对比度与长文本折行规范，确保桌面端多栏布局下每条说明都完整可见而不会被省略号截断'
+    const longOverview: ExtOverview = {
+      ...overview,
+      skills: [
+        skill('architecture-review', {
+          source: 'project',
+          packName: 'claude-plugins-official',
+          translatedDescription: longDescription
+        }),
+        ...overview.skills
+      ]
+    }
+    const menu = buildCommandMenuView(longOverview, builtins, {
       query: '',
       pinned: [],
       recentIds: [],
       locale: 'zh-CN'
     })
     const targetIndex = 2
-    const expectedKey = extensionPinKey(menu.flat[targetIndex])
     const html = renderToStaticMarkup(
       createElement(QuickSkillsPopover, {
         mode: 'picker',
@@ -330,21 +377,50 @@ describe('QuickSkillsPopover active item sync & layout guards', () => {
       })
     )
 
-    // Exactly one row is active, and it matches the footer data-active-item
+    // Exactly one row is active
     const activeRows = html.match(/data-active="true"/g) ?? []
     expect(activeRows).toHaveLength(1)
     expect(html).toContain(`data-skill-index="${targetIndex}" data-active="true"`)
-    expect(html).toContain(`data-active-item="${expectedKey}"`)
 
-    // Height cap, clean padding, non-sticky group headers, solid surface (no backdrop-blur)
-    expect(html).toContain('max-h-[268px]')
+    // Full description rendered with wrapping and ZERO truncation classes
+    expect(html).toContain(longDescription)
+    const descMatches = [...html.matchAll(/<p[^>]*data-skill-desc[^>]*class="([^"]+)"/g)]
+    expect(descMatches.length).toBeGreaterThan(0)
+    for (const match of descMatches) {
+      const cls = match[1]
+      expect(cls).toContain('whitespace-normal')
+      expect(cls).toContain('break-words')
+      expect(cls).toContain('pl-[14px]')
+      expect(cls).not.toContain('truncate')
+      expect(cls).not.toContain('whitespace-nowrap')
+      expect(cls).not.toContain('overflow-hidden')
+      expect(cls).not.toContain('line-clamp-')
+    }
+
+    // Fixed-width pin slot rendered on every row (even unpinned/unhighlighted) to prevent layout shift
+    const pinSlots = html.match(/data-pin-slot/g) ?? []
+    expect(pinSlots).toHaveLength(menu.flat.length)
+    expect(html).toContain('h-5 w-5 shrink-0')
+    expect(html).toContain('opacity-0 pointer-events-none')
+
+    // Responsive source badge max-width (120px narrow split, 240px wide)
+    expect(html).toContain('max-w-[120px]')
+    expect(html).toContain('@min-[560px]/skills-popover:max-w-[240px]')
+
+    // Redundant bottom description preview removed; compact single-line 36px footer retained
+    expect(html).not.toContain('data-skill-preview')
+    expect(html).toContain('data-skill-footer')
+    expect(html).toContain('h-9 shrink-0')
+    expect(html).toContain('data-skill-manage')
+
+    // Height cap via CSS class, clean padding, non-sticky group headers, solid surface (no backdrop-blur)
+    expect(html).toContain('as-skills-list')
     expect(html).toContain('py-1.5')
     expect(html).toContain('px-3 py-1.5 text-[11px] leading-normal')
     expect(html).not.toContain('sticky')
     expect(html).not.toContain('backdrop-blur')
-    expect(html).not.toContain('group-hover:opacity-100')
 
-    // Out-of-bounds active index clamps cleanly to the last item so highlight & footer never desync
+    // Out-of-bounds active index clamps cleanly to the last item
     const clampedHtml = renderToStaticMarkup(
       createElement(QuickSkillsPopover, {
         mode: 'inline',
@@ -363,9 +439,75 @@ describe('QuickSkillsPopover active item sync & layout guards', () => {
       })
     )
     const lastIndex = menu.flat.length - 1
-    const lastKey = extensionPinKey(menu.flat[lastIndex])
     expect(clampedHtml).toContain(`data-skill-index="${lastIndex}" data-active="true"`)
-    expect(clampedHtml).toContain(`data-active-item="${lastKey}"`)
+  })
+
+  it('preserves keyboard ↑/↓/Enter/Esc navigation and Browse All click callback', async () => {
+    vi.resetModules()
+    vi.doMock('react', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('react')>()
+      return {
+        ...actual,
+        useEffect: () => {},
+        useLayoutEffect: () => {},
+        useRef: <T,>(init: T) => ({ current: init })
+      }
+    })
+
+    const { QuickSkillsPopover: InteractivePopover } = await import('../components/Extensions')
+    const menu = buildCommandMenuView(overview, builtins, {
+      query: '',
+      pinned: [],
+      recentIds: [],
+      locale: 'zh-CN'
+    })
+    const onHover = vi.fn()
+    const onPick = vi.fn()
+    const onCancel = vi.fn()
+    const onManage = vi.fn()
+
+    const tree = InteractivePopover({
+      mode: 'inline',
+      query: '',
+      menu,
+      kind: 'claude',
+      pins: [],
+      loading: false,
+      active: 1,
+      onQuery: noop,
+      onPick,
+      onHover,
+      onDismiss: noop,
+      onCancel,
+      onManage
+    })
+
+    const rootEl = collectElements(tree, (el) => 'data-quick-skills-popover' in el.props)[0]
+    const makeKey = (key: string) => ({
+      key,
+      keyCode: 0,
+      target: {},
+      nativeEvent: { isComposing: false } as KeyboardEvent,
+      preventDefault: vi.fn()
+    } as unknown as ReactKeyboardEvent<HTMLDivElement>)
+
+    ;(rootEl.props.onKeyDown as (e: ReactKeyboardEvent<HTMLDivElement>) => void)(makeKey('ArrowDown'))
+    expect(onHover).toHaveBeenCalledWith(2)
+
+    ;(rootEl.props.onKeyDown as (e: ReactKeyboardEvent<HTMLDivElement>) => void)(makeKey('ArrowUp'))
+    expect(onHover).toHaveBeenCalledWith(0)
+
+    ;(rootEl.props.onKeyDown as (e: ReactKeyboardEvent<HTMLDivElement>) => void)(makeKey('Enter'))
+    expect(onPick).toHaveBeenCalledWith(menu.flat[1])
+
+    ;(rootEl.props.onKeyDown as (e: ReactKeyboardEvent<HTMLDivElement>) => void)(makeKey('Escape'))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+
+    const manageBtn = collectElements(tree, (el) => 'data-skill-manage' in el.props)[0]
+    ;(manageBtn.props.onClick as () => void)()
+    expect(onManage).toHaveBeenCalledTimes(1)
+
+    vi.doUnmock('react')
   })
 })
 
