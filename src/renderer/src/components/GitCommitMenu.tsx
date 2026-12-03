@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { GitGraphCommit, GitResetMode } from '@shared/types'
 import { useLayer } from '../lib/escStack'
 import { clampMenuPosition } from '../lib/floatingPosition'
-import { btnPrimary, btnSecondary } from '../lib/ui'
+import { btnPrimary, btnSecondary, menuItemCls, menuSepCls, menuSurface } from '../lib/ui'
 import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import type { ProjectGitTools, RunGit } from '../state/useProjectGit'
@@ -14,11 +14,10 @@ export type GitMenuSelection = { commit: GitGraphCommit; x: number; y: number; t
 const resetModes: GitResetMode[] = ['soft', 'mixed', 'hard']
 const resetLabels = { soft: 'git.resetSoft', mixed: 'git.resetMixed', hard: 'git.resetHard' } as const
 
-export function GitCommitMenu({ dir, tools, selection, host, onClose, onBranchForm, onTagForm, onCopyHash }: {
+export function GitCommitMenu({ dir, tools, selection, onClose, onBranchForm, onTagForm, onCopyHash }: {
   dir: string
   tools: ProjectGitTools | null
   selection: GitMenuSelection
-  host: HTMLElement
   onClose: () => void
   onBranchForm: () => void
   onTagForm: () => void
@@ -47,13 +46,16 @@ export function GitCommitMenu({ dir, tools, selection, host, onClose, onBranchFo
       el.style.top = `${pos.top}px`
     }
     const dismiss = (event: PointerEvent) => {
-      if (!el.contains(event.target as Node)) onClose()
+      if (event.target instanceof Node && !el.contains(event.target)) onClose()
     }
     fit()
     el.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+    const observer = new ResizeObserver(fit)
+    observer.observe(el)
     window.addEventListener('pointerdown', dismiss, true)
     window.addEventListener('resize', fit)
     return () => {
+      observer.disconnect()
       window.removeEventListener('pointerdown', dismiss, true)
       window.removeEventListener('resize', fit)
     }
@@ -81,13 +83,13 @@ export function GitCommitMenu({ dir, tools, selection, host, onClose, onBranchFo
   }
   const item = (label: string, action: () => void, disabled = false, destructive = false) => (
     <button role="menuitem" type="button" key={label} tabIndex={-1} disabled={disabled} title={label} onClick={() => { close(); action() }}
-      className={`flex w-full min-w-0 items-center rounded-md px-2 py-1.5 text-left text-[12px] focus-visible:bg-surface-2 focus-visible:outline-none hover:bg-surface-2 disabled:opacity-45 ${destructive ? 'text-danger' : 'text-ink'}`}>
+      className={menuItemCls(destructive)}>
       <span className="min-w-0 flex-1 truncate whitespace-nowrap">{label}</span>
     </button>
   )
   return createPortal(
     <div role="menu" aria-label={t('git.commitActions', { hash: commit.shortHash })} ref={menu}
-      className="fixed z-10 max-h-[calc(100vh-16px)] w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] overflow-y-auto rounded-lg border border-editor-hairline bg-elevated p-1 shadow-lg"
+      className={menuSurface}
       onContextMenu={(event) => event.preventDefault()}
       onKeyDown={(event) => {
         if (event.key === 'Tab') {
@@ -112,13 +114,15 @@ export function GitCommitMenu({ dir, tools, selection, host, onClose, onBranchFo
       {item(t('git.copyFullHash'), () => onCopyHash(commit.hash))}
       {item(t('git.copyCommitMessage'), () => void copyMessage())}
       {tools && <>
-        <div role="separator" className="my-1 border-t border-hairline" />
+        <div role="separator" className={menuSepCls} />
         {item(t('git.cherryPick'), () => void tools.run({ kind: 'cherryPick', hash: commit.hash }), tools.disabled)}
         {item(t('git.revertCommit'), () => void tools.run({ kind: 'revert', hash: commit.hash, mainline: commit.parents.length > 1 ? 1 : undefined }), tools.disabled)}
-        {resetModes.map((mode) => item(t(resetLabels[mode]), () => void reset(mode), tools.disabled, mode === 'hard'))}
+        {resetModes.filter((mode) => mode !== 'hard').map((mode) => item(t(resetLabels[mode]), () => void reset(mode), tools.disabled))}
+        <div role="separator" className={menuSepCls} />
+        {item(t(resetLabels.hard), () => void reset('hard'), tools.disabled, true)}
       </>}
     </div>,
-    host
+    document.body
   )
 }
 

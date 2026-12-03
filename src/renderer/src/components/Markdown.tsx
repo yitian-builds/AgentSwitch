@@ -126,10 +126,10 @@ function CodeBlock({ children, variant = 'assistant' }: { children?: ReactNode; 
   }
   return (
     <div className="md-code group">
-      <div className={`flex h-8 items-center justify-between px-3.5 text-[12px] ${user ? 'text-white/85' : 'text-ink-3'}`}>
+      <div className="flex h-8 items-center justify-between px-3.5 text-[12px] text-ink-3">
         <span className="font-mono">{lang || 'text'}</span>
         <button type="button" onClick={() => void copy()} className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 ${user
-          ? 'text-white/90 hover:bg-white/15 hover:text-white focus-visible:outline-white'
+          ? 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink focus-visible:outline-accent'
           : 'opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/[0.05] hover:text-ink'}`}>
           {copied ? <IconCheck size={13} className={user ? undefined : 'text-ok'} /> : <IconCopy size={13} />}
           {copied ? t('common.copied') : t('common.copy')}

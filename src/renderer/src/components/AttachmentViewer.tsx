@@ -4,6 +4,7 @@ import type { AttachmentText } from '@shared/types'
 import type { Attachment } from '../state/chat'
 import { useEscape } from '../lib/escStack'
 import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
+import { modalSurface, overlayLayer } from '../lib/ui'
 import { attachmentImages, attachmentPaths, MissingFile, useImageCandidate } from './FilePreview'
 import { t } from '../state/i18n'
 import { IconExternal, IconFile, IconFolder, IconX } from './icons'
@@ -105,7 +106,7 @@ function TextView({ a, projectDir, onClose, onRebindProject, revision = 0 }: Vie
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocus(dialogRef, true)
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-(--scrim-soft)" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className={`fixed inset-0 ${overlayLayer.modal} flex items-center justify-center bg-(--scrim-soft)`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={dialogRef}
         role="dialog"
@@ -113,7 +114,7 @@ function TextView({ a, projectDir, onClose, onRebindProject, revision = 0 }: Vie
         aria-label={a.name}
         tabIndex={-1}
         onKeyDown={cycleDialogFocus}
-        className="flex max-h-[80vh] w-[760px] max-w-[88vw] flex-col overflow-hidden rounded-2xl bg-surface shadow-[0_0_0_1px_var(--ring),0_24px_64px_rgba(0,0,0,0.22)] outline-none"
+        className={`flex max-h-[80vh] w-[760px] max-w-[88vw] flex-col overflow-hidden outline-none ${modalSurface}`}
       >
         <div className="flex items-center gap-2.5 border-b border-hairline px-4 py-3">
           <IconFile size={16} className="shrink-0 text-ink-2" />

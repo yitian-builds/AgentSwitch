@@ -1,3 +1,4 @@
+import { UiModeControl } from './UiModeControl'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { KINDS, type HistoryEntry, type ProfileKind, type ThemeMode } from '@shared/types'
 import { LOCALES, LOCALE_NAMES, translate, type LanguagePref, type MsgKey } from '@shared/i18n'
@@ -138,6 +139,14 @@ const ITEMS: Item[] = [
     Body: OnboardingRow
   },
   {
+    id: 'uiMode',
+    section: 'appearance',
+    title: 'mode.label',
+    keys: ['mode.simple', 'mode.developer', 'mode.simpleHint', 'mode.developerHint'],
+    words: 'simple developer workbench 简洁 开发者 簡潔 開發者 シンプル 開発者',
+    Body: ({ title }) => <Row label={title}><UiModeControl /></Row>
+  },
+  {
     id: 'theme',
     section: 'appearance',
     title: 'set.theme',
@@ -237,7 +246,7 @@ const ITEMS: Item[] = [
 /** Cards per section: ids that share one card. */
 const LAYOUT: Record<Exclude<SettingsSection, 'about' | 'extensions'>, string[][]> = {
   general: [['language'], ['sendKey', 'defaultDriver'], ['networkProxy'], ['onboarding']],
-  appearance: [['theme']],
+  appearance: [['uiMode'], ['theme']],
   usage: [['probe', 'threshold']],
   data: [['transfer'], ['dataDir'], ['history']],
   developer: [['debugTerminal', 'gitTools']],

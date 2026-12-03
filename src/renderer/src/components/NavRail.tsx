@@ -1,20 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { HistoryEntry, HistoryThread, ProfileKind } from '@shared/types'
-import { useAppActions, useAppData, useAppLayout, useAppOverlays } from '../state/AppContext'
+import { useAppActions, useAppData, useAppDrawer, useAppLayout, useAppOverlays } from '../state/AppContext'
 import { activeThread, archiveThread, chatMarkdown, clearUnread, deleteThread, importedThreadOf, isThreadBusy, openHistory, renameThread, selectThread, stop, togglePin, unarchiveThread, useChat, type Thread } from '../state/chat'
 import { TRAFFIC_LIGHT_SAFE_LEFT_PX } from '../lib/editorLayout'
 import { useEscape } from '../lib/escStack'
 import { clampMenuPosition } from '../lib/floatingPosition'
 import { formatFullLocalTime, formatListTime } from '../lib/listTime'
-import { getSidebarGroups, loadCollapsedProjects, saveCollapsedProjects } from '../lib/sidebarGroups'
+import { getSidebarGroups, getTimeGroupedThreads, loadCollapsedProjects, saveCollapsedProjects } from '../lib/sidebarGroups'
 import { useStartThread } from '../state/threads'
-import { isReady, isSignedIn, underlineTab } from '../lib/ui'
+import { isReady, isSignedIn, menuItemCls, menuSepCls, menuSurface, underlineTab } from '../lib/ui'
 import { BrandMark, KindAvatar } from './common'
-import { IconArchive, IconArrowUp, IconChat, IconCheck, IconChevronDown, IconEngine, IconGauge, IconGear, IconPin, IconPlus, IconRefresh, IconSearch, IconSidebar, IconX, Spinner } from './icons'
+import { IconArchive, IconArrowUp, IconCheck, IconChevronDown, IconEngine, IconGauge, IconGear, IconPin, IconPlus, IconRefresh, IconSearch, IconSidebar, IconTerminal, IconX, Spinner } from './icons'
 import { EditorResizeHandle } from './EditorResizeHandle'
 import { FolderIcon } from './FileTypeIcon'
 import { t } from '../state/i18n'
+import { getThreadMenuDisclosure } from '../lib/uiMode'
 import { useSettings } from '../state/settings'
 import { useDraft, pickDriver } from '../state/draft'
 import { fmtTokens, quotaLevel, tokenSum, useUsage } from '../state/usage'
@@ -43,10 +44,12 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
   hiddenByMaximize?: boolean
   needsTrafficLightSafeArea: boolean
 }) {
+  const { projectActions: developer, deleteMessage } = getThreadMenuDisclosure(useSettings().uiMode)
   const { info, profiles } = useAppData()
   const { page, sidebarOpen, trafficLightOwner } = useAppLayout()
   const { settingsOpen } = useAppOverlays()
-  const { navigate, confirm, toast, openSettings, toggleSidebar } = useAppActions()
+  const { drawer } = useAppDrawer()
+  const { navigate, confirm, toast, openSettings, toggleSidebar, openDrawer, closeDrawer } = useAppActions()
   const visible = sidebarOpen && !hiddenByMaximize
   const version = info?.version ? `v${info.version.replace(/^v/i, '')}` : null
   const appUpdate = useAppUpdate()
@@ -56,17 +59,28 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
   const current = activeThread(chat)
   const [tab, setTab] = useState<'threads' | 'history'>('threads')
   const [query, setQuery] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const searchToggle = useRef<HTMLButtonElement>(null)
   const q = query.trim().toLowerCase()
   const search = useRef<HTMLInputElement>(null)
-  // ⌘K (menu bar 显示 › 搜索对话)
+  // The native menu can reveal the search field even when it is currently unmounted.
   useEffect(() => {
     const focus = () => {
+      setSearchOpen(true)
       search.current?.focus()
       search.current?.select()
     }
     window.addEventListener('agentswitch:focus-search', focus)
     return () => window.removeEventListener('agentswitch:focus-search', focus)
   }, [])
+  useLayoutEffect(() => {
+    if (searchOpen) search.current?.focus()
+  }, [searchOpen])
+  const closeSearch = () => {
+    setQuery('')
+    setSearchOpen(false)
+    searchToggle.current?.focus()
+  }
 
   const [archivedOpen, setArchivedOpen] = useState(false)
   const [expandedProjects, setExpandedProjects] = useState(() => new Set<string>())
@@ -76,6 +90,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
     () => getSidebarGroups(chat.threads, { activeThreadId: chat.activeId, expandedProjects, collapsedProjects, query: q }),
     [chat.threads, chat.activeId, expandedProjects, collapsedProjects, q]
   )
+  const timeGroups = developer ? null : getTimeGroupedThreads(chat.threads, q, Date.now())
   const showArchived = archivedOpen || (!!q && archivedThreads.length > 0) || !!current?.archived
 
   const setProjectCollapsed = (dir: string, collapsed: boolean) => {
@@ -99,14 +114,14 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
     let purgeCli = false
     const ok = await confirm({
       title: t('del.title', { title: th.title }),
-      message: t('del.message'),
+      message: t(deleteMessage),
       confirmLabel: t('del.confirm'),
       destructive: true,
-      option: {
+      option: developer ? {
         label: t('del.optionLabel'),
         hint: th.imported ? t('del.hintImported') : t('del.hintOwn'),
         onChange: (v) => (purgeCli = v)
-      }
+      } : undefined
     })
     if (!ok) return
     const r = await deleteThread(th.id, purgeCli).catch((e: unknown) => {
@@ -117,6 +132,20 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
     else if (r?.trashed.length) toast({ kind: 'success', title: t('del.trashed', { n: r.trashed.length }) })
   }
 
+  const renderThread = (th: Thread) => (
+    <ThreadRow
+      key={th.id}
+      t={th}
+      active={th.id === current?.id}
+      onOpen={() => {
+        selectThread(th.id)
+        navigate('workbench')
+      }}
+      onDelete={() => void remove(th)}
+      onNewHere={() => start(th.projectDir ?? null)}
+    />
+  )
+
   const sidebarId = useId()
   const [width, setWidth] = useState(() => clampWidth(Number(localStorage.getItem(SIDEBAR_KEY)) || SIDEBAR_DEFAULT))
   useEffect(() => localStorage.setItem(SIDEBAR_KEY, String(width)), [width])
@@ -125,9 +154,9 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
     <nav
       aria-hidden={!visible}
       inert={!visible}
-      className={`drag relative shrink-0 overflow-hidden bg-sidebar ${
-        trafficLightOwner === 'none' ? 'transition-[width,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] has-[[data-dragging]]:transition-none motion-reduce:transition-none' : ''
-      } ${visible ? 'border-r border-editor-hairline opacity-100' : 'pointer-events-none border-r-0 opacity-0'}`}
+      className={`drag relative shrink-0 overflow-hidden bg-transparent ${
+        trafficLightOwner === 'none' ? 'transition-[width,opacity] duration-[var(--motion-base)] ease-[var(--ease-out-quint)] has-[[data-dragging]]:transition-none motion-reduce:transition-none' : ''
+      } ${visible ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
       style={{ width: visible ? width : 0 }}
     >
       <div id={sidebarId} className="flex h-full flex-col" style={{ width }}>
@@ -171,48 +200,62 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
         </div>
       </div>
 
-      <div className="px-3 pb-2" hidden={!chatsAvailable}>
-        <button
-          onClick={() => start(current?.projectDir ?? null)}
-          className="no-drag flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-editor-hairline bg-elevated text-[13px] font-medium text-ink shadow-xs transition-colors hover:bg-fill active:scale-[0.98]"
-        >
-          <IconChat size={14} className="text-accent" aria-hidden /> {t('nav.newChat')}
+      <div className={`no-drag items-center gap-1.5 px-3 pb-2 ${chatsAvailable ? 'flex' : 'hidden'}`}>
+        <button type="button" onClick={() => start(current?.projectDir ?? null)}
+          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[10px] border border-editor-hairline bg-elevated px-2.5 text-[13px] font-medium text-ink transition-colors hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-accent">
+          <IconPlus size={14} className="shrink-0 text-ink-2" aria-hidden /> <span className="truncate">{t('nav.newChat')}</span>
+        </button>
+        <button ref={searchToggle} type="button" aria-expanded={searchOpen} aria-label={t('nav.searchThreads')}
+          title={`${t('nav.searchThreads')} (⌘K)`} onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}
+          className="grid size-8 shrink-0 place-items-center rounded-[10px] text-ink-2 transition-colors hover:bg-(--as-hover-bg) focus-visible:outline-2 focus-visible:outline-accent aria-expanded:bg-(--as-active-bg)">
+          <IconSearch size={15} />
         </button>
       </div>
 
-      <div className="no-drag space-y-2 px-3 pb-2" hidden={!chatsAvailable}>
-        <div className="flex h-8 items-stretch gap-3 border-b border-editor-hairline px-1">
+      {chatsAvailable && searchOpen && (
+        <div className="no-drag px-3 pb-2">
+          <div className="flex h-7 items-center gap-1.5 rounded-md bg-(--as-hover-bg) px-2 text-ink-3 focus-within:ring-1 focus-within:ring-accent">
+            <input
+              ref={search}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Escape') return
+                e.stopPropagation()
+                closeSearch()
+              }}
+              placeholder={t(developer && tab === 'history' ? 'nav.searchHistory' : 'nav.searchThreads')}
+              aria-label={t(developer && tab === 'history' ? 'nav.searchHistory' : 'nav.searchThreads')}
+              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-3"
+            />
+            {query && (
+              <button type="button" onClick={() => { setQuery(''); search.current?.focus() }} className="rounded p-0.5 hover:bg-(--as-hover-bg)" title={t('common.clear')}>
+                <IconX size={11} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {chatsAvailable && developer && (
+        <div className="no-drag mx-3 mb-2 flex h-8 items-stretch gap-3 border-b border-editor-hairline px-1">
           <button type="button" className={underlineTab(tab === 'threads')} aria-pressed={tab === 'threads'}
             onClick={() => setTab('threads')}>{t('nav.tabThreads')}</button>
           <button type="button" className={underlineTab(tab === 'history')} aria-pressed={tab === 'history'}
             onClick={() => setTab('history')} title={t('nav.tabHistoryHint')}>{t('nav.tabHistory')}</button>
         </div>
-        <div className="flex h-7 items-center gap-1.5 rounded-md bg-black/[0.04] px-2 text-ink-3 focus-within:ring-1 focus-within:ring-accent/45 dark:bg-white/[0.05]">
-          <IconSearch size={13} className="shrink-0" />
-          <input
-            ref={search}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
-            placeholder={tab === 'threads' ? t('nav.searchThreads') : t('nav.searchHistory')}
-            className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-3"
-          />
-          {query && (
-            <button onClick={() => setQuery('')} className="rounded p-0.5 hover:bg-black/[0.06]" title={t('common.clear')}>
-              <IconX size={11} />
-            </button>
-          )}
-        </div>
-      </div>
+      )}
 
-      {!chatsAvailable ? <div className="flex-1" /> : tab === 'history' ? (
+      {!chatsAvailable ? <div className="flex-1" /> : developer && tab === 'history' ? (
         <HistoryList query={q} />
       ) : (
       <div className="no-drag min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-        {groups.length === 0 && archivedThreads.length === 0 && (
+        {(timeGroups ? Object.values(timeGroups).every((threads) => threads.length === 0) : groups.length === 0) && archivedThreads.length === 0 && (
           <div className="px-3 pt-6 text-center text-[13px] leading-relaxed text-ink-3">{q ? t('nav.noMatchThreads') : t('nav.noThreads')}</div>
         )}
-        {groups.map(({ dir, collapsed, expanded, extraThreadCount, visibleThreads }) => (
+        {timeGroups ? (['today', 'yesterday', 'earlier'] as const).flatMap((period) => timeGroups[period].length ? [
+          <h2 key={`period-${period}`} className="mt-3 mb-1 px-2.5 text-[11px] font-medium text-ink-3 first:mt-1">{t(`nav.period.${period}`)}</h2>,
+          ...timeGroups[period].map(renderThread)
+        ] : []) : groups.map(({ dir, collapsed, expanded, extraThreadCount, visibleThreads }) => (
           <div key={dir} className="mb-3.5">
             <div className="group flex h-8 items-center gap-1 pr-1">
               <button
@@ -221,7 +264,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
                 disabled={!!q}
                 onClick={() => setProjectCollapsed(dir, !collapsed)}
                 className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pr-1 pl-2.5 text-left text-[13.5px] font-semibold text-ink-2 transition-colors enabled:hover:bg-black/[0.04] dark:enabled:hover:bg-white/[0.05]"
-                title={dir || undefined}
+                title={developer ? dir || undefined : undefined}
               >
                 <FolderIcon size={16} expanded={!collapsed} />
                 <span className="min-w-0 flex-1 truncate">{dir ? baseName(dir) : t('nav.noProject')}</span>
@@ -240,19 +283,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
                 <IconPlus size={14} />
               </button>
             </div>
-            {visibleThreads.map((th) => (
-              <ThreadRow
-                key={th.id}
-                t={th}
-                active={th.id === current?.id}
-                onOpen={() => {
-                  selectThread(th.id)
-                  navigate('workbench')
-                }}
-                onDelete={() => void remove(th)}
-                onNewHere={() => start(th.projectDir ?? null)}
-              />
-            ))}
+            {visibleThreads.map(renderThread)}
             {extraThreadCount > 0 && (
               <button
                 type="button"
@@ -277,19 +308,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
             </button>
             {showArchived && (
               <div className="mt-0.5 space-y-0.5 opacity-85">
-                {archivedThreads.map((th) => (
-                  <ThreadRow
-                    key={th.id}
-                    t={th}
-                    active={th.id === current?.id}
-                    onOpen={() => {
-                      selectThread(th.id)
-                      navigate('workbench')
-                    }}
-                    onDelete={() => void remove(th)}
-                    onNewHere={() => start(th.projectDir ?? null)}
-                  />
-                ))}
+                {archivedThreads.map(renderThread)}
               </div>
             )}
           </div>
@@ -301,11 +320,11 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
         <NavItem
           active={page === 'usage'}
           icon={<IconGauge size={18} className="text-engine-codex" />}
-          label={t('nav.usage')}
+          label={t(developer ? 'nav.usage' : 'mode.availableUsage')}
           onClick={() => navigate('usage')}
-          trailing={<UsageSummary />}
+          trailing={developer ? <UsageSummary /> : undefined}
         />
-        <NavItem
+        {developer && <NavItem
           active={page === 'engines'}
           icon={<IconEngine size={18} className="text-cap-agents" />}
           label={t('nav.engines')}
@@ -317,7 +336,9 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
               </span>
             )
           }
-        />
+        />}
+        {developer && <NavItem active={drawer.open} icon={<IconTerminal size={17} />} label={t('mode.terminal')}
+          onClick={() => { navigate('workbench'); if (drawer.open) closeDrawer(); else openDrawer() }} />}
         <NavItem active={settingsOpen} icon={<IconGear size={18} strokeWidth={1.75} />} label={t('nav.settings')} onClick={() => openSettings()} trailing={<kbd className="font-mono text-[11px] text-ink-3">⌘,</kbd>} />
       </div>
       </div>
@@ -356,6 +377,7 @@ function historyMarkdown(title: string, h: HistoryThread, agentName: string): st
 const errText = (err: unknown) => String(err instanceof Error ? err.message : err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
 function HistoryList({ query }: { query: string }) {
+  const developer = useSettings().uiMode === 'developer'
   const { profiles, byId } = useAppData()
   const { navigate, toast, confirm } = useAppActions()
   const chat = useChat()
@@ -476,7 +498,7 @@ function HistoryList({ query }: { query: string }) {
       {items && groups.length === 0 && <div className="px-3 pt-6 text-center text-[13.5px] text-ink-3">{query ? t('hist.noMatch') : t('hist.none')}</div>}
       {groups.map(([dir, list]) => (
         <div key={dir || '_'} className="mb-3.5">
-          <div className="group flex h-8 items-center gap-2 pr-1 pl-2.5 text-[13.5px] font-semibold text-ink-2" title={dir || t('hist.unknownProject')}>
+          <div className="group flex h-8 items-center gap-2 pr-1 pl-2.5 text-[13.5px] font-semibold text-ink-2" title={developer ? dir || t('hist.unknownProject') : undefined}>
             <FolderIcon size={16} expanded />
             <span className="min-w-0 flex-1 truncate">{dir ? baseName(dir) : t('hist.unknownProject')}</span>
             {dir && (
@@ -528,6 +550,7 @@ function HistoryRow(props: {
   onDelete: () => void
 }) {
   const { e, title, pinned, active, opening } = props
+  const developer = useSettings().uiMode === 'developer'
   const { byId } = useAppData()
   const { toast } = useAppActions()
   const p = byId(e.profileId)!
@@ -576,7 +599,7 @@ function HistoryRow(props: {
         <button
           onClick={props.onOpen}
           onDoubleClick={() => setEditing(true)}
-          title={`${title}\n${p.name} · ${formatFullLocalTime(e.updatedAt)}${e.cwd ? `\n${e.cwd}` : ''}`}
+          title={`${title}\n${p.name} · ${formatFullLocalTime(e.updatedAt)}${developer && e.cwd ? `\n${e.cwd}` : ''}`}
           className={`flex h-[50px] w-full items-center gap-2.5 rounded-lg pr-8 pl-2.5 text-left transition-colors ${active ? 'bg-black/[0.07]' : 'hover:bg-black/[0.035]'}`}
         >
           <KindAvatar kind={e.kind} size={18} />
@@ -593,7 +616,7 @@ function HistoryRow(props: {
           </span>
         </button>
       )}
-      {!editing && <MoreButton open={!!menu} onToggle={(at) => setMenu(at)} />}
+      {!editing && <MoreButton active={active} open={!!menu} onToggle={(at) => setMenu(at)} />}
       {menu && (
         <RowMenu at={menu} onClose={closeMenu}>
           <MenuItem onClick={props.onOpen}>{t('hist.open')}</MenuItem>
@@ -603,7 +626,7 @@ function HistoryRow(props: {
           <MenuItem onClick={() => copy(e.nativeId)}>{t('hist.copyId')}</MenuItem>
           <MenuSep />
           <MenuItem onClick={props.onNewHere}>{e.cwd ? t('nav.newInProject', { name: baseName(e.cwd) }) : t('nav.newNoProject')}</MenuItem>
-          {e.cwd && (
+          {developer && e.cwd && (
             <>
               <MenuItem onClick={() => void window.agentswitch.sys.showInFolder(e.cwd!)}>{t('common.showInFinder')}</MenuItem>
               <MenuItem onClick={() => copy(e.cwd!)}>{t('proj.copyPath')}</MenuItem>
@@ -626,7 +649,7 @@ function HistoryRow(props: {
 }
 
 /** The ··· on a sidebar row: opens its menu under the button (a second click closes it). */
-function MoreButton({ open, onToggle }: { open: boolean; onToggle: (at: MenuAt | null) => void }) {
+function MoreButton({ open, active, onToggle }: { open: boolean; active: boolean; onToggle: (at: MenuAt | null) => void }) {
   const ref = useRef<HTMLButtonElement>(null)
   return (
     <button
@@ -638,8 +661,9 @@ function MoreButton({ open, onToggle }: { open: boolean; onToggle: (at: MenuAt |
         const r = ref.current!.getBoundingClientRect()
         onToggle({ x: r.right, y: r.bottom + 4, alignRight: true, flipY: r.top - 4 })
       }}
-      className={`absolute top-1/2 right-1.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-ink-3 transition-opacity hover:bg-black/[0.06] hover:text-ink ${
-        open ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+      aria-expanded={open}
+      className={`row-more absolute top-1/2 right-1.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-ink-3 hover:bg-black/[0.06] hover:text-ink ${
+        open || active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100'
       }`}
       title={t('common.more')}
     >
@@ -653,6 +677,7 @@ function MoreButton({ open, onToggle }: { open: boolean; onToggle: (at: MenuAt |
 }
 
 function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: { t: Thread; active: boolean; onOpen: () => void; onDelete: () => void; onNewHere: () => void }) {
+  const developer = getThreadMenuDisclosure(useSettings().uiMode).projectActions
   const { byId } = useAppData()
   const { toast } = useAppActions()
   const [editing, setEditing] = useState(false)
@@ -696,31 +721,34 @@ function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: { t: Thread; 
               setEditing(false)
             }
           }}
-          className="h-[50px] w-full rounded-lg bg-surface px-2.5 text-[14px] text-ink ring-2 ring-accent/40 outline-none"
+          className={`w-full rounded-[8px] bg-surface px-2.5 text-ink ring-2 ring-accent/40 outline-none ${developer ? 'h-[50px] text-[14px]' : 'h-[34px] text-[13px]'}`}
         />
       ) : (
         <button
           onClick={onOpen}
           onDoubleClick={() => setEditing(true)}
-          className={`flex h-[50px] w-full items-center gap-2.5 rounded-lg pr-8 pl-2.5 text-left transition-colors ${
+          aria-current={active || undefined}
+          title={developer ? undefined : th.title}
+          className={`flex w-full items-center gap-2.5 rounded-[8px] pr-8 pl-2.5 text-left transition-colors ${developer ? 'h-[50px]' : 'h-[34px]'} ${
             active
-              ? 'bg-black/[0.07]'
+              ? 'bg-(--as-active-bg)'
               : th.unread === 'done'
                 ? 'bg-ok-soft/45 hover:bg-ok-soft/70'
                 : th.unread === 'error'
                   ? 'bg-danger-soft/45 hover:bg-danger-soft/70'
                   : th.unread === 'paused'
                     ? 'bg-warn-soft/45 hover:bg-warn-soft/70'
-                    : 'hover:bg-black/[0.035]'
+                    : 'hover:bg-(--as-hover-bg)'
           }`}
         >
-          {kind && <KindAvatar kind={kind} size={18} />}
+          {developer && kind && <KindAvatar kind={kind} size={18} />}
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className={`flex items-center gap-1 text-[14px] leading-[20px] ${active || th.unread ? 'font-medium text-ink' : 'text-ink/85'}`}>
+            <span className={`flex items-center gap-1 ${developer ? 'text-[14px] leading-5' : 'text-[13px]'} ${active || th.unread ? 'font-medium text-ink' : 'text-ink-2'}`}>
               {th.pinned && <IconPin size={12} className="shrink-0 text-ink-3" aria-label={t('nav.pinned')} />}
               <span className="truncate">{th.title}</span>
+              {!developer && busy && <span className="shrink-0" aria-label={t('nav.replying')} role="img"><Spinner size={11} className="text-accent" /></span>}
             </span>
-            <span className="flex items-center gap-1 text-[12px] leading-[17px] text-ink-3">
+            {developer && <span className="flex items-center gap-1 text-[12px] leading-[17px] text-ink-3">
               {busy ? (
                 <>
                   <Spinner size={11} className="text-accent" />
@@ -745,18 +773,18 @@ function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: { t: Thread; 
               ) : (
                 <ListTime ts={th.updatedAt} />
               )}
-            </span>
+            </span>}
           </span>
         </button>
       )}
       {!editing && !busy && th.unread && (
         <span
-          className={`pointer-events-none absolute top-1/2 right-3 h-2 w-2 -translate-y-1/2 rounded-full transition-opacity group-hover:opacity-0 ${menu ? 'opacity-0' : 'opacity-100'} ${
+          className={`row-unread pointer-events-none absolute top-1/2 right-3 h-2 w-2 -translate-y-1/2 rounded-full transition-opacity group-hover:opacity-0 ${menu || active ? 'opacity-0' : 'opacity-100'} group-focus-within:opacity-0 ${
             th.unread === 'done' ? 'bg-green' : th.unread === 'error' ? 'bg-red' : 'bg-orange'
           }`}
         />
       )}
-      {!editing && <MoreButton open={!!menu} onToggle={(at) => setMenu(at)} />}
+      {!editing && <MoreButton active={active} open={!!menu} onToggle={(at) => setMenu(at)} />}
       {menu && (
         <RowMenu at={menu} onClose={closeMenu}>
           <MenuItem onClick={() => setEditing(true)}>{t('common.rename')}</MenuItem>
@@ -773,19 +801,23 @@ function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: { t: Thread; 
           >
             {t('nav.copyChat')}
           </MenuItem>
-          <MenuSep />
-          <MenuItem onClick={onNewHere}>{th.projectDir ? t('nav.newInProject', { name: baseName(th.projectDir) }) : t('nav.newNoProject')}</MenuItem>
-          {th.projectDir && (
+          {developer && (
             <>
-              <MenuItem onClick={() => void window.agentswitch.sys.showInFolder(th.projectDir!)}>{t('common.showInFinder')}</MenuItem>
-              <MenuItem
-                onClick={() => {
-                  void window.agentswitch.sys.copy(th.projectDir!)
-                  toast({ kind: 'success', title: t('common.copied') })
-                }}
-              >
-                {t('proj.copyPath')}
-              </MenuItem>
+              <MenuSep />
+              <MenuItem onClick={onNewHere}>{th.projectDir ? t('nav.newInProject', { name: baseName(th.projectDir) }) : t('nav.newNoProject')}</MenuItem>
+              {th.projectDir && (
+                <>
+                  <MenuItem onClick={() => void window.agentswitch.sys.showInFolder(th.projectDir!)}>{t('common.showInFinder')}</MenuItem>
+                  <MenuItem
+                    onClick={() => {
+                      void window.agentswitch.sys.copy(th.projectDir!)
+                      toast({ kind: 'success', title: t('common.copied') })
+                    }}
+                  >
+                    {t('proj.copyPath')}
+                  </MenuItem>
+                </>
+              )}
             </>
           )}
           {busy && (
@@ -811,7 +843,7 @@ const MenuClose = createContext<() => void>(() => {})
 /**
  * A chat row's menu uses a fixed portal outside the scrolling sidebar.
  * It stays inside the window and flips above the ··· button
- * when there is no room below. Closes on outside click, Esc, scroll, resize or window blur.
+ * when there is no room below. Layout updates only reposition the menu.
  */
 function RowMenu({ at, onClose, children }: { at: MenuAt; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -820,7 +852,7 @@ function RowMenu({ at, onClose, children }: { at: MenuAt; onClose: () => void; c
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    setPos(
+    const fit = () => setPos(
       clampMenuPosition({
         anchorX: at.x,
         anchorY: at.y,
@@ -833,28 +865,32 @@ function RowMenu({ at, onClose, children }: { at: MenuAt; onClose: () => void; c
         flipY: at.flipY
       })
     )
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(el)
+    window.addEventListener('resize', fit)
+    return () => { observer.disconnect(); window.removeEventListener('resize', fit) }
   }, [at])
   useEffect(() => {
     const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && onClose()
     const off = () => onClose()
     window.addEventListener('mousedown', down)
-    window.addEventListener('resize', off)
     window.addEventListener('blur', off)
-    document.addEventListener('scroll', off, true)
+    // Streaming updates can move the sidebar's scroll anchor. Only user scrolling dismisses the menu.
+    window.addEventListener('wheel', down)
     return () => {
       window.removeEventListener('mousedown', down)
-      window.removeEventListener('resize', off)
       window.removeEventListener('blur', off)
-      document.removeEventListener('scroll', off, true)
+      window.removeEventListener('wheel', down)
     }
   }, [onClose])
   return createPortal(
     <div
       ref={ref}
       role="menu"
-      onContextMenu={(e) => e.preventDefault()}
+      onContextMenu={(e) => { e.preventDefault(); e.stopPropagation() }}
       style={{ position: 'fixed', left: pos?.left ?? at.x, top: pos?.top ?? at.y, visibility: pos ? 'visible' : 'hidden' }}
-      className="no-drag z-50 w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] rounded-lg border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]"
+      className={menuSurface}
     >
       <MenuClose.Provider value={onClose}>{children}</MenuClose.Provider>
     </div>,
@@ -869,7 +905,7 @@ function MenuItem({ onClick, danger = false, children }: { onClick: () => void; 
     <button
       role="menuitem"
       title={labelTitle}
-      className={`flex h-8 w-full min-w-0 items-center rounded-md px-2.5 text-left text-[13px] ${danger ? 'text-danger hover:bg-danger-soft' : 'text-ink hover:bg-accent-solid hover:text-white'}`}
+      type="button" className={menuItemCls(danger)}
       onClick={() => {
         close()
         onClick()
@@ -880,7 +916,7 @@ function MenuItem({ onClick, danger = false, children }: { onClick: () => void; 
   )
 }
 
-const MenuSep = () => <div className="mx-2 my-1 h-px bg-hairline" />
+const MenuSep = () => <div role="separator" className={menuSepCls} />
 
 function NavItem({ active, icon, label, onClick, trailing }: { active: boolean; icon: React.ReactNode; label: string; onClick: () => void; trailing?: React.ReactNode }) {
   return (

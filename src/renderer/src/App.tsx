@@ -1,3 +1,4 @@
+import { useSettings } from './state/settings'
 import { AppProvider, useAppActions, useAppData, useAppDrawer, useAppLayout, useAppOverlays } from './state/AppContext'
 import { Modal } from './components/common'
 import { EDITOR_CHAT_MIN_H, EDITOR_PANEL_MIN_H, TRAFFIC_LIGHT_SAFE_LEFT_PX } from './lib/editorLayout'
@@ -136,23 +137,26 @@ function TurnNotifier() {
   return null
 }
 
-function DrawerMainArea({ bottomEditor, children }: { bottomEditor: boolean; children: ReactNode }) {
+function DrawerMainArea({ bottomEditor, insetLeft, children }: { bottomEditor: boolean; insetLeft: boolean; children: ReactNode }) {
   const { drawer } = useAppDrawer()
+  const showDrawer = useSettings().uiMode === 'developer'
   const { height: drawerHeight } = useDrawerLayout()
   const visibleDrawerHeight = bottomEditor
     ? `min(${drawerHeight}px, max(0px, calc(100cqh - ${EDITOR_CHAT_MIN_H + EDITOR_PANEL_MIN_H}px)))`
     : drawerHeight
   return (
-    <main className="relative flex min-w-0 flex-1 flex-col overflow-clip bg-chat-canvas"
-      style={bottomEditor ? { containerType: 'size' } : undefined}>
-      <div
-        className="min-h-0 flex-1 overflow-clip"
-        style={{ paddingBottom: drawer.open ? visibleDrawerHeight : 0 }}
-      >
-        {children}
-      </div>
-      <DebugDrawer visibleHeight={visibleDrawerHeight} />
-    </main>
+    <div className={`flex min-w-0 flex-1 py-[8px] pr-[8px] ${insetLeft ? 'pl-[8px]' : ''}`}>
+      <main className="as-inset-canvas relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-[12px] bg-chat-canvas shadow-[var(--as-canvas-shadow)]"
+        style={bottomEditor ? { containerType: 'size' } : undefined}>
+        <div
+          className="min-h-0 flex-1 overflow-clip"
+          style={{ paddingBottom: showDrawer && drawer.open ? visibleDrawerHeight : 0 }}
+        >
+          {children}
+        </div>
+        {showDrawer && <DebugDrawer visibleHeight={visibleDrawerHeight} />}
+      </main>
+    </div>
   )
 }
 
@@ -198,7 +202,7 @@ function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> })
   const bottomEditor = page === 'workbench' && workspaceEditorOpen && editorLayout.dockPosition === 'bottom'
 
   return (
-    <div className="flex h-full">
+    <div className="as-window-shell flex h-full bg-[var(--as-shell-bg)]">
       {onboarding ? (
         <Suspense fallback={null}>
           <OnboardingPage />
@@ -207,11 +211,11 @@ function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> })
         <>
           <NavRail chatsAvailable={chatsAvailable} hiddenByMaximize={editorMaximized}
             needsTrafficLightSafeArea={trafficLightOwner === 'sidebar'} />
-          <DrawerMainArea bottomEditor={bottomEditor}>
+          <DrawerMainArea bottomEditor={bottomEditor} insetLeft={!sidebarOpen || editorMaximized}>
             {chatsAvailable ? <WorkbenchPage /> : (
               <div className="grid h-full place-items-center px-8 text-center text-sm text-ink-2">
                 {!sidebarOpen && (
-                  <div className="drag absolute inset-x-0 top-0 flex h-[52px] items-center pl-3"
+                  <div className="drag absolute inset-x-0 top-0 flex h-[var(--workbench-header-height)] items-center pl-3"
                     style={trafficLightOwner === 'chat' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
                     <button className="no-drag rounded-lg p-1.5 hover:bg-surface-2" onClick={toggleSidebar}
                       aria-label={t('nav.showSidebar')}>

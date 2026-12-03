@@ -420,6 +420,7 @@ export function ConfirmDialog() {
   const okRef = useRef<HTMLButtonElement>(null)
   const [checked, setChecked] = useState(false)
   useEffect(() => {
+    setChecked(false)
     if (!c?.native) okRef.current?.focus()
   }, [c])
   if (!c) return null
@@ -429,7 +430,7 @@ export function ConfirmDialog() {
         <div className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{c.title}</div>
         <div className="mt-2 min-w-0 text-[14px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">{c.message}</div>
         {c.option && (
-          <label className="mt-4 flex cursor-default items-start gap-2.5 rounded-xl bg-fill px-3 py-2.5">
+          <label className="mt-4 flex cursor-default items-start gap-2.5 rounded-[12px] bg-surface-2 px-3 py-2.5">
             <input
               type="checkbox"
               className="mt-[3px] accent-red"

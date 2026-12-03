@@ -3,7 +3,7 @@ import { KINDS, type ProfileState, type ProfileStatus } from '@shared/types'
 
 vi.mock('../state/i18n', () => ({ t: (key: string) => key }))
 
-import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, accountBadge, isReady, isSignedIn } from './ui'
+import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, accountBadge, isReady, isSignedIn, menuItemCls, menuSurface, modalSurface, overlayLayer, popover } from './ui'
 
 function makeProfile(status: ProfileStatus): ProfileState {
   return {
@@ -74,4 +74,15 @@ describe('semantic tones', () => {
     expect(EXT_CAPABILITY_TONE.rules).toBe(EXT_CAPABILITY_TONE.context)
     expect(EXT_CAPABILITY_TONE.hooks).toBe(EXT_CAPABILITY_TONE.context)
   })
+})
+
+it('keeps project overlays opaque and ordered above the inset canvas', () => {
+  expect(overlayLayer).toEqual({ popover: 'z-[60]', contextMenu: 'z-[70]', modal: 'z-[80]', priority: 'z-[90]' })
+  for (const surface of [popover, menuSurface, modalSurface]) {
+    expect(surface).toContain('bg-elevated')
+    expect(surface).toContain('border-(--as-border-strong)')
+    expect(surface).not.toMatch(/backdrop-(blur|filter)/)
+  }
+  expect(menuItemCls()).toContain('enabled:hover:bg-(--as-hover-bg)')
+  expect(menuItemCls(true)).toContain('text-danger')
 })

@@ -1,19 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useRef, useState } from 'react'
 import type { GitBranch, GitMutation, GitPullStrategy, GitStatus } from '@shared/types'
-import { useEscape } from '../lib/escStack'
-import { clampAnchoredPopoverPosition } from '../lib/floatingPosition'
-import { desktopToolbarButton } from '../lib/ui'
+import { desktopToolbarButton, inputCls, menuItemCls, menuSepCls } from '../lib/ui'
 import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import { setSetting, useSettings } from '../state/settings'
 import type { RunGit } from '../state/useProjectGit'
+import { AnchoredPopover } from './AnchoredPopover'
 import { gitOperationReason } from './GitConflicts'
 import { IconArrowRight, IconArrowUp, IconBranch, IconCheck, IconChevronDown, IconDownload, IconFile, IconGear, IconRefresh, IconSearch, IconX, Spinner } from './icons'
 
-const itemBase = 'flex min-h-8 min-w-0 items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-[12.5px] text-ink transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.07] disabled:opacity-45'
-const item = itemBase + ' w-full'
-export const gitInput = 'w-full min-w-0 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[12px] text-ink outline-none focus:border-accent'
+const item = menuItemCls()
+const itemBase = item.replace('w-full', '')
+export const gitInput = inputCls.replace('h-9', 'h-8').replace('text-[14px]', 'text-[12px]')
 
 export function gitBranchLabel(status: Extract<GitStatus, { repo: true }>) {
   return status.branch ?? (status.detached ? `HEAD@${status.detached}` : 'HEAD')
@@ -45,7 +43,7 @@ export function GitSyncBar({
   const { confirm } = useAppActions()
   const { gitPullStrategy, gitFetchPrune } = useSettings()
   const [options, setOptions] = useState(false)
-  useEscape(() => setOptions(false), options)
+  const optionsTrigger = useRef<HTMLButtonElement>(null)
   const syncItem = compact
     ? desktopToolbarButton.replace('gap-1.5', 'gap-1') + ' disabled:opacity-45 @min-[520px]:min-w-[22px] @min-[520px]:shrink'
     : itemBase
@@ -91,15 +89,14 @@ export function GitSyncBar({
         )
       })}
       {showOptions && (
-        <div className={compact ? 'shrink-0 @min-[520px]:relative' : 'shrink-0'} onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget)) setOptions(false)
-        }}>
-          <button type="button" className={syncItem + (compact ? ' px-1 @min-[520px]:px-1.5' : ' px-1.5')} aria-expanded={options}
+        <div className="shrink-0">
+          <button ref={optionsTrigger} type="button" className={syncItem + (compact ? ' px-1 @min-[520px]:px-1.5' : ' px-1.5')} aria-expanded={options}
             aria-label={t('git.syncOptions')} title={t('git.syncOptions')} onClick={() => setOptions(!options)}>
             <IconGear size={14} />
           </button>
           {options && (
-            <div className={`absolute right-0 z-40 w-fit min-w-[240px] max-w-[min(360px,calc(100vw-32px))] space-y-2 rounded-xl border border-editor-hairline bg-elevated p-2.5 text-[12px] shadow-[0_12px_32px_rgba(0,0,0,0.14)] ${compact ? 'top-full right-1 mt-1 @min-[520px]:right-0' : 'bottom-12 mr-2'}`}>
+            <AnchoredPopover anchor={optionsTrigger} placement={compact ? 'bottom-end' : 'top-end'} onClose={() => setOptions(false)}
+              className="min-w-[min(240px,calc(100vw-24px))] space-y-2 text-[12px]">
               <label className="flex items-center gap-2 px-1 text-ink">
                 <input type="checkbox" checked={gitFetchPrune} onChange={(e) => setSetting('gitFetchPrune', e.target.checked)} />
                 {t('git.fetchPrune')}
@@ -112,11 +109,12 @@ export function GitSyncBar({
                   <option value="rebase">{t('git.rebase')}</option>
                 </select>
               </label>
-              <button type="button" className={item + ' text-danger!'} onClick={() => void forcePush()}
+              <div role="separator" className={menuSepCls} />
+              <button type="button" className={menuItemCls(true)} onClick={() => void forcePush()}
                 disabled={disabled || !!status.inProgress || !status.branch || (!status.upstream && !status.remotes.includes('origin'))}>
                 {t('git.forcePush')}
               </button>
-            </div>
+            </AnchoredPopover>
           )}
         </div>
       )}
@@ -142,32 +140,13 @@ export function GitBranchMenu({
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
-  const [panelPos, setPanelPos] = useState<{ left: number; top: number } | null>(null)
-  const ref = useRef<HTMLDivElement>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
 
   const close = () => {
     setOpen(false)
     setQuery('')
-    setPanelPos(null)
   }
-
-  useEscape(() => {
-    close()
-    trigger.current?.focus()
-  }, open)
-
-  useEffect(() => {
-    if (!open) return
-    const onDown = (event: MouseEvent) => {
-      const target = event.target as Node
-      if (!ref.current?.contains(target) && !panelRef.current?.contains(target)) close()
-    }
-    window.addEventListener('mousedown', onDown)
-    return () => window.removeEventListener('mousedown', onDown)
-  }, [open])
 
   const branchLabel = gitBranchLabel(status)
   const filter = query.trim().toLowerCase()
@@ -229,31 +208,8 @@ export function GitBranchMenu({
   const networkAction = syncActions.find((action) => action.kind === pending)
   const progressLabel = networkAction && t(networkAction.progress)
 
-  useLayoutEffect(() => {
-    if (!open) return
-    const fit = () => {
-      const anchor = trigger.current?.getBoundingClientRect()
-      const panel = panelRef.current
-      if (!anchor || !panel) return
-      const pos = clampAnchoredPopoverPosition({
-        anchor,
-        popoverWidth: panel.offsetWidth,
-        popoverHeight: panel.offsetHeight,
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-        placement: 'top-end',
-        gap: 6,
-        margin: 12
-      })
-      setPanelPos({ left: pos.left, top: pos.top })
-    }
-    fit()
-    window.addEventListener('resize', fit)
-    return () => window.removeEventListener('resize', fit)
-  }, [open, branches.length, expanded])
-
   return (
-    <div ref={ref} className="ml-1 flex min-w-0 max-w-[45%] shrink-0">
+    <div className="ml-1 flex min-w-0 max-w-[45%] shrink-0">
       <button
         ref={trigger}
         type="button"
@@ -274,21 +230,14 @@ export function GitBranchMenu({
         <IconChevronDown size={12} className="shrink-0 text-ink-3" />
       </button>
       <span className="sr-only" role="status">{progressLabel}</span>
-      {open && createPortal(
-        <div
-          ref={panelRef}
-          style={{
-            left: panelPos?.left ?? 0,
-            top: panelPos?.top ?? 0,
-            visibility: panelPos ? 'visible' : 'hidden'
-          }}
-          className="no-drag fixed z-[60] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] rounded-xl border border-editor-hairline bg-elevated p-2 shadow-[0_12px_32px_rgba(0,0,0,0.14)]"
-        >
-          <label className="flex h-8 min-w-0 items-center gap-1.5 rounded-[10px] border border-hairline bg-surface-2/70 px-2.5 transition-colors focus-within:border-accent focus-within:bg-surface">
+      {open && (
+        <AnchoredPopover anchor={trigger} placement="top-end" onClose={close}
+          className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))]">
+          <label className="flex h-8 min-w-0 items-center gap-1.5 rounded-[8px] border border-(--as-border-hairline) bg-surface-2 px-2.5 transition-colors focus-within:border-(--as-border-strong) focus-within:bg-elevated focus-within:ring-1 focus-within:ring-accent">
             <IconSearch size={13} className="shrink-0 text-ink-3" aria-hidden="true" />
             <input
               ref={search}
-              autoFocus
+              data-popover-autofocus
               className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-ink-3"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -361,8 +310,7 @@ export function GitBranchMenu({
             <span className="min-w-0 flex-1 truncate">{t('git.branchesAndHistory')}</span>
             <IconArrowRight size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
           </button>
-        </div>,
-        document.body
+        </AnchoredPopover>
       )}
     </div>
   )

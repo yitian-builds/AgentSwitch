@@ -18,6 +18,7 @@ const listeners = new Set<() => void>()
 function apply(s: ThemeState) {
   state = s
   const root = document.documentElement
+  root.dataset.windowMaterial = s.windowMaterial ?? 'opaque'
   root.classList.toggle('dark', s.dark)
   root.style.colorScheme = s.dark ? 'dark' : 'light'
   listeners.forEach((l) => l())

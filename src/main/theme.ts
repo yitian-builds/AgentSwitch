@@ -1,7 +1,8 @@
 import { app, BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { IPC, type ThemeMode, type ThemeState } from '@shared/types'
+import { createRequire } from 'node:module'
+import { IPC, type ThemeMode, type ThemeState, type WindowMaterial } from '@shared/types'
 
 /**
  * Appearance: 'system' (default) follows macOS; 'light' / 'dark' pin it. nativeTheme.themeSource
@@ -22,18 +23,51 @@ function loadMode(): ThemeMode {
 }
 
 let mode: ThemeMode = 'system'
-export const themeState = (): ThemeState => ({ mode, dark: nativeTheme.shouldUseDarkColors })
+let windowMaterial: WindowMaterial = 'opaque'
+
+type GlassBridge = { setGlass(handle: Buffer, enabled: boolean): boolean }
+let glassBridge: GlassBridge | null = null
+if (process.platform === 'darwin') {
+  try {
+    glassBridge = createRequire(__filename)('./window-material.node') as GlassBridge
+  } catch {
+    // A build without the native addon still has Electron's sidebar vibrancy.
+  }
+}
+
+export const themeState = (): ThemeState => ({ mode, dark: nativeTheme.shouldUseDarkColors, windowMaterial })
 
 export function windowBackgroundColor(dark: boolean): string {
-  return dark ? '#18181b' : '#f7f7f8'
+  return dark ? '#111214' : '#F2F3F5'
+}
+
+const materialByWindow = new WeakMap<BrowserWindow, WindowMaterial>()
+
+export function applyWindowMaterial(window: BrowserWindow): void {
+  const previous = materialByWindow.get(window)
+  const transparentShell = process.platform === 'darwin' &&
+    !nativeTheme.prefersReducedTransparency && !nativeTheme.shouldUseHighContrastColors
+  let material: WindowMaterial = 'opaque'
+  if (transparentShell) {
+    // AppKit availability is checked inside the bridge before creating the view.
+    const glass = previous === 'liquid-glass' || glassBridge?.setGlass(window.getNativeWindowHandle(), true)
+    material = glass ? 'liquid-glass' : 'vibrancy'
+  } else if (previous === 'liquid-glass') {
+    glassBridge?.setGlass(window.getNativeWindowHandle(), false)
+  }
+  if (material !== previous && process.platform === 'darwin') {
+    window.setVibrancy(material === 'vibrancy' ? 'sidebar' : null)
+  }
+  window.setBackgroundColor(material === 'opaque' ? windowBackgroundColor(nativeTheme.shouldUseDarkColors) : '#00000000')
+  materialByWindow.set(window, material)
+  windowMaterial = material
 }
 
 function broadcast(): void {
-  const s = themeState()
   for (const w of BrowserWindow.getAllWindows()) {
     if (w.isDestroyed()) continue
-    w.setBackgroundColor(windowBackgroundColor(s.dark))
-    w.webContents.send(IPC.themeChanged, s)
+    applyWindowMaterial(w)
+    w.webContents.send(IPC.themeChanged, themeState())
   }
 }
 

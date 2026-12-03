@@ -11,7 +11,7 @@ import { registerIpc } from './ipc'
 import type { EditorFileWatcher, WorkspaceSingleWatcher } from './editorFiles'
 import { initShellEnv } from './shellEnv'
 import { handleFileProtocol, registerFileScheme } from './fileProtocol'
-import { initTheme, themeState, windowBackgroundColor } from './theme'
+import { applyWindowMaterial, initTheme, themeState, windowBackgroundColor } from './theme'
 import { initI18n, t } from './i18n'
 import { buildMenu } from './menu'
 import { agyAcpPool, kiroAcpPool } from './acp/pool'
@@ -207,6 +207,7 @@ function createWindow(editorWatcher: EditorFileWatcher, workspaceWatcher: Worksp
   })
 
   const win = mainWindow
+  applyWindowMaterial(win)
   const sendFullScreen = () => win.webContents.send(IPC.windowFullScreenChanged, win.isFullScreen())
   win.on('enter-full-screen', sendFullScreen)
   win.on('leave-full-screen', sendFullScreen)

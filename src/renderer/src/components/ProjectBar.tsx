@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { useChat } from '../state/chat'
-import { useEscape } from '../lib/escStack'
+import { menuItemCls, menuSepCls } from '../lib/ui'
+import { AnchoredPopover } from './AnchoredPopover'
 import { baseName } from '../lib/fileUrl'
 import { t } from '../state/i18n'
 import { IconCheck, IconChevronDown, IconCopy, IconFolder, IconLock, IconPlus, IconX } from './icons'
@@ -23,7 +24,7 @@ function useRecentProjects(): string[] {
   }, [chat.threads])
 }
 
-const item = 'flex h-9 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[13px] text-ink transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
+const item = menuItemCls()
 
 /**
  * Context line under the composer: the chat's project folder. Before the first message it can
@@ -37,7 +38,8 @@ export function ProjectBar({
   onChange,
   onPick,
   onNewHere,
-  gitBranch
+  gitBranch,
+  showPaths = true
 }: {
   dir: string | null
   locked: boolean
@@ -47,18 +49,12 @@ export function ProjectBar({
   onPick: () => void
   onNewHere: (dir: string | null) => void
   gitBranch?: ReactNode
+  showPaths?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
   const recent = useRecentProjects()
-  useEscape(() => setOpen(false), open)
-  useEffect(() => {
-    if (!open) return
-    const down = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
-    window.addEventListener('mousedown', down)
-    return () => window.removeEventListener('mousedown', down)
-  }, [open])
   const close = (fn: () => void) => () => {
     setOpen(false)
     fn()
@@ -66,17 +62,17 @@ export function ProjectBar({
 
   return (
     <div className="relative mt-2 flex min-w-0 items-center gap-1 px-2 whitespace-nowrap">
-      <div ref={ref} className="min-w-0 flex-1">
-        <button
+      <div className="min-w-0 flex-1">
+        <button ref={trigger} type="button" aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
           className={`flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] whitespace-nowrap transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.07] ${open ? 'bg-black/[0.05] dark:bg-white/[0.07]' : ''}`}
-          title={[dir ?? t('wb.projectHint'), projectMissing ? t(dir ? 'proj.missing' : 'proj.unlinked') : null, locked ? t('proj.lockedHint') : null].filter(Boolean).join('\n')}
+          title={[(dir && (showPaths ? dir : baseName(dir))) ?? t('wb.projectHint'), projectMissing ? t(dir ? 'proj.missing' : 'proj.unlinked') : null, locked ? t('proj.lockedHint') : null].filter(Boolean).join('\n')}
         >
           <IconFolder size={14} className={`shrink-0 ${projectMissing ? 'text-warn' : dir ? 'text-accent' : 'text-ink-3'}`} />
           {dir ? (
             <>
               <span className={`max-w-[12rem] min-w-0 shrink truncate font-medium ${projectMissing ? 'text-warn' : 'text-ink'}`}>{baseName(dir)}</span>
-              <span className="hidden min-w-0 truncate text-ink-3 @min-[480px]:inline">{tildePath(dir)}</span>
+              {showPaths && <span className="hidden min-w-0 truncate text-ink-3 @min-[480px]:inline">{tildePath(dir)}</span>}
             </>
           ) : (
             <span className={`min-w-0 truncate ${projectMissing ? 'text-warn' : 'text-ink-3'}`}>{t('nav.noProject')}</span>
@@ -85,11 +81,11 @@ export function ProjectBar({
         </button>
 
         {open && (
-          <div className="absolute bottom-full left-0 z-30 mb-1.5 w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] rounded-xl border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
+          <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))]">
             {locked ? (
               <>
                 <div className="px-2.5 pt-1 pb-1.5 text-[11.5px] leading-relaxed text-ink-3">{dir ? t('proj.lockedHint') : t('proj.lockedNone')}</div>
-                {dir && (
+                {dir && showPaths && (
                   <>
                     <button className={item + ' disabled:opacity-50'} disabled={projectMissing} onClick={close(() => void window.agentswitch.sys.showInFolder(dir))}>
                       <IconFolder size={15} className="shrink-0 text-ink-2" />
@@ -127,17 +123,17 @@ export function ProjectBar({
                 {recent.length > 0 && <div className="px-2.5 pt-1 pb-1 text-[11.5px] text-ink-3">{t('proj.recent')}</div>}
                 <div className="max-h-[300px] overflow-y-auto">
                   {recent.map((p) => (
-                    <button key={p} className={item + ' h-11'} onClick={close(() => onChange(p))} title={p}>
+                    <button key={p} className={item + ' h-auto py-1.5'} onClick={close(() => onChange(p))} title={showPaths ? p : baseName(p)}>
                       <IconFolder size={15} className="shrink-0 text-accent" />
                       <span className="flex min-w-0 flex-1 flex-col leading-tight">
                         <span className="truncate font-medium">{baseName(p)}</span>
-                        <span className="truncate text-[11.5px] text-ink-3">{tildePath(p)}</span>
+                        {showPaths && <span className="truncate text-[11.5px] text-ink-3">{tildePath(p)}</span>}
                       </span>
                       {p === dir && <IconCheck size={14} className="shrink-0 text-accent" />}
                     </button>
                   ))}
                 </div>
-                {recent.length > 0 && <div className="mx-2 my-1 h-px bg-hairline" />}
+                {recent.length > 0 && <div role="separator" className={menuSepCls} />}
                 <button className={item} onClick={close(onPick)}>
                   <IconPlus size={15} className="shrink-0 text-ink-2" />
                   {t('proj.pickOther')}
@@ -149,7 +145,7 @@ export function ProjectBar({
                 </button>
               </>
             )}
-          </div>
+          </AnchoredPopover>
         )}
       </div>
       {gitBranch}

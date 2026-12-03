@@ -178,6 +178,14 @@ export type QuickCapabilityItem =
   | { type: 'rules'; item: RuleFile }
   | { type: 'hooks'; item: HookItem }
 
+export function isEverydayCapability(entry: QuickCapabilityItem): entry is Extract<QuickCapabilityItem, { type: 'skills' | 'agents' }> {
+  return entry.type === 'skills' || entry.type === 'agents'
+}
+
+export function hasFriendlyDescription(entry: QuickCapabilityItem): boolean {
+  return isEverydayCapability(entry) && !!entry.item.translatedDescription
+}
+
 export function extensionPinKey(entry: QuickCapabilityItem): string {
   switch (entry.type) {
     case 'skills': return entry.item.name

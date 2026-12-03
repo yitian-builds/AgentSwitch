@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Thread } from '@shared/chat'
-import { getSidebarGroups, loadCollapsedProjects, saveCollapsedProjects } from './sidebarGroups'
+import { getSidebarGroups, getTimeGroupedThreads, loadCollapsedProjects, saveCollapsedProjects } from './sidebarGroups'
 
 const projectDir = '/projects/AgentSwitch'
 const defaults = {
@@ -153,5 +153,26 @@ describe('collapsed project preferences', () => {
 
     expect(loadCollapsedProjects()).toEqual(new Set())
     expect(() => saveCollapsedProjects(new Set([projectDir]))).not.toThrow()
+  })
+})
+
+describe('sidebar time groups', () => {
+  const now = new Date(2026, 2, 9, 1).getTime()
+  const midnight = new Date(2026, 2, 9).getTime()
+  const yesterday = new Date(2026, 2, 8).getTime()
+
+  it('uses local midnight boundaries, including a day with a daylight-saving transition', () => {
+    const fixture = [thread('today', midnight), thread('evening', midnight - 1),
+      thread('yesterday', yesterday), thread('earlier', yesterday - 1)]
+    expect(getTimeGroupedThreads(fixture, '', now)).toEqual({
+      today: [fixture[0]], yesterday: [fixture[1], fixture[2]], earlier: [fixture[3]]
+    })
+  })
+
+  it('prioritizes pins within a period and only searches conversation titles', () => {
+    const fixture = [thread('recent', now), thread('pinned', midnight, { pinned: true }),
+      thread('archived', now, { archived: true }), thread('preview', now, { preview: true })]
+    expect(getTimeGroupedThreads(fixture, '  CHAT  ', now).today).toEqual([fixture[1], fixture[0]])
+    expect(getTimeGroupedThreads(fixture, 'AgentSwitch', now).today).toEqual([])
   })
 })

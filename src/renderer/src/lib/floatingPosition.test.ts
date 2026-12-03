@@ -122,4 +122,22 @@ describe('clampAnchoredPopoverPosition', () => {
     expect(pos.top).toBe(94)
     expect(pos.top + 280).toBeLessThanOrEqual(800 - 12)
   })
+  it('keeps a bottom-anchored project menu scrollable inside both viewport margins', () => {
+    const pos = clampAnchoredPopoverPosition({
+      anchor: { left: 670, right: 790, top: 340, bottom: 370 },
+      popoverWidth: 350, popoverHeight: 600,
+      viewportWidth: 800, viewportHeight: 390, placement: 'top-start'
+    })
+    expect(pos).toEqual({ left: 438, top: 12, maxHeight: 322, placedAbove: true })
+  })
+
+  it('clamps correctly if an anchor has moved outside the viewport', () => {
+    const pos = clampAnchoredPopoverPosition({
+      anchor: { left: 48, right: 68, top: 520, bottom: 550 },
+      popoverWidth: 240, popoverHeight: 560,
+      viewportWidth: 600, viewportHeight: 400, placement: 'top-start'
+    })
+    expect(pos).toEqual({ left: 48, top: 12, maxHeight: 376, placedAbove: true })
+  })
+
 })

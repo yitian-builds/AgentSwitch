@@ -98,8 +98,9 @@ export function clampAnchoredPopoverPosition({
   const rawLeft = alignEnd ? anchor.right - popoverWidth : anchor.left
   const left = Math.min(Math.max(margin, rawLeft), maxLeft)
 
-  const spaceAbove = Math.max(0, anchor.top - gap - margin)
-  const spaceBelow = Math.max(0, viewportHeight - anchor.bottom - gap - margin)
+  const viewportSpace = Math.max(0, viewportHeight - 2 * margin)
+  const spaceAbove = Math.min(viewportSpace, Math.max(0, anchor.top - gap - margin))
+  const spaceBelow = Math.min(viewportSpace, Math.max(0, viewportHeight - anchor.bottom - gap - margin))
 
   let placedAbove = preferTop
   if (preferTop && popoverHeight > spaceAbove && spaceBelow > spaceAbove) {
@@ -108,8 +109,8 @@ export function clampAnchoredPopoverPosition({
     placedAbove = true
   }
 
-  const availableHeight = Math.max(0, placedAbove ? spaceAbove : spaceBelow)
-  const effectiveHeight = Math.min(popoverHeight, availableHeight || popoverHeight)
+  const availableHeight = (placedAbove ? spaceAbove : spaceBelow) || viewportSpace
+  const effectiveHeight = Math.min(popoverHeight, availableHeight)
   const rawTop = placedAbove ? anchor.top - gap - effectiveHeight : anchor.bottom + gap
   const maxTop = Math.max(margin, viewportHeight - effectiveHeight - margin)
   const top = Math.min(Math.max(margin, rawTop), maxTop)

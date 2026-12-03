@@ -1,8 +1,18 @@
 import { isProfileRateLimited } from '@shared/rateLimit'
+
 import type { FileChange, ProfileKind, ProfileState } from '@shared/types'
 import { t } from '../state/i18n'
 
-export const popover = 'rounded-xl border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]'
+export const overlayLayer = { popover: 'z-[60]', contextMenu: 'z-[70]', modal: 'z-[80]', priority: 'z-[90]' } as const
+
+export const popover = 'rounded-[12px] border border-(--as-border-strong) bg-elevated p-1.5 shadow-[var(--as-composer-shadow)]'
+export const menuSurface = `${popover} no-drag fixed ${overlayLayer.contextMenu} w-fit min-w-[min(180px,calc(100vw-16px))] max-w-[min(480px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-y-auto overscroll-contain tabular-nums`
+export const modalSurface = 'rounded-[16px] border border-(--as-border-strong) bg-elevated shadow-[0_24px_64px_rgba(0,0,0,0.22)] tabular-nums'
+export const menuSepCls = 'mx-1.5 my-1 h-px bg-(--as-border-hairline)'
+export const menuItemCls = (danger = false) =>
+  `flex h-[32px] w-full min-w-0 items-center gap-2 rounded-[8px] px-2.5 text-left text-[13px] whitespace-nowrap transition-colors duration-[var(--motion-fast)] ease-[var(--ease-desktop)] disabled:opacity-45 ${danger
+    ? 'text-danger enabled:hover:bg-danger-soft focus-visible:bg-danger-soft'
+    : 'text-ink enabled:hover:bg-(--as-hover-bg) focus-visible:bg-(--as-hover-bg)'}`
 
 export const desktopToolbarButton =
   'no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md text-[12.5px] font-medium whitespace-nowrap text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] aria-pressed:bg-black/[0.07] aria-expanded:bg-black/[0.07] dark:aria-pressed:bg-white/[0.10] dark:aria-expanded:bg-white/[0.10] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent'
@@ -81,37 +91,22 @@ export const KIND_META: Record<ProfileKind, { name: string; cli: string; vendor:
   reasonix: { name: 'Reasonix', cli: 'reasonix', vendor: 'DeepSeek', letter: 'R', color: '#4f46e5' }
 }
 
-/** Ready to be used right now (installed, signed in, and not rate-limited). */
-export const isReady = (p: ProfileState | undefined): boolean => isSignedIn(p) && !isProfileRateLimited(p)
-
-/** Installed and signed in, including temporarily rate-limited accounts. */
-export const isSignedIn = (p: ProfileState | undefined): boolean => !!p && (p.status === 'idle' || p.status === 'running' || p.status === 'rate_limited')
+export { isReady, isSignedIn } from './profileReadiness'
 
 /* ---- buttons ---------------------------------------------------------------- */
 
 const base =
-  'inline-flex items-center justify-center gap-1.5 font-medium select-none transition-[background-color,color,transform,opacity,box-shadow] duration-150 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+  'inline-flex shrink-0 items-center justify-center gap-1.5 font-medium whitespace-nowrap transition-[background-color,color,opacity,transform] duration-[var(--motion-fast)] ease-[var(--ease-desktop)] motion-safe:active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:pointer-events-none disabled:opacity-45'
+const solid = 'bg-(--as-primary-btn-bg) text-(--as-primary-btn-fg) hover:opacity-90'
+const secondary = 'border border-(--as-border-strong) bg-transparent text-ink hover:bg-(--as-hover-bg)'
 
-/** Apple system-blue primary, subtle inner highlight. */
-export const btnPrimary = `${base} h-9 rounded-[10px] bg-accent-solid px-4 text-[14px] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.25),0_1px_2px_rgba(0,122,255,0.3)] hover:bg-accent-solid-hover`
-
-/** Destructive primary action button. */
-export const btnDanger = `${base} h-9 rounded-[10px] bg-red px-4 text-[14px] text-white hover:bg-red/90 focus-visible:outline-red`
-
-/** Neutral filled button (secondary). */
-export const btnSecondary = `${base} h-9 rounded-[10px] bg-fill px-4 text-[14px] text-ink hover:bg-fill-hover`
-
-/** Compact neutral button for list rows. */
-export const btnRow = `${base} h-8 rounded-lg bg-fill px-3.5 text-[13px] text-ink hover:bg-fill-hover`
-
-/** Compact primary for list rows. */
-export const btnRowPrimary = `${base} h-8 rounded-lg bg-accent-solid px-3.5 text-[13px] text-white hover:bg-accent-solid-hover`
-
-/** Text-only link-style button. */
-export const btnLink = `${base} text-[13px] text-accent hover:text-accent-hover active:scale-100`
-
-/** Quiet icon/ghost button. */
-export const btnGhost = `${base} h-8 rounded-lg px-2.5 text-[13px] text-ink-2 hover:bg-black/[0.05] hover:text-ink`
+export const btnPrimary = `${base} h-9 rounded-[8px] px-4 text-[14px] ${solid}`
+export const btnDanger = `${base} h-9 rounded-[8px] border border-(--as-border-strong) bg-danger-soft px-4 text-[14px] text-danger hover:opacity-90 focus-visible:outline-danger`
+export const btnSecondary = `${base} h-9 rounded-[8px] px-4 text-[14px] ${secondary}`
+export const btnRow = `${base} h-8 rounded-[8px] px-3.5 text-[13px] ${secondary}`
+export const btnRowPrimary = `${base} h-8 rounded-[8px] px-3.5 text-[13px] ${solid}`
+export const btnLink = `${base} text-[13px] text-accent hover:text-accent-hover`
+export const btnGhost = `${base} h-8 rounded-[8px] px-2.5 text-[13px] text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink`
 
 export const inputCls =
-  'h-9 w-full rounded-[10px] bg-fill px-3 text-[14px] text-ink placeholder:text-ink-3 outline-none ring-1 ring-transparent transition-shadow select-text focus:bg-surface focus:ring-2 focus:ring-accent/40'
+  'h-9 w-full min-w-0 rounded-[8px] border border-(--as-border-hairline) bg-surface-2 px-3 text-[14px] text-ink placeholder:text-ink-3 outline-none transition-colors duration-[var(--motion-fast)] ease-[var(--ease-desktop)] select-text focus:border-(--as-border-strong) focus:bg-elevated focus-visible:ring-1 focus-visible:ring-accent'

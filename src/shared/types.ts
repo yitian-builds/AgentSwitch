@@ -948,10 +948,12 @@ export interface DeleteThreadResult {
 
 /** Appearance: follow macOS, or pin light / dark. */
 export type ThemeMode = 'system' | 'light' | 'dark'
+export type WindowMaterial = 'opaque' | 'vibrancy' | 'liquid-glass'
 export interface ThemeState {
   mode: ThemeMode
   /** Effective appearance right now. */
   dark: boolean
+  windowMaterial?: WindowMaterial
 }
 
 // ---- skills / MCP (read-only discovery from local config files) -------------------------

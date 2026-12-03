@@ -5,21 +5,26 @@ import type { OutputFileRef } from '@shared/chat'
 import { deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile, isPreviewableImagePath, joinPosixRelative, outputRefsForMessage, prepareOutputFilePills, resolveOutputFileCandidates } from '@shared/fileResolve'
 import { defaultContextWindowFor, getProviderCapabilities } from '@shared/providerCapabilities'
 import type { ModelOption, ProfileId, ProfileState } from '@shared/types'
+import { AnchoredPopover } from '../components/AnchoredPopover'
 import { QuickSkillsButton, QuickSkillsPopover } from '../components/Extensions'
 import { FileSearchMenu } from '../components/FileSearchMenu'
 import { useOverview, usePins } from '../state/extensions'
 import { useFileSearch, type ComposerFileCandidate } from '../state/useFileSearch'
-import { openOnboarding } from '../state/onboarding'
+import { UiModeControl } from '../components/UiModeControl'
+import { StarterScenes } from '../components/StarterScenes'
+import { ZeroAccountWizard } from '../components/ZeroAccountWizard'
+import { fillStarterPrompt, shouldShowZeroAccountWizard } from '../lib/starterCards'
+import { getModeCopyKey, getSimpleEngineNameKey, getUiModeVisibility } from '../lib/uiMode'
 import { useAppActions, useAppData, useAppDrawer, useAppLayout, useSortedAccounts } from '../state/AppContext'
-import { applyCapabilityInsert, buildCapabilityInsert, buildQuickCapabilitiesView, cycleQuickCapabilityTab, extensionPinKey, matchSlashTrigger, scanCapabilityReferences, type ExtTabId, type QuickCapabilityItem, type QuickCapabilityTab, type SlashTrigger } from '../lib/slashTrigger'
+import { applyCapabilityInsert, buildCapabilityInsert, buildQuickCapabilitiesView, cycleQuickCapabilityTab, extensionPinKey, hasFriendlyDescription, isEverydayCapability, matchSlashTrigger, scanCapabilityReferences, type ExtTabId, type QuickCapabilityItem, type QuickCapabilityTab, type SlashTrigger } from '../lib/slashTrigger'
 import {
   clampFileTreeWidth, clampPanelHeight, clampPanelWidth, defaultPanelWidth, EDITOR_CHAT_MIN_W,
   EDITOR_PANEL_DEFAULT_H, EDITOR_PANEL_RESET_RATIO, EDITOR_TREE_DEFAULT_W, setEditorDockPosition,
   shouldAutoCollapseSidebar, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorDockPosition, type EditorFileTreePosition
 } from '../lib/editorLayout'
-import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, accountBadge, btnPrimary, btnSecondary, desktopToolbarButton, isReady, isSignedIn, popover } from '../lib/ui'
+import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, accountBadge, btnPrimary, btnSecondary, desktopToolbarButton, inputCls, menuItemCls, menuSepCls, isReady, isSignedIn, popover } from '../lib/ui'
 import { defaultHint, effectiveModel, modelLabel, resolveSpec, withEffort } from '../lib/models'
-import { BrandMark, KindAvatar, Modal, ProfileAvatar } from '../components/common'
+import { KindAvatar, Modal, ProfileAvatar } from '../components/common'
 import { AttachmentViewer } from '../components/AttachmentViewer'
 import { attachmentPaths, MissingFile, usePathsExist, type PathExistence } from '../components/FilePreview'
 import { AttachmentBar, attachmentTitle } from '../components/AttachmentBar'
@@ -108,7 +113,7 @@ import { fmtAgo, fmtDuration, t, tNode, useI18n } from '../state/i18n'
 import { isPendingPermission } from '../state/permissionState'
 import { stripLatest } from '@shared/i18n'
 import { patchDraft, pickDriver, useDraft, type DraftCtx } from '../state/draft'
-import { sendKeys, useSettings } from '../state/settings'
+import { sendKeys, setSetting, useSettings } from '../state/settings'
 
 type Ctx = DraftCtx
 
@@ -143,17 +148,6 @@ function makeQuote(msg: UserMessage | AssistantMessage): MessageQuote | null {
     author: msg.role === 'user' ? t('chat.mdYou') : msg.agent.name,
     excerpt: capped
   }
-}
-
-function useOutside<T extends HTMLElement>(open: boolean, close: () => void) {
-  const ref = useRef<T>(null)
-  useEffect(() => {
-    if (!open) return
-    const h = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && close()
-    window.addEventListener('mousedown', h)
-    return () => window.removeEventListener('mousedown', h)
-  }, [open, close])
-  return ref
 }
 
 /** `@Name` or `@Name(model)` tokens for the given accounts, in text order (code blocks / inline code skipped). */
@@ -238,10 +232,13 @@ function DebugTerminalButton() {
 }
 
 export const WorkbenchPage = memo(function WorkbenchPage() {
-  const { byId, profiles, info } = useAppData()
+  const { byId, profiles, info, loaded } = useAppData()
   const { sidebarOpen, trafficLightOwner, editorLayout: layout } = useAppLayout()
-  const { confirm, toast, setSidebarOpen, toggleSidebar, setEditorLayout, setEditorMaximized, setWorkspaceEditorOpen } = useAppActions()
-  const { showDebugTerminal, showGitTools } = useSettings()
+  const { confirm, toast, navigate, setSidebarOpen, toggleSidebar, setEditorLayout, setEditorMaximized, setWorkspaceEditorOpen } = useAppActions()
+  const settings = useSettings()
+  const { uiMode, showGitTools } = settings
+  const visibility = getUiModeVisibility(uiMode, settings)
+  const developer = visibility.sidebarEngineering
   const chat = useChat()
   const thread = activeThread(chat)
   const sorted = useSortedAccounts()
@@ -333,6 +330,19 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current)
   }, [])
   const messages = useMemo(() => threadMessages(thread), [thread])
+  const showWizard = messages.length === 0 && shouldShowZeroAccountWizard(loaded, profiles)
+  const wasInWizard = useRef(false)
+  useEffect(() => {
+    if (showWizard) wasInWizard.current = true
+    else if (wasInWizard.current) {
+      wasInWizard.current = false
+      const ready = profiles.find(isSignedIn)
+      if (ready) {
+        if (!threadId) patchDraft({ driver: { profileId: ready.id, model: null } })
+        toast({ kind: 'success', title: t('wizard.ready') })
+      }
+    }
+  }, [showWizard, profiles, threadId, toast])
   const filePaths = useMemo(() => messages.flatMap((msg) => {
     if (msg.role === 'user') return msg.attachments.flatMap((a) => attachmentPaths(a, projectDir))
     if (msg.role !== 'assistant') return []
@@ -342,17 +352,28 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       .slice(0, 12)
       .flatMap(({ file }) => resolveOutputFileCandidates(file, projectDir))
   }), [messages, projectDir, sourceProjectDir])
-  const codeEditor = useCodeEditor(projectDir)
+  const [readerOpen, setReaderOpen] = useState(false)
+  const codeEditor = useCodeEditor(projectDir, developer || readerOpen)
+  const openDocument = useCallback((path: string) => {
+    if (!developer) setReaderOpen(true)
+    codeEditor.openFile(path)
+  }, [developer, codeEditor.openFile])
+  const editorOpen = developer ? codeEditor.open : readerOpen && codeEditor.open
+  useEffect(() => {
+    if (developer) setReaderOpen(false)
+  }, [developer])
   const layoutRef = useRef<HTMLDivElement>(null)
   const [layoutSize, setLayoutSize] = useState<{ width: number; height: number }>()
-  const { dockPosition, fileTreePosition, fileTreeVisible } = layout
-  const editorMaximized = codeEditor.open && dockPosition === 'maximized'
-  const editorOnLeft = codeEditor.open && dockPosition === 'left'
-  const editorOnSide = editorOnLeft || (codeEditor.open && dockPosition === 'right')
-  const editorOnBottom = codeEditor.open && dockPosition === 'bottom'
+  const { fileTreePosition, fileTreeVisible } = layout
   const panelWidth = layout.panelWidth === null
     ? defaultPanelWidth(layoutSize?.width)
     : clampPanelWidth(layout.panelWidth, layoutSize?.width)
+  // Keep room for the chat and for the reader controls when the window narrows.
+  const dockPosition = developer ? layout.dockPosition : panelWidth >= 300 ? 'right' : 'bottom'
+  const editorMaximized = editorOpen && dockPosition === 'maximized'
+  const editorOnLeft = editorOpen && dockPosition === 'left'
+  const editorOnSide = editorOnLeft || (editorOpen && dockPosition === 'right')
+  const editorOnBottom = editorOpen && dockPosition === 'bottom'
   const editorCollapsedByWidth = editorOnSide && layoutSize !== undefined && panelWidth <= 0
   const effectiveEditorOnSide = editorOnSide && !editorCollapsedByWidth
   const panelHeight = clampPanelHeight(layout.panelHeight, layoutSize?.height)
@@ -361,22 +382,22 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const changesOverlay = layoutSize !== undefined
     && layoutSize.width - (effectiveEditorOnSide ? panelWidth : 0) < EDITOR_CHAT_MIN_W + CHANGES_PANEL_MIN_W
 
-  const prevEditorOpenRef = useRef(codeEditor.open)
+  const prevEditorOpenRef = useRef(editorOpen)
   useEffect(() => {
     const wasOpen = prevEditorOpenRef.current
-    prevEditorOpenRef.current = codeEditor.open
-    if (!wasOpen && codeEditor.open && shouldAutoCollapseSidebar({
+    prevEditorOpenRef.current = editorOpen
+    if (developer && !wasOpen && editorOpen && shouldAutoCollapseSidebar({
       layoutWidth: layoutSize?.width,
       sidebarOpen,
       dockPosition
     })) {
       setSidebarOpen(false)
     }
-  }, [codeEditor.open, layoutSize?.width, sidebarOpen, dockPosition, setSidebarOpen])
+  }, [developer, editorOpen, layoutSize?.width, sidebarOpen, dockPosition, setSidebarOpen])
 
   useLayoutEffect(() => {
-    setWorkspaceEditorOpen(codeEditor.open)
-  }, [codeEditor.open, setWorkspaceEditorOpen])
+    setWorkspaceEditorOpen(developer && editorOpen)
+  }, [developer, editorOpen, setWorkspaceEditorOpen])
   useLayoutEffect(() => () => setWorkspaceEditorOpen(false), [setWorkspaceEditorOpen])
   useLayoutEffect(() => {
     const container = layoutRef.current
@@ -406,7 +427,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const [searchFocusRequest, setSearchFocusRequest] = useState<{ seq: number; initialQuery?: string } | null>(null)
   useEffect(() => {
     const onShortcutKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.altKey) return
+      if (!developer || e.isComposing || e.altKey) return
       const mod = e.metaKey || e.ctrlKey
       if (!mod) return
       const key = e.key.toLowerCase()
@@ -433,11 +454,11 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     }
     window.addEventListener('keydown', onShortcutKey)
     return () => window.removeEventListener('keydown', onShortcutKey)
-  }, [codeEditor.setOpen, setEditorLayout])
+  }, [developer, codeEditor.setOpen, setEditorLayout])
   const fileExists = usePathsExist(filePaths, previewRevision)
   const markdownBase = useMemo(() => ({
-    baseDir: thread?.workdir ?? projectDir, home: info?.realHome ?? null, projectDir, sourceProjectDir, onRebindProject, onOpenEditorFile: codeEditor.openFile, revision: previewRevision
-  }), [thread?.workdir, projectDir, info?.realHome, sourceProjectDir, onRebindProject, codeEditor.openFile, previewRevision])
+    baseDir: thread?.workdir ?? projectDir, home: info?.realHome ?? null, projectDir, sourceProjectDir, onRebindProject, onOpenEditorFile: openDocument, revision: previewRevision
+  }), [thread?.workdir, projectDir, info?.realHome, sourceProjectDir, onRebindProject, openDocument, previewRevision])
   const checkpoints = useCheckpoints(thread?.id)
   const checkpointReplies = useMemo(() => {
     const turns = new Map(checkpoints.turns?.map(({ turnId, status }) => [turnId, status]))
@@ -642,7 +663,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     if (el) el.scrollTop = el.scrollHeight
   }, [thread?.id])
 
-  const [composerSeed, setComposerSeed] = useState<{ seq: number; text: string; atts: Attachment[]; quote: MessageQuote | null } | null>(null)
+  const [composerSeed, setComposerSeed] = useState<{ seq: number; text: string; atts: Attachment[]; quote: MessageQuote | null; append?: boolean } | null>(null)
   const [fileRefSeed, setFileRefSeed] = useState<FileRefSeed | null>(null)
   const [quoteSeed, setQuoteSeed] = useState<{ seq: number; quote: MessageQuote } | null>(null)
   const [rewindModal, setRewindModal] = useState<{
@@ -695,7 +716,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   useEffect(() => setSynced(null), [threadId])
 
   // 文件修改 panel: open state remembered across chats
-  const [changesOpen, setChangesOpen] = useState(() => localStorage.getItem('agentswitch.changesOpen') === '1')
+  const [changesPreference, setChangesOpen] = useState(() => localStorage.getItem('agentswitch.changesOpen') === '1')
+  const changesOpen = developer && changesPreference
   const [history, setHistory] = useState<{ dir: string; open: boolean } | null>(null)
   const setChangesVisible = (visible: boolean) => {
     localStorage.setItem('agentswitch.changesOpen', visible ? '1' : '0')
@@ -706,7 +728,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const closeHistory = () => setHistory((current) => current && { ...current, open: false })
   const windowActive = useWindowActive()
   const agentRunning = isThreadBusy(thread)
-  const changesGateActive = windowActive && (changesOpen || (codeEditor.panelActive && !editorCollapsedByWidth && fileTreeVisible))
+  const changesGateActive = windowActive && (changesOpen || (developer && codeEditor.panelActive && !editorCollapsedByWidth && fileTreeVisible))
   const fc = useFileChanges(thread, ctx.projectDir, agentRunning, showGitTools && changesOpen, changesGateActive)
   const git = useProjectGit(showGitTools ? ctx.projectDir : null, thread?.id ?? null, agentRunning, fc.refresh, windowActive)
   const gitTools = showGitTools && git.status ? { status: git.status, disabled: git.disabled, run: git.run } : null
@@ -792,7 +814,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
 
   const chatPanel = (
       <div className="@container/chat-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-        <div className="drag relative z-30 flex h-[var(--workbench-header-height)] shrink-0 items-center gap-1 border-b border-editor-hairline bg-sidebar px-3 @min-[520px]:gap-2.5"
+        <div className="drag relative z-30 flex h-[var(--workbench-header-height)] shrink-0 items-center gap-1 border-b border-editor-hairline bg-chat-canvas px-3 @min-[520px]:gap-2.5"
           style={trafficLightOwner === 'chat' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
           {!sidebarOpen && !editorOnLeft && (
             <button
@@ -818,35 +840,40 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             </div>
           )}
           <div className="no-drag flex items-center gap-0.5 whitespace-nowrap @min-[520px]:min-w-0 @min-[520px]:gap-1.5">
-            {showGitTools && git.status && <GitSyncBar key={ctx.projectDir} status={git.status} disabled={git.disabled}
+            {visibility.gitStatus && git.status && <GitSyncBar key={ctx.projectDir} status={git.status} disabled={git.disabled}
               pending={git.pending} run={git.run} compact />}
-            {!changesOpen && conflictLabel && <button type="button" onClick={() => setChangesVisible(true)}
+            {developer && !changesOpen && conflictLabel && <button type="button" onClick={() => setChangesVisible(true)}
               className="flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium whitespace-nowrap text-danger hover:bg-danger-soft"
               title={conflictLabel}><IconAlert size={14} className="shrink-0" /><span className="hidden @min-[520px]:inline">{conflictLabel}</span></button>}
             <ParticipantsButton participants={participants} driverId={driverP?.id ?? null} onChange={(ids) => update({ participants: ids })} />
-            {showDebugTerminal && <DebugTerminalButton />}
-            <button
-              onClick={toggleChanges}
-              aria-pressed={changesOpen}
-              className={`${desktopToolbarButton} px-1.5 @min-[520px]:px-2`}
-              title={nChanged ? t('chg.btnHint', { n: nChanged }) : t('chg.title')}
-            >
-              <IconFile size={15} className={changesOpen ? 'text-accent' : 'text-ink-2'} />
-              {nChanged > 0 ? (
-                <>
-                  <span className="hidden text-[13px] tabular-nums @min-[520px]:inline">{nChanged}</span>
-                  <span className="hidden @min-[520px]:inline"><Counts added={fc.changes!.added} removed={fc.changes!.removed} className="text-[11.5px]" /></span>
-                </>
-              ) : (
-                <span className="hidden text-[13px] text-ink-2 @min-[520px]:inline">{t('chg.short')}</span>
-              )}
-            </button>
-            <button type="button" onClick={codeEditor.togglePanel}
-              className={`${desktopToolbarButton} px-1.5 @min-[520px]:px-2`}
-              title={t('editor.togglePanel')} aria-label={t('editor.togglePanel')} aria-pressed={codeEditor.open}>
-              <IconFolderTree size={15} className={codeEditor.open ? 'text-accent' : undefined} />
-              <span className="hidden text-[13px] @min-[520px]:inline">{t('editor.panelShort')}</span>
-            </button>
+            {visibility.debugTerminal && <DebugTerminalButton />}
+            {developer && (
+              <>
+                <button
+                  onClick={toggleChanges}
+                  aria-pressed={changesOpen}
+                  className={`${desktopToolbarButton} px-1.5 @min-[520px]:px-2`}
+                  title={nChanged ? t('chg.btnHint', { n: nChanged }) : t('chg.title')}
+                >
+                  <IconFile size={15} className={changesOpen ? 'text-accent' : 'text-ink-2'} />
+                  {nChanged > 0 ? (
+                    <>
+                      <span className="hidden text-[13px] tabular-nums @min-[520px]:inline">{nChanged}</span>
+                      <span className="hidden @min-[520px]:inline"><Counts added={fc.changes!.added} removed={fc.changes!.removed} className="text-[11.5px]" /></span>
+                    </>
+                  ) : (
+                    <span className="hidden text-[13px] text-ink-2 @min-[520px]:inline">{t('chg.short')}</span>
+                  )}
+                </button>
+                <button type="button" onClick={codeEditor.togglePanel}
+                  className={`${desktopToolbarButton} px-1.5 @min-[520px]:px-2`}
+                  title={t('editor.togglePanel')} aria-label={t('editor.togglePanel')} aria-pressed={codeEditor.open}>
+                  <IconFolderTree size={15} className={codeEditor.open ? 'text-accent' : undefined} />
+                  <span className="hidden text-[13px] @min-[520px]:inline">{t('editor.panelShort')}</span>
+                </button>
+              </>
+            )}
+            <UiModeControl />
           </div>
         </div>
 
@@ -855,7 +882,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             threadId={thread?.id}
             messages={messages}
             scrollerRef={scroller}
-            bottomInset={composerH}
+            bottomInset={0}
             onJumpToTurn={jumpToTurn}
           />
         <div
@@ -876,13 +903,13 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             setAtBottom(near)
           }}
         >
-          <div className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col px-3.5 pt-2 @min-[640px]/chat-pane:px-5 @min-[720px]/chat-pane:pl-9 @min-[1040px]/chat-pane:pr-6 @min-[1160px]/chat-pane:pl-6" style={{ paddingBottom: composerH + 28 }}>
+          <div className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col px-3.5 pt-2 @min-[640px]/chat-pane:px-5 @min-[720px]/chat-pane:pl-9 @min-[1040px]/chat-pane:pr-6 @min-[1160px]/chat-pane:pl-6" style={{ paddingBottom: 24 }}>
             {projectMissing && (
               <div className="project-missing-banner" role="status">
                 <IconFolder size={16} className="shrink-0" />
-                <span className="min-w-0 flex-1" title={projectDir ?? sourceProjectDir ?? undefined}>
+                <span className="min-w-0 flex-1" title={developer ? projectDir ?? sourceProjectDir ?? undefined : undefined}>
                   <span className="block">{t(projectDir ? 'proj.missing' : 'proj.unlinked')}</span>
-                  <span className="block truncate text-[11.5px] text-ink-2">{projectDir ?? sourceProjectDir}</span>
+                  {developer && <span className="block truncate text-[11.5px] text-ink-2">{projectDir ?? sourceProjectDir}</span>}
                 </span>
                 {onRebindProject && <button type="button" className="file-preview-rebind shrink-0" onClick={onRebindProject}>{t('proj.rebind')}</button>}
               </div>
@@ -913,7 +940,16 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
               </div>
             )}
             {messages.length === 0 ? (
-              <EmptyState projectDir={ctx.projectDir} onPickProject={() => void pickProject()} participants={participants} />
+              showWizard ? <ZeroAccountWizard /> : loaded && (
+                <StarterScenes mode={uiMode} profiles={sorted} driverId={driverP?.id ?? null}
+                  onPick={(prompt, leadId) => {
+                    if (leadId && leadId !== driverP?.id) setDriver(leadId, null)
+                    setComposerSeed((prior) => ({
+                      seq: (prior?.seq ?? 0) + 1, text: prompt, atts: [], quote: null, append: true
+                    }))
+                  }}
+                  onConnect={() => navigate('engines')} />
+              )
             ) : (
               <div className="space-y-6">
                 <MarkdownBase.Provider value={markdownBase}>
@@ -962,13 +998,12 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             )}
           </div>
         </div>
-        </div>
 
         <div
           className={`pointer-events-none absolute inset-x-0 z-10 flex justify-center transition-[transform,opacity] duration-200 ease-out ${
             !atBottom && messages.length > 0 ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-90 opacity-0'
           }`}
-          style={{ bottom: composerH + (thread?.pause || (!!driverP && (handoffNeeded || handoffReady || contextLong || contextCostly)) ? 54 : 8) }}
+          style={{ bottom: 8 }}
         >
           <button
             type="button"
@@ -984,7 +1019,9 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           </button>
         </div>
 
-        <Composer
+        </div>
+
+        {!showWizard && <Composer
           driver={driverP ?? null}
           driverModel={driverModel}
           onDriver={setDriver}
@@ -994,7 +1031,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           projectDir={ctx.projectDir}
           previewRevision={previewRevision}
           onRebindProject={onRebindProject}
-          onOpenEditorFile={codeEditor.openFile}
+          onOpenEditorFile={openDocument}
           onHeight={setComposerH}
           onSend={onSend}
           onStop={() => thread && stop(thread.id)}
@@ -1005,8 +1042,142 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           onCompact={startCompact}
           notice={
             <>
+                {!thread?.pause && (handoffNeeded || handoffReady) && driverP && (
+                  <div className="mb-2">
+                    {handoffReady ? (
+                      <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] items-center gap-2.5 rounded-xl bg-surface-2 px-4 py-2.5 text-[13px] text-info shadow-[0_0_0_1px_rgba(0,102,214,0.22),0_8px_24px_rgba(0,0,0,0.06)]">
+                        <IconCheck size={15} className="shrink-0" />
+                        <span className="min-w-0 flex-1 truncate">
+                          {tNode('wb.handoffReady', { name: <span className="font-semibold">{driverP.name}</span> })}
+                        </span>
+                        <button className="h-7 shrink-0 rounded-full px-3 font-medium hover:bg-black/[0.05]" onClick={() => void window.agentswitch.sys.showInFolder(thread!.handoff!.path)} title={thread!.handoff!.path}>
+                          {t('wb.viewDoc')}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] items-center gap-2.5 rounded-xl border border-editor-hairline bg-elevated px-4 py-2.5 text-[13px] text-ink shadow-[0_8px_24px_rgba(0,0,0,0.08)]">
+                        <button
+                          onClick={() => skipHandoff(thread!.id, driverP.id)}
+                          className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
+                          title={t('common.close')}
+                          aria-label={t('common.close')}
+                        >
+                          <IconX size={14} />
+                        </button>
+                        <span className="min-w-0 flex-1">
+                          {tNode('wb.switchNeedsSync', { name: <span className="font-semibold">{driverP.name}</span> })}
+                          {handoffFailed && <span className="block text-[12px] text-warn">{t('wb.handoffFailed', { name: srcP?.name ?? t('wb.origAccount'), suffix: thread!.handoffFailed!.error === 'rate_limited' ? t('wb.rateLimitedSuffix') : '' })}</span>}
+                          {!srcOk && !handoffFailed && <span className="block text-[12px] text-warn">{t('wb.srcUnavailable', { name: srcP?.name ?? t('wb.origAccount') })}</span>}
+                        </span>
+                        {srcOk && !handoffFailed ? (
+                          <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startHandoff}>
+                            {t('wb.letHandoff', { name: srcP!.name })}
+                          </button>
+                        ) : (
+                          <button disabled={exporting} className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={() => void doExport(false)}>
+                            {exporting ? t('wb.exporting') : t('wb.exportHandoff')}
+                          </button>
+                        )}
+                        <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05]" onClick={() => skipHandoff(thread!.id, driverP.id)}>
+                          {t('wb.switchDirect')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {contextLong && thread && driverP && (
+                  <div className="mb-2">
+                    <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-wrap items-center gap-2.5 rounded-xl border border-editor-hairline bg-elevated px-4 py-2.5 text-[13px] text-ink shadow-[0_8px_24px_rgba(0,0,0,0.08)]">
+                      <button
+                        onClick={dismissWarn}
+                        className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
+                        title={t('common.close')}
+                        aria-label={t('common.close')}
+                      >
+                        <IconX size={14} />
+                      </button>
+                      <span className="min-w-40 flex-1" title={developer ? undefined : `${fmtTokens(contextStats.lastTokens)} / ${fmtTokens(contextStats.window)} tokens`}>
+                        {developer ? t('wb.ctxLongTokens', {
+                          name: driverP.name,
+                          tokens: fmtTokens(contextStats.lastTokens),
+                          window: fmtTokens(contextStats.window),
+                          pct: Math.round((contextStats.lastTokens / contextStats.window) * 100)
+                        }) : t('mode.longNotice')}
+                        {handoffFailed && (
+                          <span className="block text-[12px] text-warn">
+                            {t('wb.handoffFailed', { name: ctxHandoffSrc?.name ?? t('wb.origAccount'), suffix: thread.handoffFailed!.error === 'rate_limited' ? t('wb.rateLimitedSuffix') : '' })}
+                          </span>
+                        )}
+                      </span>
+                      {ctxHandoffSrc && !handoffFailed ? (
+                        <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startHandoffToNew}>
+                          {t('wb.ctxHandoffNew', { name: ctxHandoffSrc.name })}
+                        </button>
+                      ) : (
+                        <button disabled={exporting} className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={() => void doExport(true)}>
+                          {exporting ? t('wb.exporting') : t('wb.ctxExportNew')}
+                        </button>
+                      )}
+                      <button className="h-7 shrink-0 rounded-full border border-accent/30 px-3 font-medium text-accent hover:bg-accent/10" onClick={startCompact} title={`${t('wb.ctxCompactHint')} · ${fmtTokens(contextStats.lastTokens)} / ${fmtTokens(contextStats.window)}`}>
+                        {t(getModeCopyKey(uiMode, 'compact'))}
+                      </button>
+                      <button className="h-7 shrink-0 rounded-full border border-accent/30 px-3 font-medium text-accent hover:bg-accent/10" onClick={startWithHistory}>
+                        {t('wb.ctxCarryHistory')}
+                      </button>
+                      <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={() => startThread(ctx.projectDir)}>
+                        {t('wb.ctxNewDirect')}
+                      </button>
+                      <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={dismissWarn}>
+                        {t('wb.ctxContinue')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {contextCostly && thread && driverP && (
+                  <div className="mb-2">
+                    <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-wrap items-center gap-2.5 rounded-xl bg-surface px-4 py-2 text-[13px] text-ink shadow-[0_0_0_1px_var(--ring),0_8px_24px_rgba(0,0,0,0.08)]">
+                      <button
+                        onClick={dismissCost}
+                        className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
+                        title={t('common.close')}
+                        aria-label={t('common.close')}
+                      >
+                        <IconX size={14} />
+                      </button>
+                      <span className="min-w-40 flex-1 text-ink-2" title={developer ? undefined : `${fmtTokens(contextStats.lastTokens)} / ${fmtTokens(contextStats.window)} tokens`}>
+                        {developer ? t('wb.ctxCostly', { name: driverP.name, tokens: fmtTokens(contextStats.lastTokens) }) : t('mode.longNotice')}
+                      </span>
+                      <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startCompact} title={`${t('wb.ctxCompactHint')} · ${fmtTokens(contextStats.lastTokens)} / ${fmtTokens(contextStats.window)}`}>
+                        {t(getModeCopyKey(uiMode, 'compact'))}
+                      </button>
+                      <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={dismissCost}>
+                        {t('wb.ctxContinue')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {thread?.pause && (
+                  <div className="mb-2">
+                    <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] items-center gap-3 rounded-xl bg-surface-2 px-4 py-3 text-[13px] text-warn shadow-[0_0_0_1px_rgba(255,159,10,0.35),0_8px_24px_rgba(0,0,0,0.08)]">
+                      <IconAlert size={16} className="shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="font-semibold">{t('wb.needHuman')}</span> · {thread.pause.reason}
+                      </span>
+                      <button className="h-7 shrink-0 rounded-full bg-orange px-3 font-medium text-white hover:bg-orange" onClick={() => resolvePause(thread.id, 'retry')}>
+                        {t('wb.retryRound')}
+                      </button>
+                      <button className="h-7 shrink-0 rounded-full bg-surface px-3 font-medium text-ink shadow-[0_0_0_1px_var(--ring)] hover:bg-surface-2" onClick={() => resolvePause(thread.id, 'skip')}>
+                        {t('wb.skipReview')}
+                      </button>
+                      <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05]" onClick={() => resolvePause(thread.id, 'stop')}>
+                        {t('wb.endTurn')}
+                      </button>
+                    </div>
+                  </div>
+                )}
               {contextCold && thread && driverP && (
                 <CacheColdBanner
+                  uiMode={uiMode}
                   accountName={driverP.name}
                   ago={fmtAgo(contextStats.lastEndedAt)}
                   fullTokens={fmtTokens(contextStats.lastTokens)}
@@ -1037,7 +1208,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           seed={composerSeed}
           fileRefSeed={fileRefSeed}
           quoteSeed={quoteSeed}
-          footer={
+          footer={developer && (
             <ProjectBar
               dir={ctx.projectDir}
               locked={projectLocked}
@@ -1046,144 +1217,14 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
               onChange={(dir) => !projectLocked && update({ projectDir: dir })}
               onPick={() => void pickProject()}
               onNewHere={startThread}
-              gitBranch={showGitTools && git.status && (
+              gitBranch={visibility.gitStatus && git.status && (
                 <GitBranchMenu key={ctx.projectDir} dir={ctx.projectDir!} status={git.status} disabled={git.disabled} pending={git.pending}
                   run={git.run} onViewChanges={() => setChangesVisible(true)} onViewHistory={openHistory} />
               )}
             />
-          }
-        />
-        {!thread?.pause && (handoffNeeded || handoffReady) && driverP && (
-          <div className="pointer-events-none absolute inset-x-0 z-20 px-3.5 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ bottom: composerH - 8 }}>
-            {handoffReady ? (
-              <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] items-center gap-2.5 rounded-xl bg-info-soft px-4 py-2.5 text-[13px] text-info shadow-[0_0_0_1px_rgba(0,102,214,0.22),0_8px_24px_rgba(0,0,0,0.06)]">
-                <IconCheck size={15} className="shrink-0" />
-                <span className="min-w-0 flex-1 truncate">
-                  {tNode('wb.handoffReady', { name: <span className="font-semibold">{driverP.name}</span> })}
-                </span>
-                <button className="h-7 shrink-0 rounded-full px-3 font-medium hover:bg-black/[0.05]" onClick={() => void window.agentswitch.sys.showInFolder(thread!.handoff!.path)} title={thread!.handoff!.path}>
-                  {t('wb.viewDoc')}
-                </button>
-              </div>
-            ) : (
-              <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] items-center gap-2.5 rounded-xl border border-editor-hairline bg-elevated px-4 py-2.5 text-[13px] text-ink shadow-[0_8px_24px_rgba(0,0,0,0.08)]">
-                <button
-                  onClick={() => skipHandoff(thread!.id, driverP.id)}
-                  className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
-                  title={t('common.close')}
-                  aria-label={t('common.close')}
-                >
-                  <IconX size={14} />
-                </button>
-                <span className="min-w-0 flex-1">
-                  {tNode('wb.switchNeedsSync', { name: <span className="font-semibold">{driverP.name}</span> })}
-                  {handoffFailed && <span className="block text-[12px] text-warn">{t('wb.handoffFailed', { name: srcP?.name ?? t('wb.origAccount'), suffix: thread!.handoffFailed!.error === 'rate_limited' ? t('wb.rateLimitedSuffix') : '' })}</span>}
-                  {!srcOk && !handoffFailed && <span className="block text-[12px] text-warn">{t('wb.srcUnavailable', { name: srcP?.name ?? t('wb.origAccount') })}</span>}
-                </span>
-                {srcOk && !handoffFailed ? (
-                  <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startHandoff}>
-                    {t('wb.letHandoff', { name: srcP!.name })}
-                  </button>
-                ) : (
-                  <button disabled={exporting} className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={() => void doExport(false)}>
-                    {exporting ? t('wb.exporting') : t('wb.exportHandoff')}
-                  </button>
-                )}
-                <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05]" onClick={() => skipHandoff(thread!.id, driverP.id)}>
-                  {t('wb.switchDirect')}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-        {contextLong && thread && driverP && (
-          <div className="pointer-events-none absolute inset-x-0 z-20 px-3.5 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ bottom: composerH - 8 }}>
-            <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-wrap items-center gap-2.5 rounded-xl border border-editor-hairline bg-elevated px-4 py-2.5 text-[13px] text-ink shadow-[0_8px_24px_rgba(0,0,0,0.08)]">
-              <button
-                onClick={dismissWarn}
-                className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
-                title={t('common.close')}
-                aria-label={t('common.close')}
-              >
-                <IconX size={14} />
-              </button>
-              <span className="min-w-40 flex-1">
-                {t('wb.ctxLongTokens', {
-                  name: driverP.name,
-                  tokens: fmtTokens(contextStats.lastTokens),
-                  window: fmtTokens(contextStats.window),
-                  pct: Math.round((contextStats.lastTokens / contextStats.window) * 100)
-                })}
-                {handoffFailed && (
-                  <span className="block text-[12px] text-warn">
-                    {t('wb.handoffFailed', { name: ctxHandoffSrc?.name ?? t('wb.origAccount'), suffix: thread.handoffFailed!.error === 'rate_limited' ? t('wb.rateLimitedSuffix') : '' })}
-                  </span>
-                )}
-              </span>
-              {ctxHandoffSrc && !handoffFailed ? (
-                <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startHandoffToNew}>
-                  {t('wb.ctxHandoffNew', { name: ctxHandoffSrc.name })}
-                </button>
-              ) : (
-                <button disabled={exporting} className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={() => void doExport(true)}>
-                  {exporting ? t('wb.exporting') : t('wb.ctxExportNew')}
-                </button>
-              )}
-              <button className="h-7 shrink-0 rounded-full border border-accent/30 px-3 font-medium text-accent hover:bg-accent/10" onClick={startCompact} title={t('wb.ctxCompactHint')}>
-                {t('wb.ctxCompact')}
-              </button>
-              <button className="h-7 shrink-0 rounded-full border border-accent/30 px-3 font-medium text-accent hover:bg-accent/10" onClick={startWithHistory}>
-                {t('wb.ctxCarryHistory')}
-              </button>
-              <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={() => startThread(ctx.projectDir)}>
-                {t('wb.ctxNewDirect')}
-              </button>
-              <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={dismissWarn}>
-                {t('wb.ctxContinue')}
-              </button>
-            </div>
-          </div>
-        )}
-        {contextCostly && thread && driverP && (
-          <div className="pointer-events-none absolute inset-x-0 z-20 px-3.5 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ bottom: composerH - 8 }}>
-            <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-wrap items-center gap-2.5 rounded-xl bg-surface px-4 py-2 text-[13px] text-ink shadow-[0_0_0_1px_var(--ring),0_8px_24px_rgba(0,0,0,0.08)]">
-              <button
-                onClick={dismissCost}
-                className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
-                title={t('common.close')}
-                aria-label={t('common.close')}
-              >
-                <IconX size={14} />
-              </button>
-              <span className="min-w-40 flex-1 text-ink-2">{t('wb.ctxCostly', { name: driverP.name, tokens: fmtTokens(contextStats.lastTokens) })}</span>
-              <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startCompact} title={t('wb.ctxCompactHint')}>
-                {t('wb.ctxCompact')}
-              </button>
-              <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={dismissCost}>
-                {t('wb.ctxContinue')}
-              </button>
-            </div>
-          </div>
-        )}
-        {thread?.pause && (
-          <div className="pointer-events-none absolute inset-x-0 z-20 px-3.5 @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6" style={{ bottom: composerH - 8 }}>
-            <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] items-center gap-3 rounded-xl bg-warn-soft px-4 py-3 text-[13px] text-warn shadow-[0_0_0_1px_rgba(255,159,10,0.35),0_8px_24px_rgba(0,0,0,0.08)]">
-              <IconAlert size={16} className="shrink-0" />
-              <span className="min-w-0 flex-1">
-                <span className="font-semibold">{t('wb.needHuman')}</span> · {thread.pause.reason}
-              </span>
-              <button className="h-7 shrink-0 rounded-full bg-orange px-3 font-medium text-white hover:bg-orange" onClick={() => resolvePause(thread.id, 'retry')}>
-                {t('wb.retryRound')}
-              </button>
-              <button className="h-7 shrink-0 rounded-full bg-surface px-3 font-medium text-ink shadow-[0_0_0_1px_var(--ring)] hover:bg-surface-2" onClick={() => resolvePause(thread.id, 'skip')}>
-                {t('wb.skipReview')}
-              </button>
-              <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05]" onClick={() => resolvePause(thread.id, 'stop')}>
-                {t('wb.endTurn')}
-              </button>
-            </div>
-          </div>
-        )}
+          )}
+        />}
+
       </div>
   )
 
@@ -1200,9 +1241,11 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
               : null} />
         )}
       </div>
-      {codeEditor.open && (
+      {editorOpen && (
         <Suspense fallback={null}>
         <CodeEditorPanel
+          readerMode={visibility.readerMode}
+          onSwitchToDeveloper={() => setSetting('uiMode', 'developer')}
           tabs={codeEditor.tabs}
           activeTab={codeEditor.activeTab}
           projectDir={ctx.projectDir}
@@ -1242,10 +1285,10 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           onToggleMaximize={() => setEditorMaximized(!editorMaximized)}
           onSelectTab={codeEditor.selectTab}
           onSelectAdjacentTab={codeEditor.selectAdjacentTab}
-          onOpenFile={codeEditor.openFile}
+          onOpenFile={openDocument}
           onSetTabViewMode={codeEditor.setTabViewMode}
           onCloseTab={codeEditor.requestCloseTab}
-          onClosePanel={codeEditor.requestClosePanel}
+          onClosePanel={developer ? codeEditor.requestClosePanel : () => setReaderOpen(false)}
           onChangeContent={codeEditor.updateContent}
           onSaveTab={(id, opts) => void codeEditor.saveTab(id, opts)}
           onReloadTab={codeEditor.reloadTab}
@@ -1263,7 +1306,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
         />
         </Suspense>
       )}
-      {quickOpen && (
+      {developer && quickOpen && (
         <QuickOpenModal
           projectDir={ctx.projectDir}
           onSelect={(absPath) => codeEditor.openFile(absPath)}
@@ -1395,15 +1438,15 @@ function RewindDialog({
 
 function ParticipantsButton({ participants, driverId, onChange }: { participants: ProfileId[]; driverId: ProfileId | null; onChange: (ids: ProfileId[]) => void }) {
   const { navigate } = useAppActions()
+  const simple = useSettings().uiMode === 'simple'
   const accounts = useSortedAccounts()
   const [open, setOpen] = useState(false)
-  useEscape(() => setOpen(false), open)
-  const ref = useOutside<HTMLDivElement>(open, () => setOpen(false))
+  const trigger = useRef<HTMLButtonElement>(null)
   const active = accounts.filter((p) => participants.includes(p.id))
 
   return (
-    <div ref={ref} className="no-drag shrink-0 @min-[520px]:relative">
-      <button onClick={() => setOpen((o) => !o)} aria-expanded={open} className={`${desktopToolbarButton} px-1 @min-[420px]:px-1.5`} title={`${t('wb.participantsHint')}\n${active.map((p) => p.name).join(' · ')}`}>
+    <div className="no-drag shrink-0 @min-[520px]:relative">
+      <button ref={trigger} onClick={() => setOpen((o) => !o)} aria-expanded={open} className={`${desktopToolbarButton} px-1 @min-[420px]:px-1.5`} title={`${t('wb.participantsHint')}\n${active.map((p) => p.name).join(' · ')}`}>
         {active[0] ? (
           <span className="relative">
             <ProfileAvatar profile={active.find((p) => p.id === driverId) ?? active[0]} size={18} />
@@ -1415,7 +1458,8 @@ function ParticipantsButton({ participants, driverId, onChange }: { participants
         <IconChevronDown size={13} className="hidden text-ink-3 @min-[420px]:block" />
       </button>
       {open && (
-        <div className={popover + ' absolute top-full right-1 z-30 mt-1 w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] @min-[520px]:right-0'}>
+        <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="bottom-end"
+          className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))]">
           <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t('wb.participantsTitle')}</div>
           {accounts.map((p) => {
             const signedIn = isSignedIn(p)
@@ -1426,27 +1470,31 @@ function ParticipantsButton({ participants, driverId, onChange }: { participants
                 key={p.id}
                 disabled={!signedIn || isDriver}
                 onClick={() => onChange(on ? participants.filter((x) => x !== p.id) : [...participants, p.id])}
-                className="flex h-10 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left transition-colors enabled:hover:bg-black/[0.04] disabled:cursor-default"
-                title={isDriver ? t('wb.driverAlways') : undefined}
+                className={menuItemCls() + (simple ? ' h-auto min-h-[40px] py-1' : '')}
+                aria-pressed={on}
+                title={simple ? p.name : isDriver ? t('wb.driverAlways') : undefined}
               >
                 <span className={`flex h-[18px] w-[18px] items-center justify-center rounded-[5px] ${on && signedIn ? 'bg-accent-solid text-white' : 'bg-surface shadow-[inset_0_0_0_1.5px_var(--ring)]'} ${!signedIn ? 'opacity-40' : ''}`}>
                   {on && signedIn && <IconCheck size={12} strokeWidth={3} />}
                 </span>
                 <ProfileAvatar profile={p} size={22} />
-                <span className={`min-w-0 flex-1 truncate text-[14px] ${signedIn ? 'text-ink' : 'text-ink-3'}`}>{p.name}</span>
+                <span className={`min-w-0 flex-1 truncate ${signedIn ? 'text-ink' : 'text-ink-3'}`}>
+                  <span className="block truncate">{simple ? t(getSimpleEngineNameKey(p.kind)) : p.name}</span>
+                  {simple && <span className="block truncate text-[11px] text-ink-3">{p.name}</span>}
+                </span>
                 {isDriver ? (
-                  <span className="text-[11px] text-ink-3">{t('wb.driver')}</span>
+                  <span className="text-[11px] text-ink-3">{t(simple ? 'mode.leadAssistant' : 'wb.driver')}</span>
                 ) : (
                   !isReady(p) && <span className={`text-[11px] ${p.status === 'rate_limited' ? 'text-danger' : 'text-ink-3'}`}>{accountBadge(p).label}</span>
                 )}
               </button>
             )
           })}
-          <div className="mx-2 my-1 h-px bg-hairline" />
-          <button className="flex h-9 w-full items-center gap-2 rounded-[10px] px-2.5 text-[13px] text-ink-2 hover:bg-black/[0.04] hover:text-ink" onClick={() => navigate('engines')}>
+          <div role="separator" className={menuSepCls} />
+          <button className={menuItemCls()} onClick={() => { setOpen(false); navigate('engines') }}>
             <IconPlus size={15} /> {t('wb.addOrLogin')}
           </button>
-        </div>
+        </AnchoredPopover>
       )}
     </div>
   )
@@ -1454,61 +1502,13 @@ function ParticipantsButton({ participants, driverId, onChange }: { participants
 
 // ---- empty state -------------------------------------------------------------------------
 
-function EmptyState({ projectDir, onPickProject, participants }: { projectDir: string | null; onPickProject: () => void; participants: ProfileId[] }) {
-  const { navigate } = useAppActions()
-  const { profiles } = useAppData()
-  const ready = useSortedAccounts().filter((p) => isSignedIn(p) && participants.includes(p.id))
-  return (
-    <div className="flex flex-1 flex-col items-center justify-center pb-10 text-center">
-      <div aria-hidden className="mb-5 rounded-2xl shadow-[0_8px_28px_var(--engine-gemini-soft)]">
-        <BrandMark size={52} />
-      </div>
-      <div className="text-[28px] leading-tight font-semibold tracking-tight text-ink">{t('wb.emptyTitle')}</div>
-      <div className="mt-3 text-[14px] text-ink-2">
-        {projectDir ? (
-          <>
-            {tNode('wb.project', { name: <span className="font-medium break-words [overflow-wrap:anywhere] text-ink">{baseName(projectDir)}</span> })}
-          </>
-        ) : (
-          <button className="text-accent hover:text-accent-hover" onClick={onPickProject}>
-            {t('wb.pickProjectLink')}
-          </button>
-        )}
-        <span className="mx-1.5 text-ink-3">·</span>
-        {tNode('wb.atHint', { at: <span className="rounded-md bg-black/[0.05] px-1.5 py-0.5 font-mono text-[13px] text-ink">@</span> })}
-      </div>
-      {ready.length ? (
-        <div className="mt-7 flex max-w-full flex-wrap justify-center gap-1.5">
-          {ready.map((p) => (
-            <span key={p.id} className={`flex max-w-full items-center gap-1.5 rounded-full py-1 pr-3 pl-1 text-[12px] ${ENGINE_TONE[p.kind].soft} ${ENGINE_TONE[p.kind].text}`} title={t('wb.readyHint', { name: p.name })}>
-              <ProfileAvatar profile={p} size={20} />
-              <span className="truncate">{p.name}</span>
-            </span>
-          ))}
-        </div>
-      ) : (
-        <div className="mt-8 flex flex-col items-center gap-2">
-          <button className="flex items-center gap-1 text-[14px] font-medium text-accent hover:text-accent-hover" onClick={() => (profiles.length ? navigate('engines') : openOnboarding())}>
-            {profiles.length ? t('wb.noReady') : t('wb.openGuide')} <IconArrowRight size={15} />
-          </button>
-          {profiles.length > 0 && (
-            <button className="text-[12px] text-ink-3 hover:text-ink-2" onClick={openOnboarding}>
-              {t('wb.orGuide')}
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
 // ---- messages ------------------------------------------------------------------------------
 
 function MentionChip({ a }: { a: AgentRef }) {
   return (
-    <span className="mx-0.5 inline-flex items-center gap-1 rounded-md bg-white/15 px-1.5 align-baseline font-medium">
+    <span className="mx-0.5 inline-flex max-w-full flex-wrap items-center gap-1 rounded-md bg-(--as-hover-bg) px-1.5 align-baseline font-medium break-all text-accent">
       @{a.name}
-      {a.model && <span className="text-white/95">· {modelLabel(a.model, a.profileId)}</span>}
+      {a.model && <span className="text-ink-2">· {modelLabel(a.model, a.profileId)}</span>}
     </span>
   )
 }
@@ -1519,10 +1519,10 @@ const FOLD_PX = 140
 const UserText = memo(function UserText({ msg, onOpen }: { msg: UserMessage; onOpen: (a: Attachment) => void }) {
   const prepared = prepareUserMarkdown(msg)
   return (
-    <div className="min-w-0 max-w-full rounded-[20px] rounded-br-md bg-(--chat-user-bubble) text-[15px] leading-[1.7] text-white">
+    <div className="min-w-0 max-w-[76%] rounded-[16px] rounded-tr-sm bg-(--chat-user-bubble) text-[15px] leading-[1.7] text-ink">
       {msg.quote?.excerpt && (
-        <div className="mx-2.5 mt-2.5 rounded-xl bg-black/15 px-3 py-1.5 text-[12px] leading-[1.5] text-white/90 ring-1 ring-white/20 ring-inset">
-          <div className="font-medium text-white/80">{t('quote.from', { name: msg.quote.author })}</div>
+        <div className="mx-4 mt-2.5 min-w-0 border-l-2 border-(--as-border-strong) pl-2.5 text-[12px] leading-[1.5] break-words text-ink-2">
+          <div className="font-medium text-ink">{t('quote.from', { name: msg.quote.author })}</div>
           <div className="mt-0.5 line-clamp-3 whitespace-pre-wrap">{msg.quote.excerpt}</div>
         </div>
       )}
@@ -1537,7 +1537,7 @@ const UserText = memo(function UserText({ msg, onOpen }: { msg: UserMessage; onO
               const attachment = msg.attachments[token.index]
               return (
                 <button type="button" spellCheck={false} title={attachmentTitle(attachment)} onClick={() => onOpen(attachment)}
-                  className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded bg-white/15 px-1.5 py-0.5 align-baseline leading-tight text-white hover:bg-white/20">
+                  className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded bg-(--as-hover-bg) px-1.5 py-0.5 align-baseline leading-tight text-ink hover:bg-(--as-active-bg)">
                   <IconFile size={12} className="shrink-0" aria-hidden="true" />
                   <span className="truncate tabular-nums">{(attachment.refLabel || attachment.name) + formatLineRangeSuffix(token.lineRange)}</span>
                 </button>
@@ -1555,6 +1555,7 @@ function CopyText({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
   return (
     <button
+      data-copied={copied}
       onClick={() => {
         void window.agentswitch.sys.copy(text)
         setCopied(true)
@@ -1617,7 +1618,7 @@ const UserBubble = memo(function UserBubble({
   }, [fileExists, onOpenEditorFile, projectDir])
   const openAttachment = useCallback((a: Attachment) => openAttachmentRef.current(a), [])
   return (
-    <div className="flex min-w-0 flex-col items-end gap-1.5 pl-6 @min-[640px]/chat-pane:pl-14 @min-[1040px]/chat-pane:pl-24">
+    <div className="message-focus flex min-w-0 flex-col items-end gap-1.5 pl-6 @min-[640px]/chat-pane:pl-14 @min-[1040px]/chat-pane:pl-24">
       {viewing && <AttachmentViewer a={viewing} projectDir={projectDir} onRebindProject={rebindFor(viewing)} revision={revision} onClose={() => setViewing(null)} />}
       <AttachmentBar items={msg.attachments} projectDir={projectDir} revision={revision} fileExists={fileExists}
         alignEnd onRebindProject={onRebindProject} onOpen={openAttachment} />
@@ -1634,7 +1635,7 @@ const UserBubble = memo(function UserBubble({
           <IconCheck size={11} /> {msg.note}
         </div>
       )}
-      <div className="flex flex-wrap items-center justify-end gap-1 text-[11px] text-ink-3">
+      <div className="focus-reveal flex flex-wrap items-center justify-end gap-1 text-[11px] text-ink-3">
         {!msg.mentions.length && (
           <>
             {tNode('wb.sentTo', {
@@ -1682,15 +1683,17 @@ function useTicker(active: boolean) {
 
 function SpeakerLine({ msg }: { msg: AssistantMessage }) {
   const streaming = msg.status === 'streaming'
+  const simple = useSettings().uiMode === 'simple'
+  const tone = ENGINE_TONE[msg.agent.kind]
+  const model = msg.actualModel || msg.agent.model
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span className="text-[14px] font-semibold text-ink">
-        {msg.agent.name}
-        <span className="font-normal text-ink-2">
-          {' · '}
-          {msg.agent.model || msg.actualModel ? modelLabel(msg.agent.model || msg.actualModel, msg.agent.profileId) : t('wb.defaultModel')}
-        </span>
+      <span title={[msg.agent.name, model].filter(Boolean).join(' · ')}
+        className={`inline-flex min-w-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-[12px] font-medium ${tone.soft} ${tone.text}`}>
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
+        <span className="truncate">{simple ? t(getSimpleEngineNameKey(msg.agent.kind)) : msg.agent.name}</span>
       </span>
+      {!simple && <span className="min-w-0 break-all text-[12px] text-ink-3 tabular-nums">{model || t('wb.defaultModel')}</span>}
       {msg.dispatchedBy && <span className="rounded-full bg-black/[0.045] px-2 py-0.5 text-[11px] text-ink-2">{t('wb.dispatchedBy', { name: msg.dispatchedBy.name })}</span>}
       {msg.retry > 0 && !msg.review && <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[11px] text-warn">{t('wb.retryN', { n: msg.retry })}</span>}
       {msg.verdict && (
@@ -1756,6 +1759,8 @@ const AssistantBlock = memo(function AssistantBlock({
   threadBusy?: boolean
   onCheckpointChange?: () => void
 }) {
+  const { uiMode } = useSettings()
+  const plainLanguage = uiMode === 'simple'
   const base = useContext(MarkdownBase)
   const { projectDir, sourceProjectDir } = base
   const outputFiles = useMemo(() => outputRefsForMessage(msg, projectDir ?? null, sourceProjectDir),
@@ -1790,7 +1795,7 @@ const AssistantBlock = memo(function AssistantBlock({
     )
 
   const body = (
-    <div ref={rootRef} className="flex min-w-0 gap-3 pr-1 @min-[640px]/chat-pane:pr-5 @min-[1040px]/chat-pane:pr-10">
+    <div ref={rootRef} className="message-focus flex min-w-0 gap-3 pr-1 @min-[640px]/chat-pane:pr-5 @min-[1040px]/chat-pane:pr-10">
       <div className="pt-0.5">
         <RefAvatar r={msg.agent} size={28} />
       </div>
@@ -1800,10 +1805,10 @@ const AssistantBlock = memo(function AssistantBlock({
           {msg.thinking && <ThinkingCard t={msg.thinking} live={streaming} />}
           <div ref={detailsRef}>
             {(msg.activity.length > 0 || (msg.others?.length ?? 0) > 0) && (
-              <ActivityBar items={msg.activity} others={msg.others ?? []} permissions={inlinePermissions} live={streaming && !msg.content} openSeq={detailsSeq} />
+              <ActivityBar uiMode={uiMode} items={msg.activity} others={msg.others ?? []} permissions={inlinePermissions} live={streaming && (!plainLanguage ? !msg.content : msg.activity.some((activity) => activity.status === 'running'))} openSeq={detailsSeq} />
             )}
           </div>
-          {standalonePermissions?.map((permission) => <PermissionCard key={permission.requestId} permission={permission} />)}
+          {standalonePermissions?.map((permission) => <PermissionCard key={permission.requestId} permission={permission} uiMode={uiMode} />)}
           {msg.content ? (
             <CollapsibleBody threshold={REPLY_FOLD_AT} collapsedHeight={REPLY_FOLD_PX} defaultOpen={latest || streaming} disabled={streaming} anchor={rootRef}>
               <Markdown text={msg.content} />
@@ -1819,7 +1824,7 @@ const AssistantBlock = memo(function AssistantBlock({
           ) : (
             !msg.error && !outputFiles.length && !msg.notices?.length && <div className="text-[14px] text-ink-3">{t('wb.noText')}</div>
           )}
-          {streaming && busy && !awaitingPermission && (
+          {streaming && busy && !awaitingPermission && (!plainLanguage || !msg.activity.length) && (
             <LiveProgress
               activity={msg.activity}
               phase={msg.phase}
@@ -1844,9 +1849,9 @@ const AssistantBlock = memo(function AssistantBlock({
           )}
         </div>
         {!streaming && (msg.content || msg.usage) && (
-          <div className="mt-1 -ml-2 flex flex-wrap items-center gap-2">
+          <div className="focus-reveal mt-1 -ml-2 flex flex-wrap items-center gap-2">
             {msg.content && (
-              <button onClick={() => void copy()} className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-ink-3 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]">
+              <button data-copied={copied} onClick={() => void copy()} className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-ink-3 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]">
                 {copied ? <IconCheck size={14} className="text-ok" /> : <IconCopy size={14} />}
                 {copied ? t('common.copied') : t('common.copy')}
               </button>
@@ -1857,7 +1862,7 @@ const AssistantBlock = memo(function AssistantBlock({
                 {t('quote.action')}
               </button>
             )}
-            <AssistantUsageLine msg={msg} />
+            {!plainLanguage && <AssistantUsageLine msg={msg} />}
           </div>
         )}
         {checkpoint && threadId && onCheckpointChange && (
@@ -1873,7 +1878,8 @@ const isOutputImage = (file: OutputFileRef): boolean => isPreviewableImagePath(f
 
 /** Files the step produced that are not already rendered inline. */
 function Outputs({ msg, fileExists }: { msg: AssistantMessage; fileExists: PathExistence }) {
-  const { baseDir, home, projectDir = baseDir, sourceProjectDir, outputFiles = [], onRebindProject, revision } = useContext(MarkdownBase)
+  const { baseDir, home, projectDir = baseDir, sourceProjectDir, outputFiles = [], onRebindProject, onOpenEditorFile, revision } = useContext(MarkdownBase)
+  const previewOutput = useSettings().uiMode === 'simple' ? onOpenEditorFile : undefined
   if (!outputFiles.length) return null
   const inline = new Set(extractMarkdownImageTargets(msg.content).map((src) =>
     findMatchingOutputFile(src, baseDir, home, outputFiles, sourceProjectDir)))
@@ -1905,9 +1911,13 @@ function Outputs({ msg, fileExists }: { msg: AssistantMessage; fileExists: PathE
                 key={pill.key}
                 type="button"
                 disabled={!existing}
-                onClick={() => { if (existing) void window.agentswitch.sys.showInFolder(existing) }}
+                onClick={() => {
+                  if (!existing) return
+                  if (previewOutput) previewOutput(existing)
+                  else void window.agentswitch.sys.showInFolder(existing)
+                }}
                 className="flex h-7 max-w-[280px] items-center gap-1.5 rounded-lg bg-black/[0.04] px-2.5 text-[12px] text-ink-2 enabled:hover:bg-black/[0.07] enabled:hover:text-ink"
-                title={existing ? pill.tooltipPath + '\n' + t('common.showInFinder') : pill.tooltipPath}
+                title={previewOutput ? pill.label : existing ? pill.tooltipPath + '\n' + t('common.showInFinder') : pill.tooltipPath}
               >
                 <IconFile size={13} className="shrink-0" />
                 <span className="truncate">{pill.label}</span>
@@ -1923,15 +1933,29 @@ function Outputs({ msg, fileExists }: { msg: AssistantMessage; fileExists: PathE
 
 // ---- composer --------------------------------------------------------------------------------
 
-function AccountRow({ p, active, selected, trailing, onClick }: { p: ProfileState; active?: boolean; selected?: boolean; trailing?: ReactNode; onClick: () => void }) {
+function AccountRow({ p, active, selected, trailing, simpleIdentity, onClick }: { p: ProfileState; active?: boolean; selected?: boolean; trailing?: ReactNode; simpleIdentity?: { model: string | null }; onClick: () => void }) {
   return (
     <div
+      role={trailing ? undefined : 'button'}
+      tabIndex={trailing ? undefined : 0}
+      onKeyDown={(event) => {
+        if (!trailing && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onClick() }
+      }}
       onMouseDown={(e) => e.preventDefault() /* keep textarea focus */}
       onClick={onClick}
       className={`flex h-10 w-full cursor-default items-center gap-2.5 rounded-[10px] px-2.5 transition-colors ${active ? 'bg-accent/10' : 'hover:bg-black/[0.04]'}`}
     >
       <ProfileAvatar profile={p} size={24} />
-      <span className={`min-w-0 flex-1 truncate text-[14px] ${isSignedIn(p) ? 'text-ink' : 'text-ink-3'}`}>{p.name}</span>
+      <span className={`min-w-0 flex-1 truncate text-[14px] ${isSignedIn(p) ? 'text-ink' : 'text-ink-3'}`}>
+        {simpleIdentity ? (
+          <>
+            <span className="block truncate text-[13px]">{t(getSimpleEngineNameKey(p.kind))}</span>
+            <span className="block truncate text-[11px] text-ink-3" title={[p.name, simpleIdentity.model].filter(Boolean).join(' · ')}>
+              {[p.name, simpleIdentity.model].filter(Boolean).join(' · ')}
+            </span>
+          </>
+        ) : p.name}
+      </span>
       {trailing}
       {!isReady(p) && <span className={`text-[11px] ${p.status === 'rate_limited' ? 'text-danger' : 'text-ink-3'}`}>{accountBadge(p).label}</span>}
       {isSignedIn(p) && selected && <IconCheck size={15} className="text-accent" />}
@@ -1939,32 +1963,35 @@ function AccountRow({ p, active, selected, trailing, onClick }: { p: ProfileStat
   )
 }
 
-function DriverPicker({ driver, onPick }: { driver: ProfileState | null; onPick: (id: ProfileId) => void }) {
+function DriverPicker({ driver, model, onPick }: { driver: ProfileState | null; model: string | null; onPick: (id: ProfileId) => void }) {
   const { navigate } = useAppActions()
+  const simple = useSettings().uiMode === 'simple'
   const accounts = useSortedAccounts()
   const [open, setOpen] = useState(false)
-  const ref = useOutside<HTMLDivElement>(open, () => setOpen(false))
-  useEscape(() => setOpen(false), open)
+  const trigger = useRef<HTMLButtonElement>(null)
   return (
-    <div ref={ref} className="relative min-w-0 shrink">
-      <button
+    <div className="relative min-w-0 shrink">
+      <button ref={trigger}
         onClick={() => setOpen((o) => !o)}
         className={`flex h-8 max-w-full min-w-0 items-center gap-1.5 rounded-full pr-2 pl-1 text-[13px] font-medium whitespace-nowrap text-ink transition-colors hover:bg-fill ${open ? 'bg-fill' : ''}`}
-        title={driver ? `${driver.name} · ${t('wb.driverHint')}` : t('wb.driverHint')}
+        title={driver ? [driver.name, simple ? effectiveModel(model, driver) : t('wb.driverHint')].filter(Boolean).join(' · ') : t(simple ? 'mode.assistant' : 'wb.driverHint')}
+        aria-expanded={open}
       >
         <span className="shrink-0">
-          {driver ? <ProfileAvatar profile={driver} size={22} /> : <span className="block h-[22px] w-[22px] rounded-[6px] border border-dashed border-black/20 dark:border-white/25" />}
+          {simple && driver ? <span aria-hidden className={`block size-2 rounded-full bg-current ${ENGINE_TONE[driver.kind].text}`} /> : driver ? <ProfileAvatar profile={driver} size={22} /> : <span className="block h-[22px] w-[22px] rounded-[6px] border border-dashed border-black/20 dark:border-white/25" />}
         </span>
-        <span className="min-w-0 max-w-[78px] truncate @min-[560px]/chat-pane:max-w-[120px] @min-[720px]/chat-pane:max-w-[150px]">{driver?.name ?? t('wb.pickModel')}</span>
+        <span className="min-w-0 max-w-[78px] truncate @min-[560px]/chat-pane:max-w-[120px] @min-[720px]/chat-pane:max-w-[150px]">{driver ? simple ? t(getSimpleEngineNameKey(driver.kind)) : driver.name : t(simple ? 'mode.assistant' : 'wb.pickModel')}</span>
         <IconChevronDown size={13} className="shrink-0 text-ink-3" />
       </button>
       {open && (
-        <div className={popover + ' absolute bottom-10 left-0 z-30 w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))]'}>
-          <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t('wb.driverAccount')}</div>
+        <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="top-start"
+          className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))]">
+          <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t(simple ? 'mode.assistant' : 'wb.driverAccount')}</div>
           {accounts.map((p) => (
             <AccountRow
               key={p.id}
               p={p}
+              simpleIdentity={simple ? { model: effectiveModel(p.id === driver?.id ? model : null, p) } : undefined}
               selected={p.id === driver?.id}
               active={p.id === driver?.id}
               onClick={() => {
@@ -1973,11 +2000,11 @@ function DriverPicker({ driver, onPick }: { driver: ProfileState | null; onPick:
               }}
             />
           ))}
-          <div className="mx-2 my-1 h-px bg-hairline" />
-          <button className="flex h-9 w-full items-center gap-2 rounded-[10px] px-2.5 text-[13px] text-ink-2 hover:bg-black/[0.04] hover:text-ink" onClick={() => navigate('engines')}>
+          <div role="separator" className={menuSepCls} />
+          <button className={menuItemCls()} onClick={() => { setOpen(false); navigate('engines') }}>
             <IconPlus size={15} /> {t('wb.manageAccounts')}
           </button>
-        </div>
+        </AnchoredPopover>
       )}
     </div>
   )
@@ -2007,8 +2034,7 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
   const [open, setOpen] = useState(false)
   const [custom, setCustom] = useState('')
   const [more, setMore] = useState(false)
-  const ref = useOutside<HTMLDivElement>(open, () => setOpen(false))
-  useEscape(() => setOpen(false), open)
+  const trigger = useRef<HTMLButtonElement>(null)
   const { list, loading, refresh } = useModels(account.id)
   const eff = effectiveModel(model, account)
   const defaultModel = account.defaultModel || list?.defaultModel
@@ -2034,8 +2060,8 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
   )
   const SOURCE = { catalog: t('wb.srcCatalog'), command: t('wb.srcCommand'), cache: t('wb.srcCache'), static: t('wb.srcStatic') }
   return (
-    <div ref={ref} className="relative min-w-0 shrink">
-      <button
+    <div className="relative min-w-0 shrink">
+      <button ref={trigger} aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         className={`flex h-7 max-w-full min-w-0 items-center gap-1 rounded-full pr-2 pl-2.5 text-[12px] font-medium whitespace-nowrap transition-colors hover:text-ink ${ENGINE_TONE[account.kind].soft} ${ENGINE_TONE[account.kind].text} ${open ? 'ring-1 ring-current' : ''}`}
         title={model || defaultModel || t('wb.subModelHint')}
@@ -2044,7 +2070,8 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
         <IconChevronDown size={12} className="shrink-0 text-ink-3" />
       </button>
       {open && (
-        <div className={popover + ' absolute bottom-9 left-0 z-30 flex max-h-[480px] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] flex-col'}>
+        <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="top-start"
+          className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))]">
           <div className="flex items-center gap-2 px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">
             <span className="min-w-0 flex-1 truncate">{t('wb.subModelOf', { name: account.name })}</span>
             <button onClick={refresh} disabled={loading} className="flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-black/[0.05] hover:text-ink disabled:opacity-60" title={t('wb.refetchModels')}>
@@ -2052,7 +2079,7 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
             </button>
           </div>
           <EffortBar reasonix={getProviderCapabilities(account.kind).supportsDisabledEffort} opt={cur.opt} effort={cur.effort} onChange={(e) => cur.model && onPick(withEffort(cur.opt, cur.model, e))} />
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="max-h-[min(330px,46dvh)] overflow-y-auto">
             <button onClick={() => pick(null)} className={`flex w-full items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left transition-colors ${!model ? 'bg-accent/10' : 'hover:bg-black/[0.04]'}`}>
               <span className="min-w-0 flex-1">
                 <span className="block text-[14px] leading-5 text-ink">{t('common.default')}</span>
@@ -2075,7 +2102,7 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
               {list.error ? t('wb.refreshFailed') : ''}
             </div>
           )}
-          <div className="mx-2 my-1 h-px bg-hairline" />
+          <div role="separator" className={menuSepCls} />
           <div className="px-1 pb-0.5">
             <input
               value={custom}
@@ -2087,10 +2114,10 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
                 }
               }}
               placeholder={t('wb.customModel')}
-              className="h-8 w-full rounded-lg bg-fill px-2.5 font-mono text-[12px] text-ink outline-none placeholder:font-sans placeholder:text-ink-3 focus:ring-2 focus:ring-accent/30"
+              className={inputCls + ' font-mono placeholder:font-sans'}
             />
           </div>
-        </div>
+        </AnchoredPopover>
       )}
     </div>
   )
@@ -2290,7 +2317,7 @@ function Composer({
   /** Text-only sent history (oldest -> newest) for ↑/↓ recall. */
   history: string[]
   /** Populates composer after a P1-1 rewind / re-edit. */
-  seed?: { seq: number; text: string; atts: Attachment[]; quote: MessageQuote | null } | null
+  seed?: { seq: number; text: string; atts: Attachment[]; quote: MessageQuote | null; append?: boolean } | null
   fileRefSeed?: FileRefSeed | null
   /** Attaches a quoted message snippet to the composer. */
   quoteSeed?: { seq: number; quote: MessageQuote } | null
@@ -2298,7 +2325,9 @@ function Composer({
   footer?: ReactNode
 }) {
   const { toast, navigate, openSettings } = useAppActions()
-  const { sendKey } = useSettings()
+  const settings = useSettings()
+  const { sendKey, uiMode } = settings
+  const { composerAdvanced: developer, quickSkillsSimple } = getUiModeVisibility(uiMode, settings)
   useModelsVersion()
   const accounts = useSortedAccounts()
   const draftKey = threadId ?? NEW_DRAFT
@@ -2323,7 +2352,15 @@ function Composer({
   const [lastPickerTab, setLastPickerTab] = useState<ExtTabId>('skills')
   const extensionsEnabled = !!driver && getProviderCapabilities(driver.kind).supportsExtensions
   const overview = useOverview(extensionsEnabled ? driver.id : null, projectDir, !!slash && extensionsEnabled)
-  const compactDesc = t('wb.compactSlashDesc')
+  const [advancedSkills, setAdvancedSkills] = useState(false)
+  const toggleAdvancedSkills = () => {
+    setAdvancedSkills(!advancedSkills)
+    setSlash((current) => current && { ...current, index: 0, activePinKey: undefined })
+  }
+  useEffect(() => {
+    if (!slash) setAdvancedSkills(false)
+  }, [slash])
+  const compactDesc = t(developer ? 'wb.compactSlashDesc' : 'mode.compact')
   const builtinSlash = useMemo(() => [makeCompactSlashItem(compactDesc)], [compactDesc])
   const pins = usePins(driver?.kind)
   const { locale: skillLocale } = useI18n()
@@ -2333,10 +2370,17 @@ function Composer({
   const packFilter = slash?.packFilter
   const collapsedPacks = slash?.collapsedPacks
   const slashGroups = useMemo(
-    () => slashTab === undefined || slashQuery === undefined ? null : buildQuickCapabilitiesView(overview.data, builtinSlash, {
-      tab: slashTab, tabLocked, query: slashQuery, pinned: pins, packFilter, collapsedPacks, locale: skillLocale
-    }),
-    [overview.data, builtinSlash, slashTab, tabLocked, slashQuery, pins, packFilter, collapsedPacks, skillLocale]
+    () => {
+      if (slashTab === undefined || slashQuery === undefined) return null
+      const view = buildQuickCapabilitiesView(overview.data, builtinSlash, {
+        tab: quickSkillsSimple ? 'all' : slashTab, tabLocked, query: slashQuery, pinned: pins, packFilter, collapsedPacks, locale: skillLocale
+      })
+      if (!quickSkillsSimple) return view
+      const basic = view.flat.filter(isEverydayCapability).sort((a, b) => Number(hasFriendlyDescription(b)) - Number(hasFriendlyDescription(a)))
+      const advanced = view.flat.filter((entry) => !isEverydayCapability(entry))
+      return { ...view, flat: advancedSkills ? [...basic, ...advanced] : basic, advancedCount: advanced.length }
+    },
+    [overview.data, builtinSlash, slashTab, tabLocked, slashQuery, pins, packFilter, collapsedPacks, skillLocale, quickSkillsSimple, advancedSkills]
   )
   const slashIndex = Math.min(slash?.index ?? 0, Math.max(0, (slashGroups?.flat.length ?? 0) - 1))
   const entryAtIndex = slashGroups?.flat[slashIndex]
@@ -2353,6 +2397,7 @@ function Composer({
   const fileSearch = useFileSearch(projectDir, fileOpen ? file.trigger : null, atts)
   const fileActive = Math.min(file?.index ?? 0, Math.max(0, fileSearch.items.length - 1))
   const ta = useRef<HTMLTextAreaElement>(null)
+  const composerSurface = useRef<HTMLDivElement>(null)
   const mirror = useRef<HTMLDivElement>(null)
   const editor = useRef<HTMLDivElement>(null)
   const composingRef = useRef(false)
@@ -2400,9 +2445,12 @@ function Composer({
   useEffect(() => {
     if (!seed) return
     histRef.current = null
-    setText(seed.text)
-    setAtts(seed.atts)
-    setQuote(seed.quote)
+    const nextText = seed.append ? fillStarterPrompt(live.current.text, seed.text) : seed.text
+    setText(nextText)
+    if (!seed.append) {
+      setAtts(seed.atts)
+      setQuote(seed.quote)
+    }
     setMention(null)
     setSlash(null)
     setFile(null)
@@ -2411,7 +2459,7 @@ function Composer({
       const el = ta.current
       if (!el) return
       el.focus()
-      el.setSelectionRange(seed.text.length, seed.text.length)
+      el.setSelectionRange(nextText.length, nextText.length)
     })
   }, [seed])
   useEffect(() => {
@@ -2503,16 +2551,14 @@ function Composer({
 
   useEffect(() => {
     const el = wrap.current
-    const area = editor.current
-    if (!el || !area) return
-    // Track actual overlay height when expanded so the upper message list remains scrollable above it;
-    // when compact/closing, target the compact slot immediately instead of waiting for the 200ms collapse.
-    const report = () => onHeight(expanded ? el.offsetHeight : el.offsetHeight - area.offsetHeight + compactHeight)
+    if (!el) return
+    // Keep the latest message in view when the composer or an inline notice resizes.
+    const report = () => onHeight(el.offsetHeight)
     report()
     const ro = new ResizeObserver(report)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [compactHeight, expanded, onHeight])
+  }, [onHeight])
 
   useEffect(() => {
     ta.current?.focus()
@@ -2891,7 +2937,7 @@ function Composer({
       }
     }
     if (slash?.mode === 'inline' && slashGroups && !composing && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (e.key === 'Tab') {
+      if (developer && e.key === 'Tab') {
         e.preventDefault()
         return selectCapabilityTab(cycleQuickCapabilityTab(slashGroups.effectiveTab, e.shiftKey ? -1 : 1))
       }
@@ -2969,17 +3015,22 @@ function Composer({
     }
   }
 
-  const completionPopover = `absolute bottom-full left-0 z-30 mb-2 ${expanded ? '[&>div]:max-h-[min(380px,calc(50dvh-4.5rem))]' : ''}`
+  const completionSize = expanded ? '[&>div]:max-h-[min(380px,calc(50dvh-4.5rem))]' : ''
   return (
-    <div ref={wrap} className={`pointer-events-none absolute inset-x-0 bottom-0 flex flex-col px-3.5 pt-8 pb-6 [interpolate-size:allow-keywords] transition-[height] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6 ${
-      expanded ? 'z-30 h-[clamp(260px,50%,calc(100%-3.5rem))] bg-[linear-gradient(to_bottom,transparent,var(--chat-canvas)_48px)]' : 'h-auto bg-[linear-gradient(to_bottom,transparent,var(--chat-canvas)_42%)]'
+    <div ref={wrap} className={`pointer-events-none relative z-20 flex shrink-0 flex-col px-3.5 pt-2 pb-4 [interpolate-size:allow-keywords] transition-[height] duration-[var(--motion-base)] ease-[var(--ease-out-quint)] motion-reduce:transition-none @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6 ${
+      expanded ? 'h-[clamp(260px,50%,calc(100%-3.5rem))]' : 'h-auto'
     }`}>
       <div className="@container pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[var(--chat-content-max-width)] flex-1 flex-col">
         {notice}
         {queue}
         {slash && slashGroups && (
-          <div className={completionPopover + ' right-0 pointer-events-none [&>div]:pointer-events-auto'}>
+          <AnchoredPopover anchor={composerSurface} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false}
+            className={'w-[min(660px,calc(100vw-24px))] ' + completionSize}>
             <QuickSkillsPopover
+              uiMode={uiMode}
+              advancedOpen={advancedSkills}
+              advancedCount={slashGroups && 'advancedCount' in slashGroups ? slashGroups.advancedCount : 0}
+              onToggleAdvanced={toggleAdvancedSkills}
               mode={slash.mode}
               query={slash.query}
               groups={slashGroups}
@@ -3008,10 +3059,11 @@ function Composer({
                 openSettings('extensions')
               }}
             />
-          </div>
+          </AnchoredPopover>
         )}
         {fileOpen && (
-          <div className={completionPopover + ' right-0 pointer-events-none [&>div]:pointer-events-auto'}>
+          <AnchoredPopover anchor={composerSurface} onClose={() => setFile(null)} bare keepFocus manageDismissal={false}
+            className={completionSize}>
             <FileSearchMenu
               id={fileMenuId}
               {...fileSearch}
@@ -3021,10 +3073,11 @@ function Composer({
               onPick={insertFile}
               onHover={(index) => setFile((x) => x && { ...x, index })}
             />
-          </div>
+          </AnchoredPopover>
         )}
         {mention && (
-          <div className={`absolute bottom-full left-0 z-30 mb-2 flex max-w-[calc(100vw-32px)] items-end gap-2 ${expanded ? '[&>div]:max-h-[min(400px,calc(50dvh-4.5rem))] [&>div]:min-w-0' : ''}`}>
+          <AnchoredPopover anchor={composerSurface} onClose={() => setMention(null)} bare keepFocus manageDismissal={false}
+            className={'flex flex-wrap items-end gap-2 ' + completionSize}>
             <div className={popover + ' max-h-[min(400px,calc(100dvh-12rem))] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] overflow-y-auto overscroll-contain'}>
               <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">
                 <IconAt size={13} /> {t('wb.inviteModels')} <span className="ml-auto">{t('wb.pickSubHint')}</span>
@@ -3085,12 +3138,12 @@ function Composer({
                 </div>
               )
             })()}
-          </div>
+          </AnchoredPopover>
         )}
 
-        <div
-          className={`relative flex min-h-0 flex-1 flex-col rounded-[24px] border border-editor-hairline bg-elevated shadow-[0_4px_16px_rgba(0,0,0,0.08)] transition-shadow ${
-            drag ? 'shadow-[0_0_0_2px_rgba(0,122,255,0.6),0_16px_40px_rgba(0,0,0,0.08)]' : ''
+        <div ref={composerSurface}
+          className={`relative flex min-h-0 flex-1 flex-col rounded-[16px] border border-(--as-border-strong) bg-elevated transition-shadow duration-[var(--motion-base)] ease-[var(--ease-desktop)] ${
+            drag ? 'ring-2 ring-accent shadow-[var(--as-composer-shadow)]' : 'shadow-[var(--as-composer-shadow)]'
           }`}
           onDragOver={(e) => {
             e.preventDefault()
@@ -3214,16 +3267,17 @@ function Composer({
                   void addFiles(files)
                 }
               }}
-              placeholder={ghost ? suggestion! : driver ? t('wb.placeholder', { name: driver.name }) : t('wb.placeholderNone')}
+              placeholder={ghost ? suggestion! : !developer ? t('mode.composerPlaceholder') : driver ? t('wb.placeholder', { name: driver.name }) : t('wb.placeholderNone')}
               className={`absolute inset-0 block h-full w-full resize-none overflow-y-auto overscroll-contain bg-transparent scroll-py-3 text-transparent caret-ink outline-none selection:bg-accent/25 ${editorText} placeholder:text-ink-3`}
             />
           </div>
 
-          <div className="flex min-w-0 shrink-0 items-center gap-0.5 px-2.5 pt-1 pb-3 @min-[560px]/chat-pane:gap-1 @min-[560px]/chat-pane:px-3">
-            <DriverPicker driver={driver} onPick={(id) => onDriver(id, null)} />
+          <div className="flex min-w-0 shrink-0 items-center gap-0.5 px-2.5 whitespace-nowrap pt-1 pb-3 @min-[560px]/chat-pane:gap-1 @min-[560px]/chat-pane:px-3">
+            <DriverPicker driver={driver} model={driverModel} onPick={(id) => onDriver(id, null)} />
             <QuotaDot driver={driver} model={driverModel} onSwitch={(id) => onDriver(id, null)} />
-            {driver && <ModelCapsule account={driver} model={driverModel} onPick={(m) => onDriver(driver.id, m)} />}
+            {developer && driver && <ModelCapsule account={driver} model={driverModel} onPick={(m) => onDriver(driver.id, m)} />}
             <QuickSkillsButton
+              uiMode={uiMode}
               open={!!slash}
               onToggle={() => {
                 if (slash?.mode === 'picker') {
@@ -3236,7 +3290,7 @@ function Composer({
                 setSlash({ mode: 'picker', query: '', tab: lastPickerTab, tabLocked: false, index: 0 })
               }}
             />
-            <div className="mx-0.5 h-4 w-px shrink-0 bg-black/[0.08] dark:bg-white/[0.10] @min-[560px]/chat-pane:mx-1.5" />
+            {developer && <div className="mx-0.5 h-4 w-px shrink-0 bg-black/[0.08] dark:bg-white/[0.10] @min-[560px]/chat-pane:mx-1.5" />}
             <button
               onClick={() => fileInput.current?.click()}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap text-ink-2 transition-colors hover:bg-fill hover:text-ink"
@@ -3255,7 +3309,7 @@ function Composer({
               }}
             />
             <div className="min-w-0 flex-1" />
-            <button
+            {developer && <button
               type="button"
               onClick={runCompact}
               disabled={!canCompact || compacting}
@@ -3277,9 +3331,9 @@ function Composer({
                   {fmtTokens(contextTokens)}
                 </span>
               )}
-            </button>
+            </button>}
             {busy && (
-              <button type="button" onClick={onStop} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-ink text-canvas transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" title={t('common.stop')} aria-label={t('common.stop')}>
+              <button type="button" onClick={onStop} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-(--as-primary-btn-bg) text-(--as-primary-btn-fg) transition-transform motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" title={t('common.stop')} aria-label={t('common.stop')}>
                 <IconStop size={14} />
               </button>
             )}
@@ -3287,11 +3341,11 @@ function Composer({
               type="button"
               onClick={doSend}
               disabled={!canSend}
-              className={`flex h-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-accent-solid text-white shadow-[0_1px_2px_rgba(0,122,255,0.35)] transition-[background-color,color,transform,box-shadow] hover:bg-accent-solid-hover active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:text-ink-3 disabled:shadow-none ${busy ? 'gap-1.5 px-3 text-[13px] font-medium disabled:bg-fill' : 'w-8 disabled:bg-black/[0.08]'}`}
+              className={`flex h-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-(--as-primary-btn-bg) text-(--as-primary-btn-fg) transition-[opacity,transform] duration-[var(--motion-fast)] ease-[var(--ease-desktop)] enabled:hover:opacity-85 motion-safe:enabled:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-45 ${busy && developer ? 'gap-1.5 px-3 text-[13px] font-medium' : 'w-8'}`}
               title={t(busy ? 'wb.queueHint' : 'wb.sendHint', { key: sendKeys(sendKey).send })}
               aria-label={t(busy ? 'wb.queueHint' : 'wb.sendHint', { key: sendKeys(sendKey).send })}
             >
-              {busy ? <><IconClock size={15} className="shrink-0" /> {t('wb.queueSend')}</> : <IconArrowUp size={17} strokeWidth={2.2} />}
+              {busy ? <><IconClock size={15} className="shrink-0" /> {developer && t('wb.queueSend')}</> : <IconArrowUp size={17} strokeWidth={2.2} />}
             </button>
           </div>
         </div>

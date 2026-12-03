@@ -89,7 +89,6 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   const { confirmState } = useAppOverlays()
   const windowActive = useWindowActive()
   const graphActive = open && windowActive
-  const overlay = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const sentinel = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLDivElement>(null)
@@ -405,7 +404,6 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
       ariaLabelledBy="git-workspace-title"
       panelClassName="git-workspace"
       inert={!!(form || confirmState)}
-      overlayRef={overlay}
       header={(
         <header className="flex h-11 shrink-0 flex-nowrap items-center gap-1 border-b border-hairline bg-surface-2 px-3">
           <button
@@ -506,7 +504,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
       )}
       overlayChildren={(
         <>
-          {menu && overlay.current && <GitCommitMenu dir={dir} tools={gitTools} selection={menu} host={overlay.current}
+          {menu && <GitCommitMenu dir={dir} tools={gitTools} selection={menu}
             onClose={closeMenu} onCopyHash={(hash) => void copyHash(hash)}
             onBranchForm={() => setForm({ kind: 'branch', commit: menu.commit })}
             onTagForm={() => setForm({ kind: 'tag', commit: menu.commit })} />}

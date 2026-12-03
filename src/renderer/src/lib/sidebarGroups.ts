@@ -52,6 +52,25 @@ export function getSidebarGroups<T extends SidebarThread>(
   return { groups, archivedThreads }
 }
 
+export function getTimeGroupedThreads<T extends Omit<SidebarThread, 'projectDir'>>(
+  threads: readonly T[], query: string, now: number
+) {
+  const q = query.trim().toLowerCase()
+  const today = new Date(now)
+  today.setHours(0, 0, 0, 0)
+  const yesterday = new Date(today)
+  yesterday.setDate(yesterday.getDate() - 1)
+  const groups: Record<'today' | 'yesterday' | 'earlier', T[]> = { today: [], yesterday: [], earlier: [] }
+  const matching = threads.filter((thread) => !thread.archived && !thread.preview && thread.title.toLowerCase().includes(q))
+  matching.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
+  for (const thread of matching) {
+    const group = thread.updatedAt >= today.getTime() ? 'today'
+      : thread.updatedAt >= yesterday.getTime() ? 'yesterday' : 'earlier'
+    groups[group].push(thread)
+  }
+  return groups
+}
+
 export function loadCollapsedProjects(): Set<string> {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_PROJECTS_KEY) ?? '[]')

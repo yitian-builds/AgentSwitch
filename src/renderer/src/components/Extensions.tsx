@@ -1,3 +1,4 @@
+import { getModeCopyKey, type UiMode } from '../lib/uiMode'
 import { BrandIcon } from './brandIcons'
 import { useEffect, useRef, useState } from 'react'
 import { useEscape } from '../lib/escStack'
@@ -6,7 +7,7 @@ import { useAppActions, useSortedAccounts } from '../state/AppContext'
 import { activeThread, useChat } from '../state/chat'
 import { pickDriver, useDraft } from '../state/draft'
 import {
-  EXT_TABS, PINNED_PACK_ID, QUICK_CAPABILITY_TABS, capabilityLabel, cycleQuickCapabilityTab, extensionPack, extensionPackLabel, extensionPinKey,
+  EXT_TABS, PINNED_PACK_ID, QUICK_CAPABILITY_TABS, capabilityLabel, cycleQuickCapabilityTab, extensionPack, extensionPackLabel, extensionPinKey, isEverydayCapability,
   groupExtensionPacks, matchesExtensionSearch, type buildQuickCapabilitiesView, type ExtensionPack,
   type ExtensionPackFilter, type ExtTabId, type QuickCapabilityItem, type QuickCapabilityTab
 } from '../lib/slashTrigger'
@@ -528,20 +529,21 @@ function RuleEditor({
   )
 }
 
-export function QuickSkillsButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+export function QuickSkillsButton({ open, onToggle, uiMode = 'developer' }: { open: boolean; onToggle: () => void; uiMode?: UiMode }) {
+  const label = t(getModeCopyKey(uiMode, 'skills'))
   return (
     <button
       type="button"
       data-quick-skills-toggle
       aria-expanded={open}
-      aria-label={t('ext.quickSkills')}
-      title={`${t('ext.quickSkills')} · ${t('ext.quickSkillsTip')}`}
+      aria-label={label}
+      title={`${label} · ${t('ext.quickSkillsTip')}`}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onToggle}
       className={`flex h-7 shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-[12px] font-medium whitespace-nowrap transition-colors hover:bg-fill hover:text-ink @min-[560px]/chat-pane:px-2.5 ${open ? 'bg-accent/10 text-accent' : 'text-ink-2'}`}
     >
       <IconSlash size={13} className="shrink-0" />
-      <span className="hidden @min-[560px]/chat-pane:inline">{t('ext.quickSkills')}</span>
+      <span className="hidden @min-[560px]/chat-pane:inline">{label}</span>
     </button>
   )
 }
@@ -630,9 +632,14 @@ const TYPE_BADGE_KEY = {
 } as const satisfies Record<QuickCapabilityItem['type'], MsgKey>
 
 export function QuickSkillsPopover({
+  uiMode = 'developer', advancedOpen = false, advancedCount = 0, onToggleAdvanced,
   mode, query, groups, onTab, onPackFilter, onTogglePack,
   kind, pins, loading, active, onQuery, onPick, onHover, onDismiss, onCancel, onManage
 }: {
+  uiMode?: UiMode
+  advancedOpen?: boolean
+  advancedCount?: number
+  onToggleAdvanced?: () => void
   mode: 'inline' | 'picker'
   query: string
   groups: ReturnType<typeof buildQuickCapabilitiesView>
@@ -655,8 +662,10 @@ export function QuickSkillsPopover({
   const filters = useRef<HTMLDivElement>(null)
   const tabs = useRef<HTMLDivElement>(null)
   const picker = mode === 'picker'
+  const simple = uiMode === 'simple'
   const { locale } = useI18n()
-  const original = useShowOriginalDesc()
+  const preferOriginal = useShowOriginalDesc()
+  const original = !simple && preferOriginal
   const { effectiveTab, fallbackAll, allCount, showTypeBadge, packs, sections, flat, showPackBar, packFilter, tabCounts } = groups
   const searching = !!query.trim()
   const selected = flat[active]
@@ -689,7 +698,7 @@ export function QuickSkillsPopover({
     const pinKey = extensionPinKey(entry)
     const starred = pins.includes(pinKey)
     const description = capabilitySubtitle(entry, original)
-    const label = capabilityLabel(entry)
+    const label = simple && entry.type === 'skills' && entry.item.insert === '/compact' ? t('mode.compact') : capabilityLabel(entry)
     const highlighted = index === active
     const tone = EXT_CAPABILITY_TONE[entry.type]
     return (
@@ -702,7 +711,7 @@ export function QuickSkillsPopover({
             <span className={`block truncate text-[12.5px] leading-4 text-ink ${entry.type === 'skills' || entry.type === 'rules' ? 'font-mono' : ''}`}>{label}</span>
             {description && <span className="block truncate text-[11.5px] leading-4 text-ink-2">{description}</span>}
           </span>
-          {showTypeBadge && <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none ${highlighted ? '' : tone.soft} ${tone.text}`}>{t(TYPE_BADGE_KEY[entry.type])}</span>}
+          {!simple && showTypeBadge && <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none ${highlighted ? '' : tone.soft} ${tone.text}`}>{t(TYPE_BADGE_KEY[entry.type])}</span>}
         </button>
         {kind && <CapabilityPin kind={kind} pinKey={pinKey} pinned={starred}
           className={starred || highlighted ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'} />}
@@ -719,10 +728,10 @@ export function QuickSkillsPopover({
         return
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return
-      if (event.key === 'Tab') {
+      if (!simple && event.key === 'Tab') {
         event.preventDefault()
         onTab(cycleQuickCapabilityTab(effectiveTab, event.shiftKey ? -1 : 1))
-      } else if (picker && !query.trim() && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      } else if (!simple && picker && !query.trim() && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
         event.preventDefault()
         const direction = event.key === 'ArrowLeft' ? -1 : 1
         if (showPackBar) onPackFilter(packs[(filterIndex + direction + packs.length) % packs.length].id)
@@ -735,22 +744,22 @@ export function QuickSkillsPopover({
         event.preventDefault()
         onPick(selected)
       }
-    }} className="@container flex h-[min(410px,calc(100dvh-12rem))] w-[min(660px,100%,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-editor-hairline bg-elevated shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
+    }} className="@container flex h-[min(410px,calc(100dvh-12rem))] w-[min(660px,100%,calc(100vw-32px))] flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]">
       {picker && (
         <div className="flex h-9 shrink-0 items-center gap-2 px-3 focus-within:inset-ring-1 focus-within:inset-ring-accent">
           <IconSearch size={14} className="shrink-0 text-ink-3" />
           <input
             autoFocus
             value={query}
-            aria-label={t('ext.quickSearchPlaceholder')}
-            placeholder={t('ext.quickSearchPlaceholder')}
+            aria-label={t(simple ? 'mode.skillsSearch' : 'ext.quickSearchPlaceholder')}
+            placeholder={t(simple ? 'mode.skillsSearch' : 'ext.quickSearchPlaceholder')}
             spellCheck={false}
             onChange={(event) => onQuery(event.target.value)}
             className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
           />
         </div>
       )}
-      <div ref={tabs} role="group" aria-label={t('set.extensions')} className="flex h-[34px] shrink-0 items-stretch gap-1 overflow-x-auto border-b border-hairline px-2">
+      {!simple && <div ref={tabs} role="group" aria-label={t('set.extensions')} className="flex h-[34px] shrink-0 items-stretch gap-1 overflow-x-auto border-b border-hairline px-2">
         {kind === 'kiro' && <span className="mr-1 flex shrink-0 items-center gap-1 text-[11px] font-medium text-engine-kiro"><BrandIcon kind="kiro" size={14} />Kiro</span>}
         {QUICK_CAPABILITY_TABS.map((id) => {
           const count = id === 'all' ? allCount : tabCounts[id]
@@ -761,8 +770,8 @@ export function QuickSkillsPopover({
             </button>
           )
         })}
-      </div>
-      {showPackBar && (
+      </div>}
+      {!simple && showPackBar && (
         <div ref={filters} role="group" aria-label={t('ext.pack.filter')} className="flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline px-2">
           {packs.map((pack, index) => (
             <button
@@ -778,21 +787,31 @@ export function QuickSkillsPopover({
           ))}
         </div>
       )}
-      <div className={`grid min-h-0 flex-1 grid-cols-1 ${selected ? '@[560px]:grid-cols-[minmax(0,52fr)_minmax(0,48fr)]' : ''}`}>
+      <div className={`grid min-h-0 flex-1 grid-cols-1 ${!simple && selected ? '@[560px]:grid-cols-[minmax(0,52fr)_minmax(0,48fr)]' : ''}`}>
         <div ref={list} tabIndex={-1} className="min-h-0 min-w-0 overflow-y-auto overscroll-contain bg-editor-canvas p-1.5">
           {fallbackAll && <p role="status" className="px-2 py-1.5 text-[11.5px] text-ink-2">{t('ext.quickFallbackHint')}</p>}
-          {showTypeBadge ? flat.map(renderResult) : sections.map(({ pack, items, expanded }) => (
+          {simple ? flat.filter(isEverydayCapability).map(renderResult) : showTypeBadge ? flat.map(renderResult) : sections.map(({ pack, items, expanded }) => (
             <div key={pack.id} className="pb-1">
               <PackHeading pack={pack} expanded={expanded} locked={searching} onToggle={() => { if (!searching) onTogglePack(pack.id) }} />
               {expanded && items.map(renderResult)}
             </div>
           ))}
-          {!flat.length && !sections.length && <div className="px-2.5 py-3 text-[12px] text-ink-2">{t(loading ? 'ext.quickLoading' : searching ? 'ext.quickNoMatch' : packFilter === PINNED_PACK_ID ? 'ext.noPinned' : 'ext.quickEmpty')}</div>}
+          {simple && advancedCount > 0 && (
+            <div className="mt-1 border-t border-hairline pt-1">
+              <button type="button" aria-expanded={advancedOpen} onMouseDown={(event) => event.preventDefault()}
+                onClick={onToggleAdvanced} className="flex w-full items-center gap-1 rounded-md px-2 py-1 text-left text-[12px] text-ink-2 hover:bg-fill">
+                <IconChevronDown size={12} className={`process-chevron ${advancedOpen ? 'rotate-180' : ''}`} />
+                {t('mode.advancedTools')}
+              </button>
+              {advancedOpen && flat.filter((entry) => !isEverydayCapability(entry)).map(renderResult)}
+            </div>
+          )}
+          {!flat.length && !sections.length && !advancedCount && <div className="px-2.5 py-3 text-[12px] text-ink-2">{t(loading ? 'ext.quickLoading' : searching ? 'ext.quickNoMatch' : packFilter === PINNED_PACK_ID ? 'ext.noPinned' : 'ext.quickEmpty')}</div>}
           {effectiveTab === 'skills' && !searching && !showPackBar && flat.length === 1 && packs.some((pack) => pack.id === 'builtin') && (
             <p className="px-2.5 py-2 text-[12px] text-ink-2">{t(loading ? 'ext.quickLoading' : 'ext.quickEmpty')}</p>
           )}
         </div>
-        {selected && (
+        {!simple && selected && (
           <aside className="hidden min-h-0 min-w-0 flex-col border-l border-hairline bg-editor-chrome @[560px]:flex">
             <div key={`${effectiveTab}:${active}:${extensionPinKey(selected)}`} tabIndex={-1} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3.5 py-3">
               <div className="flex items-start justify-between gap-2">
@@ -808,11 +827,11 @@ export function QuickSkillsPopover({
           </aside>
         )}
       </div>
-      <div className="flex min-h-[25px] shrink-0 items-center justify-between gap-x-2 border-t border-hairline px-3 text-[11px] text-ink-2">
+      {!simple && <div className="flex min-h-[25px] shrink-0 items-center justify-between gap-x-2 border-t border-hairline px-3 text-[11px] text-ink-2">
         <span>{t('ext.quickNavHint')}</span>
         <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={onManage}
           className="rounded-md px-1 py-0.5 text-right hover:text-ink">{t('ext.manageAll')}</button>
-      </div>
+      </div>}
     </div>
   )
 }

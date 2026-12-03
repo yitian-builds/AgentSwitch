@@ -1,3 +1,5 @@
+import { describePermissionHuman, summarizeActivitiesHuman } from '../lib/humanProcess'
+import type { UiMode } from '../lib/uiMode'
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Markdown, MarkdownBase } from './Markdown'
 import type { PermissionOption, Usage } from '@shared/types'
@@ -5,7 +7,7 @@ import { replyPermission, type Activity, type Thinking } from '../state/chat'
 import { isPendingPermission, type PendingPermission } from '../state/permissionState'
 import { IconAlert, IconCheck, IconChevronDown, IconCopy, IconTerminal, IconX, Spinner } from './icons'
 import { cacheHitPercentage } from '../state/usage'
-import { fmtDuration, t } from '../state/i18n'
+import { fmtDuration, t, useI18n } from '../state/i18n'
 
 /**
  * Process views for one assistant step: live/folded thinking, the expandable tool-call bar
@@ -110,12 +112,18 @@ const permissionRoles = ['allow_once', 'allow_always', 'reject_once', 'reject_al
 const optionLabel = (option: PermissionOption): string =>
   option.role === 'answer' ? option.label : t(`permission.${option.role}`)
 
-export function PermissionCard({ permission: p }: { permission: PendingPermission }) {
+export function PermissionCard({ permission: p, uiMode = 'developer', activity }: {
+  permission: PendingPermission; uiMode?: UiMode; activity?: Activity
+}) {
+  const { locale } = useI18n()
+  const simple = uiMode === 'simple'
   const [sending, setSending] = useState(false)
   const [failed, setFailed] = useState(false)
   const inFlight = useRef(false)
   const now = useNow(isPendingPermission(p), 1000)
   const question = p.kind === 'question'
+  const title = simple ? describePermissionHuman(p, locale, activity) : p.title
+  const rawDetail = simple ? [p.title, p.detail].filter(Boolean).join('\n') : p.detail
   const seconds = Math.max(0, Math.ceil((p.expiresAt - now) / 1000))
   const resolved = p.resolved
   if (resolved || p.expired) {
@@ -128,7 +136,7 @@ export function PermissionCard({ permission: p }: { permission: PendingPermissio
     else status = t(selected?.role === 'allow_once' || selected?.role === 'allow_always' ? 'permission.allowed' : 'permission.denied')
     return (
       <div role="status" className="my-1.5 flex min-w-0 flex-wrap gap-x-2 rounded-md bg-fill px-2.5 py-1.5 text-[12px] text-ink-2">
-        <span className="min-w-0 truncate" title={p.title}>{p.title}</span>
+        <span className="min-w-0 truncate" title={title}>{title}</span>
         <span className="min-w-0 break-words">{status}{!question && resolved?.by === 'auto' ? t('permission.auto') : ''}</span>
       </div>
     )
@@ -151,29 +159,37 @@ export function PermissionCard({ permission: p }: { permission: PendingPermissio
   const countdown = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
   const action = 'min-h-7 max-w-full rounded-md px-2.5 py-1 text-left text-[12px] font-medium break-words transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50'
   return (
-    <section aria-label={t(question ? 'permission.question' : 'permission.approval')} className="my-1.5 rounded-lg border border-hairline bg-surface px-3 py-2.5">
+    <section aria-label={t(question ? 'permission.question' : 'permission.approval')} className="relative my-1.5 rounded-xl bg-surface-2 px-3.5 py-2.5">
+      {!question && <span aria-hidden className="absolute inset-y-2 left-0 w-0.5 rounded-r-full bg-warn" />}
       <div className="mb-1 flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1 text-[13px] font-medium break-words text-ink">
-          {question ? <Markdown text={p.title} readOnly /> : p.title}
+          {question ? <Markdown text={p.title} readOnly /> : title}
         </div>
         <span title={t('permission.countdown', { time: countdown })} className={`shrink-0 text-[12px] tabular-nums ${seconds <= 30 ? 'text-warn' : 'text-ink-3'}`}>
           {countdown}
         </span>
       </div>
-      {!question && p.detail && (
+      {!question && rawDetail && (
         <details className="my-1 text-[12px] text-ink-2">
-          <summary className="cursor-pointer break-all font-mono">{p.detail.split('\n', 1)[0]}</summary>
-          <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-fill p-2 font-mono break-words whitespace-pre-wrap select-text">{p.detail}</pre>
+          <summary className="cursor-pointer break-all font-mono">{simple ? t('human.permission.details') : rawDetail.split('\n', 1)[0]}</summary>
+          <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-fill p-2 font-mono break-words whitespace-pre-wrap select-text">{rawDetail}</pre>
         </details>
       )}
       <div className="mt-2 flex flex-wrap items-start gap-1.5">
         {options.map((option) => {
-          const label = optionLabel(option)
+          const label = simple && option.role === 'allow_once' ? t('human.permission.once')
+            : simple && option.role === 'allow_always' ? t('human.permission.always')
+            : simple && option.role === 'reject_once' ? t('human.permission.deny')
+            : optionLabel(option)
+          const tone = option.role === 'allow_once' ? 'bg-(--as-primary-btn-bg) text-(--as-primary-btn-fg) enabled:hover:opacity-90'
+            : option.role === 'allow_always' ? 'border border-editor-hairline bg-surface-2 text-ink enabled:hover:bg-fill'
+            : option.role === 'reject_once' || option.role === 'reject_always' ? 'text-danger enabled:hover:bg-fill'
+            : 'bg-surface-2 text-ink enabled:hover:bg-fill'
           return (
             <div key={option.id} className="flex max-w-full flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                className={`${action} ${option.role === 'allow_once' ? 'bg-accent-solid text-white enabled:hover:bg-accent-solid-hover' : 'bg-fill text-ink enabled:hover:bg-fill-hover'}`}
+                className={`${action} ${tone}`}
                 aria-label={label}
                 disabled={sending || seconds === 0}
                 onClick={() => void reply(option.id)}
@@ -238,7 +254,7 @@ function CopyButton({ text, dark }: { text: string; dark?: boolean }) {
 export function DiffView({ diff }: { diff: string }) {
   const lines = diff.replace(/\n$/, '').split('\n')
   return (
-    <div className="overflow-hidden rounded-lg border border-hairline bg-surface">
+    <div className="overflow-hidden border-y border-hairline bg-editor-canvas">
       <div className="max-h-80 overflow-auto py-1 font-mono text-[11.5px] leading-[18px]">
         {lines.map((l, i) => {
           if (l.startsWith('---') || l.startsWith('+++'))
@@ -291,7 +307,7 @@ function TerminalView({ a }: { a: Activity }) {
 
 function Block({ label, text }: { label: string; text: string }) {
   return (
-    <div className="overflow-hidden rounded-lg border border-hairline bg-surface">
+    <div className="overflow-hidden border-y border-hairline bg-editor-canvas">
       <div className="flex items-center border-b border-hairline px-3 py-1 text-[11px] text-ink-3">
         <span className="flex-1">{label}</span>
         <CopyButton text={text} />
@@ -305,6 +321,7 @@ function ActivityDetailView({ a }: { a: Activity }) {
   const d = a.detail ?? {}
   if (a.type === 'run') return <TerminalView a={a} />
   const parts: ReactNode[] = []
+  if (d.tool) parts.push(<div key="tool" className="px-1 font-mono text-[11.5px] break-all text-ink-3 select-text">{d.tool}</div>)
   if (d.diff) parts.push(<DiffView key="d" diff={d.diff} />)
   if (d.input && a.type !== 'write') parts.push(<Block key="i" label={t('proc.input')} text={d.input} />)
   if (d.output) parts.push(<Block key="o" label={a.status === 'error' ? t('proc.error') : t('proc.result')} text={d.output} />)
@@ -318,7 +335,9 @@ function StatusIcon({ s }: { s?: Activity['status'] }) {
   return <IconCheck size={12} className="text-ok" />
 }
 
-function ActivityRow({ a, permissions }: { a: Activity; permissions?: PendingPermission[] }) {
+function ActivityRow({ a, permissions, uiMode, humanLabel }: {
+  a: Activity; permissions?: PendingPermission[]; uiMode: UiMode; humanLabel?: string
+}) {
   const [open, setOpen] = useState(false)
   const { baseDir } = useContext(MarkdownBase)
   // paths inside the project read better relative
@@ -327,30 +346,39 @@ function ActivityRow({ a, permissions }: { a: Activity; permissions?: PendingPer
   const stat = d?.diff ? diffStat(d.diff) : null
   return (
     <div>
-      <button onClick={() => setOpen((o) => !o)} className="group flex w-full items-center gap-2 rounded-md px-1.5 py-[3px] text-left text-[12px] leading-5 hover:bg-black/[0.035]">
-        <span className="flex w-3.5 shrink-0 justify-center">
-          <StatusIcon s={a.status} />
-        </span>
-        <span className="min-w-8 shrink-0 pr-1 text-ink-3">{ACT_TYPES.includes(a.type) ? t(`proc.verb.${a.type}` as 'proc.verb.read') : a.type}</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-ink-2" title={a.target}>
-          {shown}
-        </span>
-        {stat && (
-          <span className="shrink-0 font-mono text-[11px]">
-            <span className="text-ok">+{stat.add}</span> <span className="text-danger">−{stat.del}</span>
-          </span>
-        )}
-        {a.type === 'run' && d?.exitCode !== undefined && d.exitCode !== null && (
-          <span className={`shrink-0 rounded-full px-1.5 font-mono text-[10.5px] ${d.exitCode === 0 ? 'bg-ok-soft text-ok' : 'bg-danger-soft text-danger'}`}>exit {d.exitCode}</span>
-        )}
-        <IconChevronDown size={12} className={`shrink-0 text-ink-3 opacity-0 transition group-hover:opacity-100 ${open ? 'rotate-180 opacity-100' : ''}`} />
-      </button>
-      {open && (
-        <div className="mt-1 mb-2 ml-[22px]">
-          <ActivityDetailView a={a} />
+      {humanLabel ? (
+        <div className="flex items-center gap-2 px-1.5 py-[3px] text-[12px] leading-5 text-ink-2">
+          <span className="flex w-3.5 shrink-0 justify-center"><StatusIcon s={a.status} /></span>
+          <span className="min-w-0 break-words">{humanLabel}</span>
         </div>
+      ) : (
+        <>
+          <button aria-expanded={open} onClick={() => setOpen((o) => !o)} className="group flex w-full items-center gap-2 rounded-md px-1.5 py-[3px] text-left text-[12px] leading-5 hover:bg-black/[0.035]">
+            <span className="flex w-3.5 shrink-0 justify-center">
+              <StatusIcon s={a.status} />
+            </span>
+            <span className="min-w-8 shrink-0 pr-1 text-ink-3">{ACT_TYPES.includes(a.type) ? t(`proc.verb.${a.type}` as 'proc.verb.read') : a.type}</span>
+            <span className="min-w-0 flex-1 truncate font-mono text-ink-2" title={a.target}>
+              {shown}
+            </span>
+            {stat && (
+              <span className="shrink-0 font-mono text-[11px]">
+                <span className="text-ok">+{stat.add}</span> <span className="text-danger">−{stat.del}</span>
+              </span>
+            )}
+            {a.type === 'run' && d?.exitCode !== undefined && d.exitCode !== null && (
+              <span className={`shrink-0 rounded-full px-1.5 font-mono text-[10.5px] ${d.exitCode === 0 ? 'bg-ok-soft text-ok' : 'bg-danger-soft text-danger'}`}>exit {d.exitCode}</span>
+            )}
+            <IconChevronDown size={12} className={`process-chevron shrink-0 text-ink-3 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 ${open ? 'rotate-180 opacity-100' : ''}`} />
+          </button>
+          {open && (
+            <div className="mt-1 mb-2 ml-[22px]">
+              <ActivityDetailView a={a} />
+            </div>
+          )}
+        </>
       )}
-      {permissions?.map((permission) => <PermissionCard key={permission.requestId} permission={permission} />)}
+      {permissions?.map((permission) => <PermissionCard key={permission.requestId} permission={permission} uiMode={uiMode} activity={a} />)}
     </div>
   )
 }
@@ -386,9 +414,12 @@ function OthersRow({ others }: { others: { kind: string; payload: string }[] }) 
   )
 }
 
-export function ActivityBar({ items, others, permissions, live, openSeq = 0 }: { items: Activity[]; others: { kind: string; payload: string }[]; permissions?: PendingPermission[]; live: boolean; openSeq?: number }) {
+export function ActivityBar({ items, others, permissions, live, openSeq = 0, uiMode = 'developer' }: { uiMode?: UiMode; items: Activity[]; others: { kind: string; payload: string }[]; permissions?: PendingPermission[]; live: boolean; openSeq?: number }) {
+  const { locale } = useI18n()
+  const human = uiMode === 'simple' ? summarizeActivitiesHuman(items, locale, live) : null
   const waiting = permissions?.filter(isPendingPermission).at(-1)?.requestId
-  const [open, setOpen] = useState(!!waiting)
+  const [expanded, setOpen] = useState(!!waiting)
+  const open = expanded || !!waiting
   // the live progress line asks for the details
   useEffect(() => {
     if (openSeq) setOpen(true)
@@ -410,22 +441,27 @@ export function ActivityBar({ items, others, permissions, live, openSeq = 0 }: {
     .join(' · ')
   if (!items.length && !others.length) return null
   return (
-    <div className="mb-3 overflow-hidden rounded-xl bg-black/[0.035]">
-      <button onClick={() => setOpen((o) => !o)} className="flex h-8 w-full items-center gap-2 px-3 text-left text-[12px] text-ink-2 transition-colors hover:bg-black/[0.025]">
+    <div className="mb-3 overflow-hidden rounded-xl border border-editor-hairline bg-surface-2">
+      <button aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex h-8 w-full items-center gap-2 px-3 text-left text-[12px] text-ink-2 transition-colors hover:bg-black/[0.025]">
         {current ? <Spinner size={12} className="text-accent" /> : <IconTerminal size={13} className="text-ink-3" />}
-        <span className="min-w-0 flex-1 truncate">{current ? actNow(current.type, current.target) : summary || t('proc.othersCount', { n: others.length })}</span>
+        <span className="min-w-0 flex-1 truncate">{human ? human.summary || t('human.activity') : current ? actNow(current.type, current.target) : summary || t('proc.othersCount', { n: others.length })}</span>
         {errors > 0 && <span className="shrink-0 rounded-full bg-danger-soft px-1.5 text-[11px] text-danger">{t('proc.failedN', { n: errors })}</span>}
         <span className="shrink-0 text-ink-3">{open ? t('common.collapse') : t('proc.expand')}</span>
-        <IconChevronDown size={13} className={`shrink-0 text-ink-3 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <IconChevronDown size={13} className={`process-chevron shrink-0 text-ink-3 ${open ? 'rotate-180' : ''}`} />
       </button>
-      {open && (
-        <div className="border-t border-hairline px-1.5 py-1.5">
-          {items.map((a, i) => (
-            <ActivityRow key={a.id ?? i} a={a} permissions={a.id ? permissions?.filter((p) => p.activityId === a.id) : undefined} />
-          ))}
-          {others.length > 0 && <OthersRow others={others} />}
+      <div className="process-disclosure" data-open={open} inert={!open} aria-hidden={!open}>
+        <div>
+          <div className="border-t border-hairline px-1.5 py-1.5">
+            {items.map((a, i) => (
+              <ActivityRow key={a.id ?? i} a={a} uiMode={uiMode} humanLabel={human?.steps[i]}
+                permissions={a.id ? permissions?.filter((p) => p.activityId === a.id) : undefined} />
+            ))}
+            {others.length > 0 && (human
+              ? <p className="px-1.5 py-[3px] text-[12px] text-ink-2">{t('human.done.tool', { n: others.length })}</p>
+              : <OthersRow others={others} />)}
+          </div>
         </div>
-      )}
+      </div>
     </div>
   )
 }

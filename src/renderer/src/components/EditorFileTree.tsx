@@ -13,7 +13,7 @@ import type { FileChange } from '@shared/types'
 import { normalizedFilePathKey } from '@shared/fileResolve'
 import { useEscape } from '../lib/escStack'
 import { clampMenuPosition } from '../lib/floatingPosition'
-import { gitFileStatusTone } from '../lib/ui'
+import { gitFileStatusTone, menuItemCls, menuSurface } from '../lib/ui'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
 import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
@@ -67,7 +67,7 @@ const rowClass = 'no-drag flex h-[27px] min-w-0 flex-1 items-center gap-1.5 roun
 const rowGroup = 'group relative mx-1.5 flex items-center rounded-md'
 const rowHover = 'text-ink-2 transition-colors hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
 const toolbarButton = 'no-drag grid size-[24px] shrink-0 place-items-center rounded-md text-ink-2 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]'
-const menuItem = 'flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[12px] text-ink hover:bg-fill focus:bg-fill focus:outline-none'
+const menuItem = menuItemCls()
 const modeToggleBtn =
   'no-drag grid h-[20px] min-w-[20px] shrink-0 place-items-center rounded px-1 font-mono text-[10.5px] font-medium transition-colors'
 
@@ -206,18 +206,25 @@ export function EditorFileTree({
   useLayoutEffect(() => {
     const el = menuRef.current
     if (!menu || !el) return
-    const pos = clampMenuPosition({
-      anchorX: menu.x,
-      anchorY: menu.y,
-      menuWidth: el.offsetWidth,
-      menuHeight: el.offsetHeight,
-      viewportWidth: window.innerWidth,
-      viewportHeight: window.innerHeight,
-      margin: 8
-    })
-    el.style.left = `${pos.left}px`
-    el.style.top = `${pos.top}px`
+    const fit = () => {
+      const pos = clampMenuPosition({
+        anchorX: menu.x,
+        anchorY: menu.y,
+        menuWidth: el.offsetWidth,
+        menuHeight: el.offsetHeight,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        margin: 8
+      })
+      el.style.left = `${pos.left}px`
+      el.style.top = `${pos.top}px`
+    }
+    fit()
     el.querySelector('button')?.focus({ preventScroll: true })
+    const observer = new ResizeObserver(fit)
+    observer.observe(el)
+    window.addEventListener('resize', fit)
+    return () => { observer.disconnect(); window.removeEventListener('resize', fit) }
   }, [menu])
 
   useEffect(() => {
@@ -227,11 +234,9 @@ export function EditorFileTree({
     }
     const off = () => closeMenu()
     window.addEventListener('pointerdown', outside)
-    window.addEventListener('resize', off)
     window.addEventListener('blur', off)
     return () => {
       window.removeEventListener('pointerdown', outside)
-      window.removeEventListener('resize', off)
       window.removeEventListener('blur', off)
     }
   }, [menu, closeMenu])
@@ -1320,7 +1325,7 @@ export function EditorFileTree({
         onResize={onResizeWidth} onReset={onResetWidth} />
       {menu && createPortal(
         <div ref={menuRef} role="menu" aria-label={t('editor.fileActions')} data-editor-panel
-          className="no-drag fixed z-[80] w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] rounded-lg border border-editor-hairline bg-editor-elevated p-1 shadow-[0_8px_24px_rgba(0,0,0,0.16)]"
+          className={menuSurface}
           onContextMenu={(event) => event.preventDefault()}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) closeMenu(false)

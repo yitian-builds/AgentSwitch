@@ -169,7 +169,7 @@ function persistEditorSwrCache(
   void saveFn(workspaceDir, activeCache, unsavedDrafts).catch(() => {})
 }
 
-export function useCodeEditor(projectDir: string | null) {
+export function useCodeEditor(projectDir: string | null, visible = true) {
   const { toast } = useAppActions()
   const windowVisible = useWindowVisible()
   const windowFocused = useWindowFocused()
@@ -180,7 +180,7 @@ export function useCodeEditor(projectDir: string | null) {
   const [pendingClose, setPendingClose] = useState<PendingClosePrompt | null>(null)
 
   // Panel active uses window visibility (`!document.hidden`), never killed by transient cold-start blur.
-  const panelActive = isWorkspacePanelActive(projectDir, projectDir, open, windowVisible)
+  const panelActive = isWorkspacePanelActive(projectDir, projectDir, open && visible, windowVisible)
 
   const tabsRef = useRef<EditorTab[]>(tabs)
   tabsRef.current = tabs

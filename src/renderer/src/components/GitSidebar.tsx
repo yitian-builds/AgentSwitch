@@ -1,3 +1,4 @@
+import { menuItemCls, menuSepCls, menuSurface } from '../lib/ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { GitBranch, GitMutation, GitRemote, GitStashEntry, GitTag } from '@shared/types'
@@ -813,9 +814,11 @@ function SidebarContextMenu({
       )
     }
     fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(el)
     window.addEventListener('resize', fit)
-    return () => window.removeEventListener('resize', fit)
-  }, [menu.x, menu.y, menu.target])
+    return () => { observer.disconnect(); window.removeEventListener('resize', fit) }
+  }, [menu.x, menu.y])
 
   useEffect(() => {
     const onDown = (event: globalThis.MouseEvent) => {
@@ -887,29 +890,28 @@ function SidebarContextMenu({
         top: pos?.top ?? menu.y,
         visibility: pos ? 'visible' : 'hidden'
       }}
-      className="fixed z-50 w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] rounded-lg border border-hairline bg-elevated p-1 text-[12px] shadow-[0_10px_28px_rgba(0,0,0,0.16)]"
+      className={menuSurface}
     >
       {items.map((entry, idx) =>
         entry.kind === 'divider' ? (
-          <div key={`div:${idx}`} className="my-1 h-px bg-hairline" />
+          <div key={`div:${idx}`} role="separator" className={menuSepCls} />
         ) : (() => {
           const text = labelFor(entry.id)
+          const previous = items[idx - 1]
           return (
+            <div key={entry.id}>
+              {entry.destructive && previous?.kind === 'item' && !previous.destructive && <div role="separator" className={menuSepCls} />}
             <button
-              key={entry.id}
               type="button"
               role="menuitem"
               title={text}
               disabled={isActionDisabled(entry.id)}
               onClick={() => onSelect(entry.id)}
-              className={`flex w-full min-w-0 items-center rounded-md px-2.5 py-1.5 text-left transition-colors disabled:opacity-40 ${
-                entry.destructive
-                  ? 'text-danger hover:bg-danger-soft'
-                  : 'text-ink hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
-              }`}
+              className={menuItemCls(entry.destructive)}
             >
               <span className="min-w-0 flex-1 truncate whitespace-nowrap">{text}</span>
             </button>
+            </div>
           )
         })()
       )}

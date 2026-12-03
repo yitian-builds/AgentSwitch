@@ -106,6 +106,7 @@
       }
     ],
     "asarUnpack": [
+      "out/main/window-material.node",
       "node_modules/node-pty/**",
       "**/node_modules/@vscode/ripgrep/bin/*",
       "**/node_modules/@vscode/ripgrep-*/bin/*"

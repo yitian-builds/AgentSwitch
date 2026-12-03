@@ -109,7 +109,7 @@ export function CheckpointUndo({ threadId, turnId, status, busy, onChange }: {
               </p>
             )}
             <p className="mt-4 mb-2 text-[13px] font-medium text-ink">{t('checkpoint.fileCount', { n: ordered.length })}</p>
-            <div className="overflow-hidden rounded-xl border border-hairline bg-fill">
+            <div className="overflow-hidden rounded-[12px] bg-surface-2">
               <ul className="max-h-56 divide-y divide-hairline overflow-y-auto" tabIndex={expanded ? 0 : undefined}>
                 {visible.map((file) => (
                   <li key={file} className="flex items-center gap-2 px-3 py-2 text-[13px] text-ink">

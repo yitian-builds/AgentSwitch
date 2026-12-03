@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useLayer } from '../lib/escStack'
 import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
 import type { ProfileConfig, ProfileKind, ProfileState } from '@shared/types'
-import { ENGINE_TONE, KIND_META, accountBadge, type BadgeMeta } from '../lib/ui'
+import { ENGINE_TONE, KIND_META, accountBadge, modalSurface, overlayLayer, type BadgeMeta } from '../lib/ui'
 import { BrandIcon, DeepSeekIcon } from './brandIcons'
 
 export function Pill({ meta, size = 'md' }: { meta: Pick<BadgeMeta, 'label' | 'cls' | 'dot'>; size?: 'sm' | 'md' }) {
@@ -140,21 +141,22 @@ export function Modal({
     ? 'w-fit min-w-[min(400px,calc(100vw-48px))] max-w-[min(640px,calc(100vw-48px))]'
     : 'max-w-[calc(100vw-48px)]'
   const widthStyle = typeof width === 'number' ? { width } : undefined
-  const surface = 'min-w-0 max-h-[88vh] overflow-y-auto overscroll-contain ' + (surfaceClassName ?? 'rounded-xl border border-editor-hairline bg-elevated shadow-[0_24px_64px_rgba(0,0,0,0.18)]')
+  const surface = 'min-w-0 max-h-[88vh] overflow-y-auto overscroll-contain ' + (surfaceClassName ?? modalSurface)
   if (native) {
-    return (
+    return createPortal(
       <dialog ref={dialog} role={role} aria-label={label} aria-labelledby={ariaLabelledBy} aria-describedby={ariaDescribedBy}
-        className={`no-drag fixed inset-0 m-auto ${widthClass} overflow-visible rounded-2xl bg-transparent text-ink backdrop:bg-(--scrim)`}
+        className={`no-drag fixed inset-0 ${overlayLayer.modal} m-auto ${widthClass} overflow-visible rounded-2xl bg-transparent text-ink backdrop:bg-(--scrim)`}
         style={widthStyle}
         onCancel={(event) => { event.preventDefault(); if (escClose) onClose() }}
         onMouseDown={(event) => { if (backdropClose && event.target === dialog.current) onClose() }}>
         <div className={surface}>{children}</div>
-      </dialog>
+      </dialog>,
+      document.body
     )
   }
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-(--scrim)"
+      className={`no-drag fixed inset-0 ${overlayLayer.modal} flex items-center justify-center bg-(--scrim)`}
       onMouseDown={() => backdropClose && onClose()}
     >
       <div
@@ -172,7 +174,8 @@ export function Modal({
       >
         {children}
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }
 

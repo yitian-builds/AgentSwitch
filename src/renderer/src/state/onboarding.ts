@@ -4,9 +4,7 @@ import { useAppData } from './AppContext'
 import { isSignedIn } from '../lib/ui'
 
 /**
- * First-run guide. Shown when userData has no `onboardingCompleted` flag and either this is a
- * brand-new install or no account is ready yet; re-openable from Settings → General.
- * People upgrading with a working setup never see it (the flag is set silently).
+ * Full setup guide, opened from Settings → General. The workbench owns first-run setup.
  */
 
 let state: OnboardingState | null = null
@@ -42,12 +40,9 @@ export function useOnboarding(): boolean {
     void load()
     return () => void subs.delete(f)
   }, [])
-  const anyReady = profiles.some(isSignedIn)
-  const upgradeSkip = !!state && !state.completed && !state.firstRun && loaded && anyReady
+  const ready = !!state && !state.completed && loaded && profiles.some(isSignedIn)
   useEffect(() => {
-    if (upgradeSkip) void finishOnboarding()
-  }, [upgradeSkip])
-  if (manual) return true
-  if (!state || !loaded || state.completed || upgradeSkip) return false
-  return state.firstRun || !anyReady
+    if (ready && !manual) void finishOnboarding()
+  }, [ready])
+  return manual
 }

@@ -8,7 +8,7 @@ import { computeGitDiff, findAdjacentHunk, type GitDiffSummary } from '../lib/ed
 import { resolveEditorSafeAreaTarget, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorDockPosition, type EditorFileTreePosition } from '../lib/editorLayout'
 import { loadEditorMinimap, resolveMinimapDiffIndicatorSide, saveEditorMinimap } from '../lib/editorMinimap'
 import { loadEditorWordWrap, saveEditorWordWrap } from '../lib/editorWordWrap'
-import { escLayers, useFocusCloseHandler } from '../lib/escStack'
+import { escLayers, useFocusCloseHandler, useEscape } from '../lib/escStack'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
 import { btnPrimary, btnSecondary } from '../lib/ui'
 import { isTabDirty, type EditorTab, type EditorViewMode, type PendingClosePrompt } from '../state/useCodeEditor'
@@ -107,6 +107,8 @@ const iconBtn =
   'no-drag grid size-[22px] shrink-0 place-items-center rounded-md text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08] disabled:opacity-40'
 
 export interface CodeEditorPanelProps {
+  readerMode?: boolean
+  onSwitchToDeveloper?: () => void
   tabs: EditorTab[]
   activeTab: EditorTab | null
   projectDir: string | null
@@ -160,7 +162,62 @@ export interface CodeEditorPanelProps {
   }) => void
 }
 
-export function CodeEditorPanel({
+export function CodeEditorPanel(props: CodeEditorPanelProps) {
+  return props.readerMode ? <DocumentReader {...props} /> : <DeveloperEditorPanel {...props} />
+}
+
+function DocumentReader({
+  activeTab: tab, projectDir, home, dockPosition, panelHeight, panelWidth, onClosePanel, onOpenFile,
+  onSwitchToDeveloper, onForceLoadLargeTab
+}: CodeEditorPanelProps) {
+  const reader = useRef<HTMLElement>(null)
+  useEffect(() => reader.current?.focus({ preventScroll: true }), [tab?.id])
+  useEscape(onClosePanel)
+  const bottom = dockPosition === 'bottom'
+  const path = tab?.realPath ?? tab?.path ?? ''
+  const baseDir = path.slice(0, path.lastIndexOf('/')) || '/'
+  const openExternal = () => {
+    if (tab) void window.agentswitch.editor.openExternal({ path: tab.path, workspaceDir: tab.workspaceDir ?? projectDir })
+  }
+  const reveal = () => {
+    if (tab) void window.agentswitch.editor.revealInFinder({ path: tab.path, workspaceDir: tab.workspaceDir ?? projectDir })
+  }
+  return (
+    <aside ref={reader} tabIndex={-1} aria-label={t('mode.reader')} data-editor-panel
+      className={`order-1 flex min-h-0 min-w-0 shrink-0 flex-col border-editor-hairline bg-editor-canvas outline-none ${bottom ? 'border-t' : 'border-l'}`}
+      style={bottom ? { height: panelHeight } : { width: panelWidth }}>
+      <header className="flex min-h-10 shrink-0 items-center gap-2 border-b border-editor-hairline bg-editor-chrome px-3">
+        <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{tab?.name ?? t('mode.reader')}</h2>
+        <button type="button" onClick={onSwitchToDeveloper}
+          className="mode-segment shrink-0 rounded-md bg-surface-2 px-2 py-1 text-[12px] whitespace-nowrap text-ink hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent">
+          {t('mode.edit')}
+        </button>
+        <button type="button" className={iconBtn} onClick={onClosePanel} aria-label={t('common.close')} title={t('common.close')}>
+          <IconX size={14} />
+        </button>
+      </header>
+      <div className="min-h-0 flex-1 overflow-auto">
+        {tab?.status === 'image' || (tab?.status === 'ready' && /\.svg$/i.test(tab.name)) ? (
+          <EditorImagePreview key={tab.id} path={tab.path} realPath={tab.realPath} name={tab.name}
+            size={tab.size} syncVersion={tab.syncVersion} onReveal={reveal} onOpenExternal={openExternal} />
+        ) : tab?.status === 'ready' ? (
+          <div className="mx-auto w-full max-w-[1040px] px-5 py-4 text-[13px] select-text">
+            {tab.language === 'markdown' ? (
+              <MarkdownBase.Provider value={{ baseDir, home, projectDir, onOpenEditorFile: onOpenFile }}>
+                <Markdown text={tab.content} />
+              </MarkdownBase.Provider>
+            ) : <div className="break-words whitespace-pre-wrap [overflow-wrap:anywhere]">{tab.content}</div>}
+          </div>
+        ) : tab?.status === 'error' ? (
+          <EditorBlockedState tab={tab} canExternalAction onReveal={reveal} onOpenExternal={openExternal}
+            onForceLoadLarge={onForceLoadLargeTab ? () => onForceLoadLargeTab(tab.id) : undefined} />
+        ) : <div role="status" className="flex items-center gap-2 p-4 text-[13px] text-ink-2"><Spinner size={13} />{t('ext.loading')}</div>}
+      </div>
+    </aside>
+  )
+}
+
+function DeveloperEditorPanel({
   tabs,
   activeTab,
   projectDir,
@@ -1004,8 +1061,7 @@ export function CodeEditorPanel({
 
       {/* Unsaved Changes Confirmation Modal */}
       {pendingClose && (
-        <Modal role="alertdialog" label={t('editor.unsavedTitle')} onClose={() => onResolvePendingClose('cancel')} width={420}
-          surfaceClassName="rounded-xl border border-editor-hairline bg-editor-elevated shadow-[0_16px_44px_rgba(0,0,0,0.2)]">
+        <Modal role="alertdialog" label={t('editor.unsavedTitle')} onClose={() => onResolvePendingClose('cancel')} width={420}>
           <div className="space-y-4 p-6">
             <div className="space-y-1.5">
               <h2 className="text-[15px] font-semibold text-ink">{t('editor.unsavedTitle')}</h2>

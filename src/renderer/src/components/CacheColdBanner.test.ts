@@ -52,7 +52,8 @@ describe('CacheColdBanner', () => {
     const html = renderToStaticMarkup(createElement(CacheColdBanner, makeProps()))
 
     // Opaque neutral surface with subtle left amber accent — never translucent amber or backdrop-blur
-    expect(html).toContain('bg-elevated')
+    expect(html).toContain('bg-surface-2')
+    expect(html).toContain('w-0.5')
     expect(html).toContain('border-editor-hairline')
     expect(html).toContain('bg-warn')
     expect(html).not.toContain('bg-warn-soft')
@@ -77,6 +78,16 @@ describe('CacheColdBanner', () => {
     expect(html).toContain('title="让 Gemini 生成交接摘要并开启新会话"')
     expect(html).not.toContain('rounded-full')
     expect(html).not.toContain('aria-label="关闭"')
+  })
+
+  it('uses plain language in Simple mode and keeps exact token comparison in the tooltip', () => {
+    const html = renderToStaticMarkup(createElement(CacheColdBanner, makeProps({ uiMode: 'simple' })))
+    expect(html).toContain('对话较长，开新窗口继续更省额度')
+    expect(html).toContain('系统会自动带上当前讨论重点，历史记录完整保留')
+    expect(html).toContain('title="继续将全价重读约 215k，交接新会话仅约 16k（历史完整保留）"')
+    expect(html).toContain('省额度继续')
+    expect(html).toContain('AI 整理后继续')
+    expect(html).toContain('继续当前')
   })
 
   it('invokes quick handoff, AI summary handoff, and continue callbacks for the three actions', () => {

@@ -1,3 +1,4 @@
+import { modalSurface, overlayLayer } from '../lib/ui'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { joinPosixRelative } from '@shared/fileResolve'
@@ -95,7 +96,7 @@ export function QuickOpenModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[90] flex items-start justify-center bg-(--scrim-soft) px-4 pt-[12vh]"
+      className={`no-drag fixed inset-0 ${overlayLayer.priority} flex items-start justify-center bg-(--scrim-soft) px-4 pt-[12vh]`}
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
@@ -105,7 +106,7 @@ export function QuickOpenModal({
         aria-label={t('editor.quickOpenTitle')}
         tabIndex={-1}
         onKeyDown={cycleDialogFocus}
-        className="flex max-h-[60vh] w-[540px] max-w-full flex-col overflow-hidden rounded-lg border border-editor-hairline bg-editor-elevated shadow-[0_24px_64px_rgba(0,0,0,0.24)] outline-none"
+        className={`flex max-h-[60vh] w-[540px] max-w-full flex-col overflow-hidden outline-none ${modalSurface}`}
       >
         <div className="flex items-center gap-2.5 border-b border-editor-hairline px-3.5 py-2.5 focus-within:inset-ring-1 focus-within:inset-ring-accent">
           <IconSearch size={15} className="shrink-0 text-ink-3" />

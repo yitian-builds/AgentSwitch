@@ -1,8 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CommitImportRequest, ImportPreviewResult } from '@shared/transfer'
 import type { ProfileKind } from '@shared/types'
+import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
 import { useEscape } from '../lib/escStack'
+import { btnRow, btnRowPrimary, modalSurface, overlayLayer } from '../lib/ui'
+import { useSettings } from '../state/settings'
 import { useAppData } from '../state/AppContext'
 import {
   localProjectsByName,
@@ -47,10 +50,13 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
   onExport: (selected: Set<string>) => void
   busy: boolean
 }) {
+  const developer = useSettings().uiMode === 'developer'
   const { byId } = useAppData()
   const chat = useChat()
   const close = () => { if (!busy) onClose() }
   useEscape(close)
+  const panel = useRef<HTMLDivElement>(null)
+  useDialogFocus(panel)
 
   const threads = useMemo(
     () => chat.threads.filter((th) => !th.preview).sort((a, b) => b.updatedAt - a.updatedAt),
@@ -62,7 +68,7 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
     const map = new Map<string, { name: string | null; dir: string | null; items: Thread[] }>()
     for (const th of threads) {
       const name = folderBase(th.projectDir)
-      const key = name ?? ''
+      const key = th.projectDir ?? ''
       const cur = map.get(key)
       if (cur) cur.items.push(th)
       else map.set(key, { name, dir: th.projectDir, items: [th] })
@@ -97,10 +103,10 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
 
   return createPortal(
     <div
-      className="no-drag fixed inset-0 z-[60] flex items-center justify-center bg-(--scrim-soft) scrim-in"
+      className={`no-drag fixed inset-0 ${overlayLayer.modal} flex items-center justify-center bg-(--scrim-soft) scrim-in`}
       onMouseDown={(e) => e.target === e.currentTarget && close()}
     >
-      <div className="sheet-in flex h-[560px] max-h-[85vh] w-[660px] max-w-[92vw] flex-col overflow-hidden rounded-2xl bg-surface shadow-[0_0_0_1px_var(--ring),0_24px_64px_rgba(0,0,0,0.24)]">
+      <div ref={panel} tabIndex={-1} onKeyDown={cycleDialogFocus} role="dialog" aria-modal="true" aria-label={t('xfer.exportTitle')} className={`sheet-in flex h-[560px] max-h-[85vh] w-[660px] max-w-[92vw] flex-col overflow-hidden ${modalSurface}`}>
         <div className="flex items-center gap-3 border-b border-hairline px-5 py-3.5">
           <div className="min-w-0 flex-1">
             <h3 className="text-[15px] font-semibold text-ink">{t('xfer.exportTitle')}</h3>
@@ -128,12 +134,12 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
             const checkedCount = g.items.filter((it) => selected.has(it.id)).length
             const allOn = checkedCount === g.items.length
             return (
-              <div key={g.name ?? '_'} className="mb-3 overflow-hidden rounded-xl border border-hairline bg-surface">
-                <label className="flex cursor-pointer items-center gap-2 bg-black/[0.025] px-3 py-2 select-none">
+              <div key={g.dir ?? ''} className="mb-3">
+                <label className="flex cursor-pointer items-center gap-2 rounded-[8px] bg-surface-2 px-3 py-2 select-none">
                   <input type="checkbox" checked={allOn} onChange={() => toggleGroup(g.items)} className="h-3.5 w-3.5 accent-accent" />
                   <IconFolder size={14} className="shrink-0 text-ink-3" />
-                  <span className="text-[13px] font-semibold text-ink">{g.name ?? t('nav.noProject')}</span>
-                  {g.dir && (
+                  <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink" title={g.dir ?? undefined}>{g.name ?? t('nav.noProject')}</span>
+                  {developer && g.dir && (
                     <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-3" title={g.dir}>
                       {g.dir}
                     </span>
@@ -163,13 +169,13 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
         </div>
 
         <div className="flex items-center justify-end gap-2 border-t border-hairline px-5 py-3">
-          <button onClick={close} disabled={busy} className="h-8 rounded-lg px-3.5 text-[13px] font-medium text-ink-2 hover:bg-black/[0.05] hover:text-ink">
+          <button onClick={close} disabled={busy} className={btnRow}>
             {t('common.cancel')}
           </button>
           <button
             onClick={() => onExport(selected)}
             disabled={!selected.size || busy}
-            className="h-8 rounded-lg bg-accent-solid px-4 text-[13px] font-medium text-white transition-colors hover:bg-accent-solid-hover disabled:opacity-45"
+            className={btnRowPrimary}
           >
             {busy ? '…' : t('xfer.exportBtn', { n: selected.size })}
           </button>
@@ -187,7 +193,10 @@ export function ImportThreadsDialog({ preview, onClose, onImport }: {
 }) {
   const { bundle, filePath, kind, manifest } = preview
   const chat = useChat()
+  const developer = useSettings().uiMode === 'developer'
   useEscape(onClose)
+  const panel = useRef<HTMLDivElement>(null)
+  useDialogFocus(panel)
 
   const localById = useMemo(() => new Map(chat.threads.filter((th) => !th.preview).map((th) => [th.id, th])), [chat.threads])
 
@@ -264,15 +273,15 @@ export function ImportThreadsDialog({ preview, onClose, onImport }: {
 
   return createPortal(
     <div
-      className="no-drag fixed inset-0 z-[60] flex items-center justify-center bg-(--scrim-soft) scrim-in"
+      className={`no-drag fixed inset-0 ${overlayLayer.modal} flex items-center justify-center bg-(--scrim-soft) scrim-in`}
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="sheet-in flex h-[600px] max-h-[88vh] w-[720px] max-w-[94vw] flex-col overflow-hidden rounded-2xl bg-surface shadow-[0_0_0_1px_var(--ring),0_24px_64px_rgba(0,0,0,0.24)]">
+      <div ref={panel} tabIndex={-1} onKeyDown={cycleDialogFocus} role="dialog" aria-modal="true" aria-label={t('xfer.importTitle')} className={`sheet-in flex h-[600px] max-h-[88vh] w-[720px] max-w-[94vw] flex-col overflow-hidden ${modalSurface}`}>
         <div className="flex items-center gap-3 border-b border-hairline px-5 py-3.5">
           <div className="min-w-0 flex-1">
             <h3 className="text-[15px] font-semibold text-ink">{t('xfer.importTitle')}</h3>
             <p className="mt-0.5 truncate font-mono text-[11.5px] text-ink-3" title={filePath}>
-              {filePath} · {fmtDate(bundle.exportedAt)} · {kind === 'zip' && manifest ? t('xfer.archiveAttachments', { n: manifest.attachments.packedCount }) : t('xfer.legacyJson')}
+              {developer ? filePath : folderBase(filePath)} · {fmtDate(bundle.exportedAt)} · {kind === 'zip' && manifest ? t('xfer.archiveAttachments', { n: manifest.attachments.packedCount }) : t('xfer.legacyJson')}
             </p>
           </div>
           <button type="button" onClick={onClose} className="grid h-7 w-7 place-items-center rounded-lg text-ink-3 hover:bg-black/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" title={t('common.close')} aria-label={t('common.close')}>
@@ -304,8 +313,8 @@ export function ImportThreadsDialog({ preview, onClose, onImport }: {
             const allOn = checkedCount === g.entries.length
             const mapped = g.name ? (projectMap[g.name] ?? null) : null
             return (
-              <div key={g.name ?? '_'} className="mb-3 overflow-hidden rounded-xl border border-hairline bg-surface">
-                <div className="flex flex-wrap items-center gap-2 bg-black/[0.025] px-3 py-2">
+              <div key={g.name ?? '_'} className="mb-3">
+                <div className="flex flex-wrap items-center gap-2 rounded-[8px] bg-surface-2 px-3 py-2">
                   <label className="flex cursor-pointer items-center gap-2 select-none">
                     <input type="checkbox" checked={allOn} onChange={() => toggleGroup(g.entries)} className="h-3.5 w-3.5 accent-accent" />
                     <IconFolder size={14} className="shrink-0 text-ink-3" />
@@ -314,11 +323,11 @@ export function ImportThreadsDialog({ preview, onClose, onImport }: {
                   {g.name && (
                     <>
                       {mapped ? (
-                        <span className="min-w-0 flex-1 truncate rounded-md bg-ok-soft/60 px-2 py-0.5 font-mono text-[11px] text-ok" title={mapped}>
-                          {t('xfer.matchedDir', { dir: mapped })}
+                        <span className="min-w-0 flex-1 truncate px-2 py-0.5 text-[11px] text-ok" title={mapped}>
+                          {t('xfer.matchedDir', { dir: developer ? mapped : folderBase(mapped) ?? mapped })}
                         </span>
                       ) : (
-                        <span className="min-w-0 flex-1 truncate rounded-md bg-warn-soft/70 px-2 py-0.5 text-[11px] text-warn">
+                        <span className="min-w-0 flex-1 truncate px-2 py-0.5 text-[11px] text-warn">
                           {t('xfer.unmatchedDir')}
                         </span>
                       )}
@@ -379,13 +388,13 @@ export function ImportThreadsDialog({ preview, onClose, onImport }: {
               <span className="min-w-0 flex-1 text-[11.5px] font-medium text-warn">{t('xfer.olderWarn', { n: olderSelectedCount })}</span>
             )}
             {!(olderSelectedCount > 0 && conflictMode === 'replace') && <span className="flex-1" />}
-            <button onClick={onClose} className="h-8 rounded-lg px-3.5 text-[13px] font-medium text-ink-2 hover:bg-black/[0.05] hover:text-ink">
+            <button onClick={onClose} className={btnRow}>
               {t('common.cancel')}
             </button>
             <button
               onClick={() => onImport({ filePath, selectedThreadIds: [...selected], projectMap }, conflictMode, selectedEntries.length)}
               disabled={!selectedEntries.length}
-              className="h-8 rounded-lg bg-accent-solid px-4 text-[13px] font-medium text-white transition-colors hover:bg-accent-solid-hover disabled:opacity-45"
+              className={btnRowPrimary}
             >
               {t('xfer.importBtn', { n: selectedEntries.length })}
             </button>

@@ -1,3 +1,4 @@
+import { btnRow, btnRowPrimary, modalSurface, overlayLayer } from '../lib/ui'
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import type { TransferProgressEvent } from '@shared/transfer'
@@ -51,7 +52,7 @@ export function TransferProgressModal({ progress, onClose }: { progress: Transfe
               event.clientY < rect.top || event.clientY > rect.bottom) onClose()
         }
       }}
-      className="no-drag sheet-in fixed inset-0 z-[70] m-auto w-fit min-w-[min(400px,calc(100vw-48px))] max-w-[min(640px,calc(100vw-48px))] rounded-xl border border-editor-hairline bg-elevated p-0 text-ink shadow-[0_24px_64px_rgba(0,0,0,0.18)] backdrop:bg-(--scrim-soft)"
+      className={`no-drag sheet-in fixed inset-0 ${overlayLayer.priority} m-auto w-fit min-w-[min(400px,calc(100vw-48px))] max-w-[min(640px,calc(100vw-48px))] p-0 text-ink backdrop:bg-(--scrim-soft) ${modalSurface}`}
     >
       <div className="space-y-4 p-5">
         <div className="flex items-start justify-between gap-3">
@@ -92,11 +93,11 @@ export function TransferProgressModal({ progress, onClose }: { progress: Transfe
         {!running && (
           <div className="flex flex-wrap justify-end gap-2">
             {exported && (
-              <button type="button" onClick={() => void window.agentswitch.sys.showInFolder(exported.path).catch(console.error)} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[13px] text-ink-2 hover:bg-fill">
+              <button type="button" onClick={() => void window.agentswitch.sys.showInFolder(exported.path).catch(console.error)} className={btnRow}>
                 <IconFolder size={14} /> {t('common.showInFinder')}
               </button>
             )}
-            <button ref={doneButton} type="button" onClick={onClose} className="h-8 rounded-lg bg-accent-solid px-4 text-[13px] font-semibold text-white hover:bg-accent-solid-hover">
+            <button ref={doneButton} type="button" onClick={onClose} className={btnRowPrimary}>
               {success ? t('xfer.done') : t('common.close')}
             </button>
           </div>

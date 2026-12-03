@@ -1,4 +1,6 @@
 @import 'tailwindcss';
+@source not './**/*.test.ts';
+@source not './**/*.test.tsx';
 
 /* dark: variant follows the .dark class (manual switch), not only the OS media query */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -31,7 +33,27 @@
  * appearance / macOS, see state/theme.ts) swaps them for the macOS dark palette.
  */
 :root {
+  --motion-fast: 150ms;
+  --motion-base: 180ms;
+  --ease-desktop: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out-quint: var(--ease-desktop);
   color-scheme: light;
+  --as-shell-bg: #F2F3F5;
+  --as-canvas-bg: #FFFFFF;
+  --as-canvas-subtle: #F7F7F8;
+  --as-elevated-bg: #FFFFFF;
+  --as-hover-bg: rgb(0 0 0 / 0.04);
+  --as-active-bg: rgb(0 0 0 / 0.065);
+  --as-border-hairline: rgb(0 0 0 / 0.07);
+  --as-border-strong: rgb(0 0 0 / 0.09);
+  --as-canvas-shadow: 0 1px 3px rgb(0 0 0 / 0.04), 0 0 0 1px var(--as-border-hairline);
+  --as-composer-shadow: 0 6px 24px rgb(0 0 0 / 0.065), 0 1px 2px rgb(0 0 0 / 0.04);
+  --as-text-1: #1F2329;
+  --as-text-2: #5C6370;
+  --as-text-3: #606470;
+  --as-user-bubble: #F1F2F4;
+  --as-primary-btn-bg: #1F2329;
+  --as-primary-btn-fg: #FFFFFF;
   --engine-claude: #a7472c;
   --engine-claude-soft: rgb(217 119 87 / 0.12);
   --engine-codex: #087258;
@@ -52,27 +74,27 @@
   --cap-mcp-soft: rgb(13 148 136 / 0.12);
   --cap-context: #be123c;
   --cap-context-soft: rgb(225 29 72 / 0.11);
-  --ink: #1d1d1f;
-  --ink-2: #515156;
-  --ink-3: #68686d;
-  --canvas: #f5f5f7;
-  --surface: #ffffff;
-  --surface-2: #fafafb;
-  --editor-chrome: #f7f7f8;
-  --editor-canvas: #ffffff;
-  --chat-canvas: var(--editor-canvas);
-  --chat-user-bubble: color-mix(in srgb, var(--accent-solid) 76%, #000);
-  --elevated: #ffffff;
+  --ink: var(--as-text-1);
+  --ink-2: var(--as-text-2);
+  --ink-3: var(--as-text-3);
+  --canvas: var(--as-shell-bg);
+  --surface: var(--as-elevated-bg);
+  --surface-2: var(--as-canvas-subtle);
+  --editor-chrome: var(--as-shell-bg);
+  --editor-canvas: var(--as-canvas-bg);
+  --chat-canvas: var(--as-canvas-bg);
+  --chat-user-bubble: var(--as-user-bubble);
+  --elevated: var(--as-elevated-bg);
   --editor-elevated: var(--elevated);
-  --editor-hairline: rgba(0, 0, 0, 0.08);
+  --editor-hairline: var(--as-border-hairline);
   --fill: #f5f5f7;
   --fill-hover: #ebebf0;
-  --hairline: rgba(0, 0, 0, 0.06);
+  --hairline: var(--as-border-hairline);
   /* hairline ring used in box-shadows (cards, popovers, inputs) */
   --ring: rgba(0, 0, 0, 0.06);
   /* base of the black/[x] tint utilities: dark tints on light, light tints on dark */
   --tint: #000000;
-  --sidebar: var(--editor-chrome);
+  --sidebar: var(--as-shell-bg);
   --tile: #ffffff;
   --scrim: rgba(0, 0, 0, 0.28);
   /* lighter scrim for sheets the page should still show through (settings) */
@@ -112,12 +134,28 @@
   --term-stderr: #ff9c93;
   --scrollbar-thumb: rgba(0, 0, 0, 0.22);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.36);
-  --workbench-header-height: 52px;
+  --workbench-header-height: 48px;
   --chat-content-max-width: 1040px;
 }
 
 .dark {
   color-scheme: dark;
+  --as-shell-bg: #111214;
+  --as-canvas-bg: #18191C;
+  --as-canvas-subtle: #141518;
+  --as-elevated-bg: #212328;
+  --as-hover-bg: rgb(255 255 255 / 0.05);
+  --as-active-bg: rgb(255 255 255 / 0.09);
+  --as-border-hairline: rgb(255 255 255 / 0.07);
+  --as-border-strong: rgb(255 255 255 / 0.10);
+  --as-canvas-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 0 0 1px var(--as-border-hairline);
+  --as-composer-shadow: 0 10px 30px rgb(0 0 0 / 0.34), inset 0 1px 0 rgb(255 255 255 / 0.05);
+  --as-text-1: #E6E8EC;
+  --as-text-2: #B1B7C1;
+  --as-text-3: #A3A9B6;
+  --as-user-bubble: #262930;
+  --as-primary-btn-bg: #ECEEF2;
+  --as-primary-btn-fg: #141518;
   --engine-claude: #e58a6c;
   --engine-claude-soft: rgb(217 119 87 / 0.16);
   --engine-codex: #34d399;
@@ -138,20 +176,20 @@
   --cap-mcp-soft: rgb(13 148 136 / 0.16);
   --cap-context: #fb8498;
   --cap-context-soft: rgb(225 29 72 / 0.16);
-  --ink: #f5f5f7;
-  --ink-2: #b4b4ba;
+  --ink: var(--as-text-1);
+  --ink-2: var(--as-text-2);
   /* Keep secondary text readable on the raised hover fill. */
-  --ink-3: #a5a5ab;
-  --canvas: #1c1c1e;
-  --surface: #252528;
-  --surface-2: #2c2c2e;
-  --editor-chrome: #18181b;
-  --editor-canvas: #1e1e22;
-  --elevated: #26262b;
-  --editor-hairline: rgba(255, 255, 255, 0.08);
+  --ink-3: var(--as-text-3);
+  --canvas: var(--as-shell-bg);
+  --surface: var(--as-elevated-bg);
+  --surface-2: var(--as-canvas-subtle);
+  --editor-chrome: var(--as-shell-bg);
+  --editor-canvas: var(--as-canvas-bg);
+  --elevated: var(--as-elevated-bg);
+  --editor-hairline: var(--as-border-hairline);
   --fill: #2c2c2e;
   --fill-hover: #3a3a3c;
-  --hairline: rgba(255, 255, 255, 0.08);
+  --hairline: var(--as-border-hairline);
   --ring: rgba(255, 255, 255, 0.08);
   --tint: #ffffff;
   --tile: #2c2c2e;
@@ -268,6 +306,22 @@ body,
   cursor: default;
 }
 
+/* Clear the DOM underlay only when the native window supplies a material. */
+html:is([data-window-material="liquid-glass"], [data-window-material="vibrancy"]),
+html:is([data-window-material="liquid-glass"], [data-window-material="vibrancy"]) :is(body, #root, .as-window-shell) {
+  background-color: transparent;
+}
+
+.dark .as-inset-canvas::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+  pointer-events: none;
+  z-index: 40;
+}
+
 button {
   cursor: default;
 }
@@ -296,8 +350,8 @@ label {
   }
   .card-hover {
     transition:
-      transform 200ms ease,
-      box-shadow 200ms ease;
+      transform var(--motion-base) var(--ease-out-quint),
+      box-shadow var(--motion-base) var(--ease-out-quint);
   }
   .card-hover:hover {
     transform: translateY(-2px);
@@ -372,14 +426,14 @@ label {
 .md {
   min-width: 0;
   font-size: 15px;
-  line-height: 1.65;
+  line-height: 1.72;
   color: var(--ink);
   overflow-wrap: anywhere;
   user-select: text;
 }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
-.md p { margin: 0 0 12px; }
+.md p { margin: 0 0 14px; }
 .md h1, .md h2, .md h3, .md h4 { font-weight: 600; letter-spacing: -0.01em; margin: 24px 0 8px; line-height: 1.35; }
 .md h1 { font-size: 22px; }
 .md h2 { font-size: 18px; }
@@ -590,10 +644,10 @@ label {
 .md-mermaid { display: flex; justify-content: center; padding: 8px 14px 14px; overflow-x: auto; overflow-y: hidden; }
 .md-mermaid svg { max-width: 100%; max-height: 480px; height: auto; }
 
-/* User messages sit on the same blue surface in both themes. */
+/* User messages keep their own reading surface in both themes. */
 .md-user {
   min-width: 0;
-  color: #fff;
+  color: var(--ink);
   line-height: 1.55;
 }
 .md-user p, .md-user ul, .md-user ol,
@@ -605,55 +659,45 @@ label {
 .md-user h4 { font-size: 13.5px; font-weight: 500; }
 .md-user ul, .md-user ol { padding-left: 20px; }
 .md-user li { margin: 2px 0; }
-.md-user li::marker { color: rgb(255 255 255 / 75%); font-variant-numeric: tabular-nums; }
+.md-user li::marker { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .md-user ul.contains-task-list { list-style: disc; padding-left: 20px; }
 .md-user li.task-list-item { list-style: none; }
 .md-user li > p, .md-user li > :last-child, .md-user blockquote > :last-child { margin-bottom: 0; }
-.md-user .task-list-item input { accent-color: #fff; }
-.md-user hr { background: rgb(255 255 255 / 25%); margin: 12px 0; }
+.md-user .task-list-item input { accent-color: var(--ink); }
+.md-user hr { background: var(--as-border-strong); margin: 12px 0; }
 .md-user blockquote {
   padding: 1px 0 1px 11px;
-  border-left: 2px solid rgb(255 255 255 / 40%);
+  border-left: 2px solid var(--as-border-strong);
   border-radius: 0;
   background: transparent;
-  color: rgb(255 255 255 / 85%);
+  color: var(--ink-2);
 }
-.md-user a { color: #fff; text-decoration: underline; text-underline-offset: 2px; }
-.md-user a:hover { color: rgb(255 255 255 / 85%); }
-.md-user :not(pre) > code { background: rgb(255 255 255 / 16%); color: #fff; font-size: 12.5px; }
+.md-user a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.md-user a:hover { color: var(--accent-hover); }
+.md-user :not(pre) > code { background: var(--as-hover-bg); color: var(--ink); font-size: 12.5px; }
 .md-user .md-code {
-  border: 1px solid rgb(255 255 255 / 16%);
+  border: 1px solid var(--as-border-strong);
   border-radius: 8px;
-  background: rgb(10 14 22 / 45%);
+  background: var(--as-canvas-subtle);
   box-shadow: none;
 }
 .md-user .md-code pre {
   padding: 0 12px 10px;
-  color: rgb(255 255 255 / 95%);
+  color: var(--ink);
 }
 .md-user .md-table {
   max-width: 100%;
-  border: 1px solid rgb(255 255 255 / 20%);
+  border: 1px solid var(--as-border-strong);
   border-radius: 8px;
   background: transparent;
   box-shadow: none;
 }
 .md-user table { width: max-content; min-width: 100%; font-size: 13px; }
-.md-user th { background: rgb(255 255 255 / 12%); min-width: 4.5em; }
-.md-user th, .md-user td { padding: 5px 9px; border-color: rgb(255 255 255 / 20%); }
-.md-user .md-caption { color: rgb(255 255 255 / 85%); }
+.md-user th { background: var(--as-hover-bg); min-width: 4.5em; }
+.md-user th, .md-user td { padding: 5px 9px; border-color: var(--as-border-strong); }
+.md-user .md-caption { color: var(--ink-2); }
 .md-user > :first-child { margin-top: 0; }
 .md-user > :last-child { margin-bottom: 0; }
-
-.md-user .hljs-keyword, .md-user .hljs-literal, .md-user .hljs-built_in.hljs-keyword, .md-user .hljs-selector-tag { color: #ffd0d0; }
-.md-user .hljs-string, .md-user .hljs-template-string, .md-user .hljs-regexp { color: #baecff; }
-.md-user .hljs-number, .md-user .hljs-attr, .md-user .hljs-property, .md-user .hljs-variable, .md-user .hljs-params { color: #b3d9ff; }
-.md-user .hljs-comment, .md-user .hljs-quote { color: #c1d0e1; }
-.md-user .hljs-title, .md-user .hljs-title.function_, .md-user .hljs-section { color: #e6caff; }
-.md-user .hljs-title.class_, .md-user .hljs-type, .md-user .hljs-built_in { color: #ffd0a1; }
-.md-user .hljs-meta, .md-user .hljs-subst { color: #e9edf8; }
-.md-user .hljs-symbol, .md-user .hljs-bullet, .md-user .hljs-link, .md-user .hljs-addition { color: #b5f4c5; }
-.md-user .hljs-deletion { color: #ffc5c5; }
 
 @layer components {
   .workspace-sheet-panel { background-color: var(--color-elevated); }
@@ -709,7 +753,30 @@ label {
   from { opacity: 1; }
   to { opacity: 0; }
 }
-.cb-reveal { animation: cb-reveal 160ms ease-out forwards; }
+.cb-reveal { animation: cb-reveal var(--motion-base) var(--ease-out-quint) forwards; }
+:root { font-variant-numeric: tabular-nums; }
+.mode-segment { transition: background-color var(--motion-base) var(--ease-out-quint), color var(--motion-base) var(--ease-out-quint); }
+.focus-reveal, .row-more { transition: opacity var(--motion-fast) var(--ease-out-quint); }
+.focus-reveal { opacity: 0; }
+.message-focus:hover .focus-reveal,
+.message-focus:focus-within .focus-reveal,
+.focus-reveal:has([data-copied=true]) { opacity: 1; }
+.process-disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--motion-base) var(--ease-out-quint);
+}
+.process-disclosure[data-open=true] { grid-template-rows: 1fr; }
+.process-disclosure > div { min-height: 0; overflow: hidden; }
+.process-chevron { transition: transform var(--motion-fast) var(--ease-out-quint); }
+@media (hover: none), (pointer: coarse) {
+  .focus-reveal, .row-more { opacity: 1; }
+  .row-unread { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 1ms; --motion-base: 1ms; }
+  .process-chevron { transform: none; rotate: none; }
+}
 @media (prefers-reduced-motion: reduce) {
   .cb-reveal, .sheet-in, .sheet-out, .scrim-in, .scrim-out { animation-duration: 1ms; }
   .card-hover, .md-figure img { transition: none; }

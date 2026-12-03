@@ -1,3 +1,5 @@
+import { createPortal } from 'react-dom'
+import { modalSurface } from '../lib/ui'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useLayer } from '../lib/escStack'
 import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
@@ -71,7 +73,7 @@ export function WorkspaceSheetModal({
   useDialogFocus(panel, open)
 
   if (!mounted) return null
-  return (
+  return createPortal(
     <div
       ref={overlayRef}
       className={`no-drag fixed inset-0 z-40 bg-(--scrim) ${open ? 'scrim-in' : 'scrim-out'}`}
@@ -90,7 +92,7 @@ export function WorkspaceSheetModal({
           inert={inert}
           tabIndex={-1}
           onKeyDown={cycleDialogFocus}
-          className={`workspace-sheet-panel pointer-events-auto flex h-[calc(100vh*2/3)] min-h-[min(460px,calc(100%-32px))] max-h-[min(1040px,calc(100%-32px))] w-[calc(100vw*2/3)] min-w-[min(720px,calc(100vw-32px))] max-w-[min(1600px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-editor-hairline text-ink shadow-[0_24px_64px_rgba(0,0,0,0.18)] outline-none ${open ? 'sheet-in' : 'sheet-out'} ${panelClassName}`}
+          className={`workspace-sheet-panel pointer-events-auto flex h-[calc(100vh*2/3)] min-h-[min(460px,calc(100%-32px))] max-h-[min(1040px,calc(100%-32px))] w-[calc(100vw*2/3)] min-w-[min(720px,calc(100vw-32px))] max-w-[min(1600px,calc(100vw-32px))] flex-col overflow-hidden text-ink outline-none ${modalSurface} ${open ? 'sheet-in' : 'sheet-out'} ${panelClassName}`}
         >
           {header && <div className="shrink-0">{header}</div>}
           <div className={`flex min-h-0 flex-1 ${bodyClassName}`}>{children}</div>
@@ -98,7 +100,8 @@ export function WorkspaceSheetModal({
         </div>
       </div>
       {overlayChildren}
-    </div>
+    </div>,
+    document.body
   )
 }
 

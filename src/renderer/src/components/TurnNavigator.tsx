@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import type { Message } from '@shared/chat'
+import { useEscape } from '../lib/escStack'
+import { clampMenuPosition } from '../lib/floatingPosition'
+import { overlayLayer, popover } from '../lib/ui'
 import {
   computeTickWidth,
   extractConversationTurns,
@@ -11,7 +15,6 @@ import { IconBookmark } from './icons'
 import { t, useI18n } from '../state/i18n'
 
 const HOVER_CLOSE_DELAY_MS = 120
-const CARD_ESTIMATED_HEIGHT = 126
 const CARD_EDGE_MARGIN = 12
 const SCROLL_SPY_OFFSET = 120
 
@@ -32,9 +35,8 @@ export function TurnNavigator({
   const [bookmarks, setBookmarks] = useState<Set<string>>(() => loadTurnBookmarks(threadId))
   const [activeIndex, setActiveIndex] = useState(0)
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
-  const [cardTop, setCardTop] = useState<number>(0)
-
   const containerRef = useRef<HTMLDivElement>(null)
+  const previewRef = useRef<HTMLDivElement>(null)
   const railScrollRef = useRef<HTMLDivElement>(null)
   const tickRefs = useRef<(HTMLButtonElement | null)[]>([])
   const closeTimerRef = useRef<number | null>(null)
@@ -79,6 +81,13 @@ export function TurnNavigator({
   }, [cancelCloseTimer])
 
   useEffect(() => cancelCloseTimer, [cancelCloseTimer])
+
+  const closePreview = useCallback(() => {
+    cancelCloseTimer()
+    isHoveringRef.current = false
+    setHoveredIndex(null)
+  }, [cancelCloseTimer])
+  useEscape(closePreview, hoveredIndex !== null)
 
   // Keep hoveredIndex valid if turns shrink (e.g. rewind)
   useEffect(() => {
@@ -150,26 +159,59 @@ export function TurnNavigator({
     }
   }, [activeIndex, turns.length])
 
-  const updateCardPosition = useCallback((index: number) => {
+  useLayoutEffect(() => {
+    if (hoveredIndex === null) return
     const container = containerRef.current
-    const tickEl = tickRefs.current[index]
-    if (!container || !tickEl) return
-    const containerRect = container.getBoundingClientRect()
-    const tickRect = tickEl.getBoundingClientRect()
-    const tickCenterY = tickRect.top - containerRect.top + tickRect.height / 2
-    const maxTop = Math.max(CARD_EDGE_MARGIN, containerRect.height - CARD_ESTIMATED_HEIGHT - CARD_EDGE_MARGIN)
-    const idealTop = tickCenterY - CARD_ESTIMATED_HEIGHT / 2
-    setCardTop(Math.max(CARD_EDGE_MARGIN, Math.min(maxTop, idealTop)))
-  }, [])
+    const tick = tickRefs.current[hoveredIndex]
+    const preview = previewRef.current
+    const rail = railScrollRef.current
+    if (!container || !tick || !preview || !rail) return
+    const fit = () => {
+      if (!container.getClientRects().length) {
+        closePreview()
+        return
+      }
+      const canvas = container.getBoundingClientRect()
+      const anchor = tick.getBoundingClientRect()
+      const height = preview.offsetHeight
+      const minTop = canvas.top + CARD_EDGE_MARGIN
+      const maxTop = canvas.bottom - CARD_EDGE_MARGIN - height
+      const { left, top } = clampMenuPosition({
+        anchorX: canvas.left + 40,
+        anchorY: Math.max(minTop, Math.min(maxTop, anchor.top + (anchor.height - height) / 2)),
+        menuWidth: preview.offsetWidth,
+        menuHeight: height,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        margin: CARD_EDGE_MARGIN
+      })
+      Object.assign(preview.style, { left: `${left}px`, top: `${top}px`, visibility: 'visible' })
+    }
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !rail.contains(event.target) && !preview.contains(event.target)) closePreview()
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(container)
+    observer.observe(preview)
+    window.addEventListener('resize', fit)
+    window.addEventListener('pointerdown', outside)
+    rail.addEventListener('scroll', fit)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', fit)
+      window.removeEventListener('pointerdown', outside)
+      rail.removeEventListener('scroll', fit)
+    }
+  }, [hoveredIndex, closePreview])
 
   const handleTickEnter = useCallback(
     (index: number) => {
       cancelCloseTimer()
       isHoveringRef.current = true
       setHoveredIndex(index)
-      updateCardPosition(index)
     },
-    [cancelCloseTimer, updateCardPosition]
+    [cancelCloseTimer]
   )
 
   const handleToggleBookmark = useCallback(
@@ -251,9 +293,10 @@ export function TurnNavigator({
         })}
       </div>
 
-      {/* Solid elevated hover preview card (zero backdrop-blur) */}
-      {hoveredTurn && hoveredIndex !== null && (
+      {/* Solid elevated hover preview card */}
+      {hoveredTurn && hoveredIndex !== null && createPortal(
         <div
+          ref={previewRef}
           role="dialog"
           aria-label={t('turnNav.previewLabel', { n: hoveredTurn.index })}
           onMouseEnter={() => {
@@ -262,8 +305,8 @@ export function TurnNavigator({
           }}
           onMouseLeave={scheduleClose}
           onClick={() => handleJump(hoveredTurn, hoveredIndex)}
-          style={{ top: `${cardTop}px` }}
-          className="pointer-events-auto absolute left-[40px] w-[320px] cursor-pointer rounded-[14px] border border-editor-hairline bg-elevated p-3.5 text-left shadow-[0_8px_28px_rgba(0,0,0,0.12)] transition-[top] duration-120 ease-out before:absolute before:inset-y-0 before:-left-3 before:w-3 before:content-[''] motion-reduce:transition-none dark:shadow-[0_10px_32px_rgba(0,0,0,0.45)]"
+          style={{ visibility: 'hidden' }}
+          className={`${popover} ${overlayLayer.popover} fixed max-h-[calc(100dvh-24px)] w-[min(320px,calc(100vw-24px))] cursor-pointer overflow-auto px-3 py-2.5 text-left tabular-nums`}
         >
           <div className="flex items-center gap-2">
             <span className="shrink-0 rounded bg-fill px-1.5 py-0.5 text-[11px] leading-none font-medium text-ink-3 tabular-nums">
@@ -290,7 +333,8 @@ export function TurnNavigator({
           <p className="mt-1.5 line-clamp-3 text-[12.5px] leading-[1.55] break-words text-ink-2">
             {hoveredTurn.assistantExcerpt}
           </p>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   )

@@ -1,3 +1,5 @@
+import { resolveUiMode, type UiMode } from '../lib/uiMode'
+export type { UiMode } from '../lib/uiMode'
 import { useSyncExternalStore } from 'react'
 import type { GitPullStrategy, ProfileId } from '@shared/types'
 
@@ -7,6 +9,7 @@ import type { GitPullStrategy, ProfileId } from '@shared/types'
  */
 export type SendKey = 'enter' | 'mod-enter'
 export interface Settings {
+  uiMode: UiMode
   /** enter: Enter sends, Shift+Enter newline. mod-enter: ⌘+Enter sends, Enter newline. */
   sendKey: SendKey
   /** Driver preselected for new chats; null = keep the current chat's driver. */
@@ -26,7 +29,7 @@ export interface Settings {
 const KEY = 'agentswitch.settings.v1'
 const PROBE_KEY = 'agentswitch.usage.probe' // older home of probeClaude
 const DEFAULTS: Settings = {
-  sendKey: 'enter', defaultDriver: null, probeClaude: false, quotaWarn: 80,
+  uiMode: 'simple', sendKey: 'enter', defaultDriver: null, probeClaude: false, quotaWarn: 80,
   showDebugTerminal: false, showGitTools: false, gitPullStrategy: 'ff-only', gitFetchPrune: true
 }
 
@@ -38,6 +41,7 @@ function load(): Settings {
     /* keep defaults */
   }
   const s = { ...DEFAULTS, ...saved }
+  s.uiMode = resolveUiMode(saved.uiMode, saved)
   if (saved.probeClaude === undefined) s.probeClaude = localStorage.getItem(PROBE_KEY) === '1'
   if (s.sendKey !== 'enter' && s.sendKey !== 'mod-enter') s.sendKey = 'enter'
   if (![70, 80, 90].includes(s.quotaWarn)) s.quotaWarn = 80
@@ -54,6 +58,7 @@ const listeners = new Set<() => void>()
 export const getSettings = (): Settings => settings
 export function setSetting<K extends keyof Settings>(key: K, value: Settings[K]): void {
   settings = { ...settings, [key]: value }
+  if (key === 'uiMode') settings.uiMode = resolveUiMode(value)
   localStorage.setItem(KEY, JSON.stringify(settings))
   listeners.forEach((l) => l())
 }

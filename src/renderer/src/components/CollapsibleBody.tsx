@@ -73,7 +73,7 @@ export function CollapsibleBody({
   }
 
   const color = tone === 'bubble' ? 'var(--chat-user-bubble)' : 'var(--chat-canvas)'
-  const link = tone === 'bubble' ? 'text-white/90 hover:text-white' : 'text-accent hover:text-accent-hover'
+  const link = 'text-accent hover:text-accent-hover'
 
   return (
     <div className={className}>

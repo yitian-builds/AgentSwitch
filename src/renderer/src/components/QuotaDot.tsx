@@ -1,3 +1,6 @@
+import { escLayers } from '../lib/escStack'
+import { btnRowPrimary } from '../lib/ui'
+import { AnchoredPopover } from './AnchoredPopover'
 import { useEffect, useRef, useState } from 'react'
 import type { ProfileId, ProfileState, QuotaWindow } from '@shared/types'
 import { useAppData } from '../state/AppContext'
@@ -13,25 +16,17 @@ const autoShown = new Map<ProfileId, 'warn' | 'danger'>()
 export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | null; model?: string | null; onSwitch: (id: ProfileId) => void }) {
   const { profiles } = useAppData()
   const snap = useUsage()
-  useSettings() // threshold changes re-evaluate the level
+  const { uiMode } = useSettings() // threshold changes re-evaluate the level
   const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false)
-    window.addEventListener('mousedown', close)
-    return () => window.removeEventListener('mousedown', close)
-  }, [open])
+  const trigger = useRef<HTMLButtonElement>(null)
   // reaching the warning threshold (or escalating to danger) opens the popover once by itself
   const driverId = driver?.id ?? null
   const autoLevel = driver ? quotaLevel(driver, snap?.accounts[driver.id], model).level : 'ok'
   useEffect(() => {
     if (!driverId) return
     if (autoLevel === 'ok') return void autoShown.delete(driverId)
-    if (autoShown.get(driverId) === autoLevel) return
+    if (autoShown.get(driverId) === autoLevel || escLayers() > 0) return
     autoShown.set(driverId, autoLevel)
-    // an outside mousedown closes whichever composer popover is open (model, 扩展…): stay exclusive
-    window.dispatchEvent(new MouseEvent('mousedown'))
     setOpen(true)
   }, [driverId, autoLevel])
   if (!driver) return null
@@ -44,7 +39,11 @@ export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | n
   const seven = liveWindow(eff.sevenDay, undefined, u?.quota?.fetchedAt)
   const line = (which: string, w: QuotaWindow | null) =>
     w && t('usage.remaining', { which, pct: Math.max(0, 100 - Math.round(w.percent)) }) + (w.resetsAt ? t('usage.remainingReset', { time: fmtReset(w.resetsAt) }) : '')
-  const detail = [line('5h', five), line('7d', seven)].filter(Boolean) as string[]
+  const weekly = uiMode === 'simple' && seven
+    ? t('mode.quota', { pct: Math.max(0, 100 - Math.round(seven.percent)) }) +
+      (seven.resetsAt ? t('usage.remainingReset', { time: fmtReset(seven.resetsAt) }) : '')
+    : line('7d', seven)
+  const detail = [line(uiMode === 'simple' ? t('mode.quotaFiveHours') : '5h', five), weekly].filter(Boolean) as string[]
   const known = !!(five || seven) || level !== 'ok'
   const status = reason ?? (known ? t('usage.okShort') : t('usage.noQuotaShort'))
   const dot =
@@ -56,18 +55,19 @@ export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | n
           ? 'bg-green shadow-[0_0_0_3px_rgba(52,199,89,0.16)]'
           : 'bg-ink-3/45'
   return (
-    <div ref={ref} className="relative shrink-0">
-      <button
+    <div className="relative shrink-0">
+      <button ref={trigger} type="button" aria-expanded={open}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => setOpen((o) => !o)}
         className="flex h-8 w-6 shrink-0 items-center justify-center rounded-full whitespace-nowrap hover:bg-fill"
-        title={[`${driver.name}: ${status}`, ...detail, alt ? t('usage.canSwitch', { name: alt.name }) : ''].filter(Boolean).join('\n')}
+        title={[`${driver.name}: ${status}`, ...detail, ...(uiMode === 'simple' && seven ? [line('7d', seven)] : []), alt ? t('usage.canSwitch', { name: alt.name }) : ''].filter(Boolean).join('\n')}
         aria-label={`${driver.name}: ${status}`}
       >
         <span className={`h-2 w-2 rounded-full ${dot}`} />
       </button>
       {open && (
-        <div className="absolute bottom-10 left-0 z-30 w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] rounded-xl border border-editor-hairline bg-elevated p-3 text-[12.5px] shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
+        <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} keepFocus
+          className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))] text-[12.5px]">
           <div className={`min-w-0 font-medium break-words [overflow-wrap:anywhere] ${level === 'danger' ? 'text-danger' : level === 'warn' ? 'text-warn' : known ? 'text-ok' : 'text-ink-2'}`}>
             {driver.name} · {status}
           </div>
@@ -84,14 +84,14 @@ export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | n
                 onSwitch(alt.id)
                 setOpen(false)
               }}
-              className="mt-2.5 flex h-8 w-full items-center justify-center gap-1.5 rounded-full bg-accent-solid font-medium text-white hover:bg-accent-solid-hover"
+              className={btnRowPrimary + ' mt-2.5 w-full'}
             >
               {t('usage.switchTo')} <ProfileAvatar profile={alt} size={14} /> {alt.name}
             </button>
           ) : (
             <div className="mt-2 text-ink-3">{t('usage.noAlt')}</div>
           )}
-        </div>
+        </AnchoredPopover>
       )}
     </div>
   )

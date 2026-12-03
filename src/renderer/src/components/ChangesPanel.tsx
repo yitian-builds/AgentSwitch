@@ -13,7 +13,7 @@ import type { ProjectGitTools, RunGit } from '../state/useProjectGit'
 import { gitBranchLabel, gitInput } from './GitBranchMenu'
 import { GitCommandLogDrawer } from './GitCommandLogDrawer'
 import { GitConflictBar, GitConflictList, GitConflictModal } from './GitConflicts'
-import { desktopToolbarButton, gitFileStatusTone, underlineTab } from '../lib/ui'
+import { desktopToolbarButton, gitFileStatusTone, menuItemCls, menuSepCls, menuSurface, overlayLayer, underlineTab } from '../lib/ui'
 import { EditorResizeHandle } from './EditorResizeHandle'
 import { FileTypeIcon, FolderIcon } from './FileTypeIcon'
 import { DiffView } from './Process'
@@ -555,24 +555,28 @@ function FileContextMenu({ actions, point, close }: {
       )
     }
     fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(el)
     window.addEventListener('resize', fit)
-    return () => window.removeEventListener('resize', fit)
+    return () => { observer.disconnect(); window.removeEventListener('resize', fit) }
   }, [point.x, point.y, actions.length])
   return createPortal(
-    <div className="fixed inset-0 z-40" onMouseDown={close} onContextMenu={(e) => { e.preventDefault(); close() }}>
+    <div className={`fixed inset-0 ${overlayLayer.contextMenu}`} onMouseDown={close} onContextMenu={(e) => { e.preventDefault(); close() }}>
       <div
         ref={ref}
         role="menu"
-        className="fixed w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] rounded-lg border border-editor-hairline bg-elevated p-1 shadow-lg"
+        className={menuSurface}
         style={{ left: pos?.left ?? point.x, top: pos?.top ?? point.y, visibility: pos ? 'visible' : 'hidden' }}
         onMouseDown={(e) => e.stopPropagation()}
       >
         {actions.map(({ label, run, destructive }, index) => (
-          <button key={label} type="button" role="menuitem" autoFocus={index === 0} title={label}
-            className={gitButton + ` flex min-h-7 w-full min-w-0 items-center text-left ${destructive ? 'text-danger!' : ''}`}
-            onClick={() => { close(); run() }}>
-            <span className="min-w-0 flex-1 truncate whitespace-nowrap">{label}</span>
-          </button>
+          <div key={label}>
+            {destructive && index > 0 && !actions[index - 1].destructive && <div role="separator" className={menuSepCls} />}
+            <button type="button" role="menuitem" autoFocus={index === 0} title={label}
+              className={menuItemCls(destructive)} onClick={() => { close(); run() }}>
+              <span className="min-w-0 flex-1 truncate">{label}</span>
+            </button>
+          </div>
         ))}
       </div>
     </div>,
