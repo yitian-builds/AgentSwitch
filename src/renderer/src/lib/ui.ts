@@ -3,10 +3,29 @@ import { isProfileRateLimited } from '@shared/rateLimit'
 import type { FileChange, ProfileKind, ProfileState } from '@shared/types'
 import { t } from '../state/i18n'
 
-export const overlayLayer = { popover: 'z-[60]', contextMenu: 'z-[70]', modal: 'z-[80]', priority: 'z-[90]' } as const
+export const overlayLayer = { popover: 'z-[60]', contextMenu: 'z-[70]', modal: 'z-[80]', drawer: 'z-[81]', dockedLogin: 'z-[82]', modalForeground: 'z-[85]', priority: 'z-[90]' } as const
+
+export const MODAL_MOTION_MS = 150
+
+export type ModalSize = 'sm' | 'md' | 'lg' | 'workbench'
+
+export const MODAL_SIZE_CLASSES: Record<ModalSize, string> = {
+  sm: 'as-modal-sm',
+  md: 'as-modal-md',
+  lg: 'as-modal-lg',
+  workbench: 'as-modal-workbench'
+}
+
+export const POPOVER_WIDTH_CLASSES = {
+  compact: 'as-popover-compact',
+  detail: 'as-popover-detail',
+  wide: 'as-popover-wide'
+} as const
+
+export const contextMenuWidth = 'as-menu-width'
 
 export const popover = 'rounded-[12px] border border-(--as-border-strong) bg-elevated p-1.5 shadow-[var(--as-composer-shadow)]'
-export const menuSurface = `${popover} no-drag fixed ${overlayLayer.contextMenu} w-fit min-w-[min(180px,calc(100vw-16px))] max-w-[min(480px,calc(100vw-16px))] max-h-[calc(100dvh-16px)] overflow-y-auto overscroll-contain tabular-nums`
+export const menuSurface = `${popover} no-drag fixed ${contextMenuWidth} as-menu-max-h overflow-y-auto overscroll-contain tabular-nums`
 export const modalSurface = 'rounded-[16px] border border-(--as-border-strong) bg-elevated shadow-[0_24px_64px_rgba(0,0,0,0.22)] tabular-nums'
 export const menuSepCls = 'mx-1.5 my-1 h-px bg-(--as-border-hairline)'
 export const menuItemCls = (danger = false) =>
@@ -101,7 +120,7 @@ const solid = 'bg-(--as-primary-btn-bg) text-(--as-primary-btn-fg) hover:opacity
 const secondary = 'border border-(--as-border-strong) bg-transparent text-ink hover:bg-(--as-hover-bg)'
 
 export const btnPrimary = `${base} h-9 rounded-[8px] px-4 text-[14px] ${solid}`
-export const btnDanger = `${base} h-9 rounded-[8px] border border-(--as-border-strong) bg-danger-soft px-4 text-[14px] text-danger hover:opacity-90 focus-visible:outline-danger`
+export const btnDanger = `${base} h-9 rounded-[8px] bg-(--as-danger-btn-bg) px-4 text-[14px] text-white hover:opacity-90 focus-visible:outline-danger`
 export const btnSecondary = `${base} h-9 rounded-[8px] px-4 text-[14px] ${secondary}`
 export const btnRow = `${base} h-8 rounded-[8px] px-3.5 text-[13px] ${secondary}`
 export const btnRowPrimary = `${base} h-8 rounded-[8px] px-3.5 text-[13px] ${solid}`

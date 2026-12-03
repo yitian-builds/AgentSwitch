@@ -398,6 +398,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
 
   return (
     <WorkspaceSheetModal
+      size="workbench"
       open={open}
       onClose={onClose}
       onExited={onExited}

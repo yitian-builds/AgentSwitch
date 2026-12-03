@@ -1,9 +1,11 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useLayer } from '../lib/escStack'
 import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
 import type { ProfileConfig, ProfileKind, ProfileState } from '@shared/types'
-import { ENGINE_TONE, KIND_META, accountBadge, modalSurface, overlayLayer, type BadgeMeta } from '../lib/ui'
+import { ENGINE_TONE, KIND_META, MODAL_MOTION_MS, MODAL_SIZE_CLASSES, accountBadge, type ModalSize, modalSurface, overlayLayer, type BadgeMeta } from '../lib/ui'
+import { t } from '../state/i18n'
+import { IconX } from './icons'
 import { BrandIcon, DeepSeekIcon } from './brandIcons'
 
 export function Pill({ meta, size = 'md' }: { meta: Pick<BadgeMeta, 'label' | 'cls' | 'dot'>; size?: 'sm' | 'md' }) {
@@ -100,34 +102,85 @@ export function Segmented<T extends string>({
   )
 }
 
-/** Centered sheet over a translucent scrim. */
+export const SheetOverlayContext = createContext(false)
+
+/** Body portals owned by a workspace sheet share its stacking tier and mount above its scrim. */
+export function usePopoverLayer(kind: 'popover' | 'contextMenu' = 'popover') {
+  return useContext(SheetOverlayContext) ? overlayLayer.modal : overlayLayer[kind]
+}
+
+export function ModalHeader({ title, id, leading, children, onClose }: {
+  title: ReactNode
+  id?: string
+  leading?: ReactNode
+  children?: ReactNode
+  onClose?: () => void
+}) {
+  return (
+    <header className="flex min-h-[48px] shrink-0 items-center gap-2.5 border-b border-(--as-border-hairline) px-5 py-2">
+      {leading}
+      <h2 id={id} className="min-w-0 flex-1 text-[15px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{title}</h2>
+      {children}
+      {onClose && <ModalCloseButton onClick={onClose} />}
+    </header>
+  )
+}
+
+export function ModalCloseButton({ onClick, label = t('common.close') }: { onClick: () => void; label?: string }) {
+  return (
+    <button type="button" onClick={onClick} title={label} aria-label={label}
+      className="grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
+      <IconX size={16} aria-hidden="true" />
+    </button>
+  )
+}
+
+export function ModalBody({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return <div className={`min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 ${className}`}>{children}</div>
+}
+
+export function ModalFooter({ children }: { children: ReactNode }) {
+  return <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-(--as-border-hairline) px-5 py-3">{children}</footer>
+}
+
+/** Centered sheet over a scrim. The header and footer stay outside the scrolling body. */
 export function Modal({
-  children,
-  onClose,
-  width = 'auto',
-  escClose = true,
-  closeOnCmdW = true,
-  backdropClose = true,
-  native = false,
-  surfaceClassName,
-  label,
-  role = 'dialog',
-  ariaLabelledBy,
-  ariaDescribedBy
+  children, onClose, size = 'sm', escClose = true, closeOnCmdW = true, backdropClose = true,
+  native = false, showClose = true, headerLeading, label, role = 'dialog', ariaLabelledBy, ariaDescribedBy
 }: {
   children: ReactNode
   onClose: () => void
-  width?: number | 'auto'
+  size?: ModalSize
   escClose?: boolean
   closeOnCmdW?: boolean
   backdropClose?: boolean
   native?: boolean
-  surfaceClassName?: string
+  showClose?: boolean
+  headerLeading?: ReactNode
+  label: string
   role?: 'dialog' | 'alertdialog'
+  ariaLabelledBy?: string
   ariaDescribedBy?: string
-} & ({ label: string; ariaLabelledBy?: string } | { label?: string; ariaLabelledBy: string })) {
-  // Always occupy the topmost layer so Esc / ⌘W never leak to dialogs or the window underneath.
-  useLayer({ onEsc: escClose ? onClose : null, onClose: closeOnCmdW ? onClose : null })
+}) {
+  const [closing, setClosing] = useState(false)
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  const dismissTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(dismissTimer.current), [])
+  const dismiss = () => {
+    if (dismissTimer.current !== undefined) return
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      onClose()
+      return
+    }
+    setClosing(true)
+    dismissTimer.current = window.setTimeout(() => {
+      dismissTimer.current = undefined
+      closeRef.current()
+      setClosing(false)
+    }, MODAL_MOTION_MS)
+  }
+  useLayer({ onEsc: escClose ? dismiss : null, onClose: closeOnCmdW ? dismiss : null })
   const dialog = useRef<HTMLDialogElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -137,45 +190,36 @@ export function Modal({
     return () => modal.close()
   }, [native])
   useDialogFocus(panel, !native)
-  const widthClass = width === 'auto'
-    ? 'w-fit min-w-[min(400px,calc(100vw-48px))] max-w-[min(640px,calc(100vw-48px))]'
-    : 'max-w-[calc(100vw-48px)]'
-  const widthStyle = typeof width === 'number' ? { width } : undefined
-  const surface = 'min-w-0 max-h-[88vh] overflow-y-auto overscroll-contain ' + (surfaceClassName ?? modalSurface)
+  const accessibility = {
+    role, 'aria-modal': true as const, 'aria-label': ariaLabelledBy ? undefined : label,
+    'aria-labelledby': ariaLabelledBy, 'aria-describedby': ariaDescribedBy
+  }
+  const surface = `${closing ? 'sheet-out' : 'sheet-in'} flex flex-col overflow-hidden outline-none ${MODAL_SIZE_CLASSES[size]} ${modalSurface}`
+  const content = <>
+    <ModalHeader title={label} id={ariaLabelledBy} leading={headerLeading} onClose={showClose ? dismiss : undefined} />
+    {children}
+  </>
   if (native) {
     return createPortal(
-      <dialog ref={dialog} role={role} aria-label={label} aria-labelledby={ariaLabelledBy} aria-describedby={ariaDescribedBy}
-        className={`no-drag fixed inset-0 ${overlayLayer.modal} m-auto ${widthClass} overflow-visible rounded-2xl bg-transparent text-ink backdrop:bg-(--scrim)`}
-        style={widthStyle}
-        onCancel={(event) => { event.preventDefault(); if (escClose) onClose() }}
-        onMouseDown={(event) => { if (backdropClose && event.target === dialog.current) onClose() }}>
-        <div className={surface}>{children}</div>
-      </dialog>,
-      document.body
+      <dialog ref={dialog} {...accessibility} inert={closing}
+        className={`no-drag native-modal fixed inset-0 ${overlayLayer.modalForeground} m-auto p-0 text-ink not-open:hidden backdrop:bg-(--scrim) ${surface}`}
+        onCancel={(event) => { event.preventDefault(); if (escClose) dismiss() }}
+        onMouseDown={(event) => {
+          if (!backdropClose || event.target !== event.currentTarget) return
+          const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect()
+          if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) dismiss()
+        }}>
+        {content}
+      </dialog>, document.body
     )
   }
   return createPortal(
-    <div
-      className={`no-drag fixed inset-0 ${overlayLayer.modal} flex items-center justify-center bg-(--scrim)`}
-      onMouseDown={() => backdropClose && onClose()}
-    >
-      <div
-        ref={panel}
-        role={role}
-        aria-modal="true"
-        aria-label={label}
-        aria-labelledby={ariaLabelledBy}
-        aria-describedby={ariaDescribedBy}
-        tabIndex={-1}
-        onKeyDown={cycleDialogFocus}
-        className={`${widthClass} ${surface} outline-none`}
-        style={widthStyle}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        {children}
+    <div className={`${closing ? 'scrim-out pointer-events-auto!' : 'scrim-in'} no-drag fixed inset-0 ${overlayLayer.modalForeground} flex items-center justify-center bg-(--scrim)`}
+      onMouseDown={(event) => { if (backdropClose && event.target === event.currentTarget) dismiss() }}>
+      <div ref={panel} {...accessibility} tabIndex={-1} inert={closing} onKeyDown={cycleDialogFocus} className={surface}>
+        {content}
       </div>
-    </div>,
-    document.body
+    </div>, document.body
   )
 }
 

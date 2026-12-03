@@ -3,8 +3,7 @@ import { API_KEY_PAGES, REASONIX_MODELS, type ReasonixModel, type ApiKeyConfig, 
 import { canUseOAuthLogin, getProviderCapabilities } from '@shared/providerCapabilities'
 import { ipcError, useAppActions, useAppData, useAppOverlays } from '../state/AppContext'
 import { KIND_META, btnDanger, btnGhost, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
-import { KindAvatar, Modal, ProfileAvatar } from './common'
-import { IconX } from './icons'
+import { KindAvatar, Modal, ModalBody, ModalFooter, ProfileAvatar } from './common'
 import { t } from '../state/i18n'
 
 type StandardKind = Exclude<ProfileKind, 'reasonix'>
@@ -94,99 +93,93 @@ function StandardAccountModal({ kind }: { kind: StandardKind }) {
   }
 
   return (
-    <Modal label={t('add.title', { name: meta.name })} onClose={closeAddAccount}>
+    <Modal size="md" headerLeading={<KindAvatar kind={kind} size={26} />} label={t('add.title', { name: meta.name })} onClose={closeAddAccount}>
       <form
-        className="p-7"
+        className="flex min-h-0 flex-1 flex-col"
         onSubmit={(e) => {
           e.preventDefault()
           void create(installed)
         }}
       >
-        <div className="flex items-start gap-3.5">
-          <KindAvatar kind={kind} size={44} />
-          <div className="min-w-0 flex-1 pt-0.5">
-            <div className="min-w-0 text-[20px] leading-snug font-semibold tracking-tight break-words [overflow-wrap:anywhere] text-ink">{t('add.title', { name: meta.name })}</div>
-            <div className="mt-1 min-w-0 text-[14px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">{t('add.desc')}</div>
-          </div>
-          <button type="button" className="rounded-full p-1.5 text-ink-3 hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" onClick={closeAddAccount} title={t('common.close')} aria-label={t('common.close')}>
-            <IconX size={16} />
-          </button>
-        </div>
+        <ModalBody>
+            <p className="text-[13px] text-ink-2">{t('add.desc')}</p>
 
-        <div className="mt-6" role="radiogroup" aria-label={t('add.connect')}>
-          <div className="mb-1.5 text-[13px] font-medium text-ink">{t('add.connect')}</div>
-          <div className="flex flex-col gap-1">
-            {connectionsFor(kind).map((c) => (
-              <label key={c} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-[14px] text-ink hover:bg-fill">
-                <input type="radio" name="conn" checked={conn === c} onChange={() => pickConn(c)} className="accent-accent" />
-                {connLabel(kind, c)}
-              </label>
-            ))}
-          </div>
-        </div>
 
-        {usesKey && (
-          <div className="mt-4 flex flex-col gap-4">
-            {conn === 'custom' && (
-              <>
-                <div>
-                  <div className="mb-1.5 text-[13px] font-medium text-ink">{t('apikey.baseUrl')}</div>
-                  <input className={inputCls + ' h-10'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://example.com/anthropic" spellCheck={false} />
-                </div>
-                <div>
-                  <div className="mb-1.5 text-[13px] font-medium text-ink">{t('apikey.models')}</div>
-                  <textarea className={inputCls + ' min-h-[64px] py-2'} value={models} onChange={(e) => setModels(e.target.value)} spellCheck={false} />
-                  <div className="mt-1.5 text-[12px] text-ink-3">{t('apikey.modelsHint')}</div>
-                </div>
-              </>
-            )}
-            <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-[13px] font-medium text-ink">{t('apikey.key')}</span>
-                {keyPage && (
-                  <button type="button" className="text-[13px] font-medium text-accent hover:text-accent-hover" onClick={() => void window.agentswitch.sys.openExternal(keyPage)}>
-                    {t('apikey.getKey')}
-                  </button>
-                )}
-              </div>
-              <input
-                type="password"
-                className={inputCls + ' h-10'}
-                value={key}
-                onChange={(e) => setKey(e.target.value)}
-                placeholder={t('apikey.keyPlaceholder')}
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <div className="mt-1.5 text-[12px] text-ink-3">{t(kind === 'kiro' ? 'apikey.kiroKeyHint' : 'apikey.keyHint')}</div>
+          <div className="mt-6" role="radiogroup" aria-label={t('add.connect')}>
+            <div className="mb-1.5 text-[13px] font-medium text-ink">{t('add.connect')}</div>
+            <div className="flex flex-col gap-1">
+              {connectionsFor(kind).map((c) => (
+                <label key={c} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-[14px] text-ink hover:bg-fill">
+                  <input type="radio" name="conn" checked={conn === c} onChange={() => pickConn(c)} className="accent-accent" />
+                  {connLabel(kind, c)}
+                </label>
+              ))}
             </div>
           </div>
-        )}
 
-        <div className="mt-6">
-          <div className="mb-1.5 text-[13px] font-medium text-ink">{t('add.name')}</div>
-          <input
-            ref={inputRef}
-            className={inputCls + ' h-10'}
-            value={name}
-            onChange={(e) => {
-              setName(e.target.value)
-              setNameEdited(true)
-            }}
-            placeholder={t('add.namePlaceholder', { name: meta.name })}
-          />
-          <div className="mt-1.5 text-[12px] text-ink-3">{t('add.nameHint')}</div>
-        </div>
+          {usesKey && (
+            <div className="mt-4 flex flex-col gap-4">
+              {conn === 'custom' && (
+                <>
+                  <div>
+                    <div className="mb-1.5 text-[13px] font-medium text-ink">{t('apikey.baseUrl')}</div>
+                    <input className={inputCls + ' h-10'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://example.com/anthropic" spellCheck={false} />
+                  </div>
+                  <div>
+                    <div className="mb-1.5 text-[13px] font-medium text-ink">{t('apikey.models')}</div>
+                    <textarea className={inputCls + ' min-h-[64px] py-2'} value={models} onChange={(e) => setModels(e.target.value)} spellCheck={false} />
+                    <div className="mt-1.5 text-[12px] text-ink-3">{t('apikey.modelsHint')}</div>
+                  </div>
+                </>
+              )}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <span className="text-[13px] font-medium text-ink">{t('apikey.key')}</span>
+                  {keyPage && (
+                    <button type="button" className="text-[13px] font-medium text-accent hover:text-accent-hover" onClick={() => void window.agentswitch.sys.openExternal(keyPage)}>
+                      {t('apikey.getKey')}
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  className={inputCls + ' h-10'}
+                  value={key}
+                  onChange={(e) => setKey(e.target.value)}
+                  placeholder={t('apikey.keyPlaceholder')}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <div className="mt-1.5 text-[12px] text-ink-3">{t(kind === 'kiro' ? 'apikey.kiroKeyHint' : 'apikey.keyHint')}</div>
+              </div>
+            </div>
+          )}
 
-        {error && <div className="mt-4 min-w-0 rounded-xl bg-danger-soft px-4 py-3 text-[13px] leading-relaxed break-words [overflow-wrap:anywhere] text-danger">{error}</div>}
-
-        {!installed && (
-          <div className="mt-4 rounded-xl bg-warn-soft px-4 py-3 text-[13px] leading-relaxed text-warn">
-            {t('add.notInstalled', { cli: meta.cli })}
+          <div className="mt-6">
+            <div className="mb-1.5 text-[13px] font-medium text-ink">{t('add.name')}</div>
+            <input
+              ref={inputRef}
+              className={inputCls + ' h-10'}
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value)
+                setNameEdited(true)
+              }}
+              placeholder={t('add.namePlaceholder', { name: meta.name })}
+            />
+            <div className="mt-1.5 text-[12px] text-ink-3">{t('add.nameHint')}</div>
           </div>
-        )}
 
-        <div className="mt-7 flex justify-end gap-2.5">
+          {error && <div className="mt-4 min-w-0 rounded-xl bg-danger-soft px-4 py-3 text-[13px] leading-relaxed break-words [overflow-wrap:anywhere] text-danger">{error}</div>}
+
+          {!installed && (
+            <div className="mt-4 rounded-xl bg-warn-soft px-4 py-3 text-[13px] leading-relaxed text-warn">
+              {t('add.notInstalled', { cli: meta.cli })}
+            </div>
+          )}
+
+        </ModalBody>
+        <ModalFooter>
           <button type="button" className={btnSecondary} onClick={closeAddAccount}>
             {t('common.cancel')}
           </button>
@@ -204,7 +197,7 @@ function StandardAccountModal({ kind }: { kind: StandardKind }) {
               {t('add.add')}
             </button>
           )}
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   )
@@ -252,90 +245,88 @@ function ReasonixAccountModal() {
   }
 
   return (
-    <Modal label={t('add.title', { name: 'Reasonix' })} onClose={closeAddAccount}>
+    <Modal size="md" headerLeading={<KindAvatar kind="reasonix" size={26} />} label={t('add.title', { name: 'Reasonix' })} onClose={closeAddAccount}>
       <form
-        className="p-7"
+        className="flex min-h-0 flex-1 flex-col"
         onSubmit={(e) => {
           e.preventDefault()
           void create()
         }}
       >
-        <div className="flex items-center gap-3.5">
-          <KindAvatar kind="reasonix" size={44} />
-          <h2 className="min-w-0 flex-1 text-[20px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('add.title', { name: 'Reasonix' })}</h2>
-          <button type="button" className={btnGhost} onClick={closeAddAccount} aria-label={t('common.close')}><IconX size={16} /></button>
-        </div>
-        <fieldset className="mt-5 space-y-1">
-          <legend className="mb-1 text-[13px] font-medium text-ink">{t('add.connect')}</legend>
-          <label className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[14px] text-ink has-disabled:text-ink-3">
-            <input
-              type="radio"
-              name="conn"
-              className="accent-accent"
-              checked={mode === 'import'}
-              disabled={!canImport || busy}
-              onChange={() => {
-                setChoice('import')
-                setKey('')
-                setError(null)
-              }}
-            />
-            {t('reasonix.import')}
-          </label>
-          {canImport === false && <p className="px-2 text-[12px] text-ink-3">{t('reasonix.importUnavailable')}</p>}
-          <label className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[14px] text-ink">
-            <input
-              type="radio"
-              name="conn"
-              className="accent-accent"
-              checked={mode === 'managed'}
-              disabled={busy}
-              onChange={() => {
-                setChoice('managed')
-                setError(null)
-              }}
-            />
-            {t('reasonix.managed')}
-          </label>
-        </fieldset>
-        <label className="mt-4 block text-[13px] font-medium text-ink">
-          {t('add.name')}
-          <input className={inputCls + ' mt-1.5'} value={name} onChange={(e) => setName(e.target.value)} disabled={busy} />
-        </label>
-        {mode === 'managed' && (
-          <div className="mt-4 space-y-4">
-            <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <label htmlFor="reasonix-key" className="text-[13px] font-medium text-ink">DeepSeek {t('apikey.key')}</label>
-                <button type="button" className="text-[13px] text-accent" onClick={() => void window.agentswitch.sys.openExternal(API_KEY_PAGES.reasonix)}>
-                  {t('apikey.getKey')}
-                </button>
-              </div>
-              <input id="reasonix-key" type="password" className={inputCls} value={key} onChange={(e) => setKey(e.target.value)}
-                autoComplete="off" spellCheck={false} disabled={busy} aria-describedby="reasonix-key-note" />
-              <p id="reasonix-key-note" className="mt-1.5 text-[12px] leading-relaxed text-warn">{t('reasonix.plaintext')}</p>
-            </div>
-            <label className="block text-[13px] font-medium text-ink">
-              {t('cfg.defaultModel')}
-              <select className={inputCls + ' mt-1.5'} value={defaultModel} disabled={busy}
-                onChange={(e) => setDefaultModel(e.target.value as ReasonixModel)}>
-                {REASONIX_MODELS.map((model) => <option key={model} value={model}>{model}</option>)}
-              </select>
+        <ModalBody>
+
+          <fieldset className="mt-5 space-y-1">
+            <legend className="mb-1 text-[13px] font-medium text-ink">{t('add.connect')}</legend>
+            <label className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[14px] text-ink has-disabled:text-ink-3">
+              <input
+                type="radio"
+                name="conn"
+                className="accent-accent"
+                checked={mode === 'import'}
+                disabled={!canImport || busy}
+                onChange={() => {
+                  setChoice('import')
+                  setKey('')
+                  setError(null)
+                }}
+              />
+              {t('reasonix.import')}
             </label>
-          </div>
-        )}
-        {error && <p role="alert" className="mt-4 min-w-0 text-[13px] break-words [overflow-wrap:anywhere] text-danger">{error}</p>}
-        {!installed && (
-          <div className="mt-4 rounded-xl bg-warn-soft px-4 py-3 text-[13px] text-warn">
-            <p>{t('add.notInstalled', { cli: 'reasonix' })}</p>
-            <code className="mt-1 block">npm i -g reasonix</code>
-            <p className="mt-1 text-[12px]">{t('reasonix.unmaintained')}</p>
-          </div>
-        )}
-        <div className="mt-6 flex justify-end gap-2.5">
+            {canImport === false && <p className="px-2 text-[12px] text-ink-3">{t('reasonix.importUnavailable')}</p>}
+            <label className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-[14px] text-ink">
+              <input
+                type="radio"
+                name="conn"
+                className="accent-accent"
+                checked={mode === 'managed'}
+                disabled={busy}
+                onChange={() => {
+                  setChoice('managed')
+                  setError(null)
+                }}
+              />
+              {t('reasonix.managed')}
+            </label>
+          </fieldset>
+          <label className="mt-4 block text-[13px] font-medium text-ink">
+            {t('add.name')}
+            <input className={inputCls + ' mt-1.5'} value={name} onChange={(e) => setName(e.target.value)} disabled={busy} />
+          </label>
+          {mode === 'managed' && (
+            <div className="mt-4 space-y-4">
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label htmlFor="reasonix-key" className="text-[13px] font-medium text-ink">DeepSeek {t('apikey.key')}</label>
+                  <button type="button" className="text-[13px] text-accent" onClick={() => void window.agentswitch.sys.openExternal(API_KEY_PAGES.reasonix)}>
+                    {t('apikey.getKey')}
+                  </button>
+                </div>
+                <input id="reasonix-key" type="password" className={inputCls} value={key} onChange={(e) => setKey(e.target.value)}
+                  autoComplete="off" spellCheck={false} disabled={busy} aria-describedby="reasonix-key-note" />
+                <p id="reasonix-key-note" className="mt-1.5 text-[12px] leading-relaxed text-warn">{t('reasonix.plaintext')}</p>
+              </div>
+              <label className="block text-[13px] font-medium text-ink">
+                {t('cfg.defaultModel')}
+                <select className={inputCls + ' mt-1.5'} value={defaultModel} disabled={busy}
+                  onChange={(e) => setDefaultModel(e.target.value as ReasonixModel)}>
+                  {REASONIX_MODELS.map((model) => <option key={model} value={model}>{model}</option>)}
+                </select>
+              </label>
+            </div>
+          )}
+          {error && <p role="alert" className="mt-4 min-w-0 text-[13px] break-words [overflow-wrap:anywhere] text-danger">{error}</p>}
+          {!installed && (
+            <div className="mt-4 rounded-xl bg-warn-soft px-4 py-3 text-[13px] text-warn">
+              <p>{t('add.notInstalled', { cli: 'reasonix' })}</p>
+              <code className="mt-1 block">npm i -g reasonix</code>
+              <p className="mt-1 text-[12px]">{t('reasonix.unmaintained')}</p>
+            </div>
+          )}
+        </ModalBody>
+        <ModalFooter>
           <button type="button" className={btnSecondary} onClick={closeAddAccount}>{t('common.cancel')}</button>
           <button type="submit" className={btnPrimary} disabled={busy || (mode === 'import' && !canImport)}>{t('add.add')}</button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   )
@@ -366,50 +357,47 @@ export function ChangeKeyModal({ profile, onClose }: { profile: ProfileState; on
     }
   }
   return (
-    <Modal label={t('apikey.changeTitle', { name: profile.name })} onClose={onClose}>
+    <Modal size="md" headerLeading={<ProfileAvatar profile={profile} size={26} />} label={t('apikey.changeTitle', { name: profile.name })} onClose={onClose}>
       <form
-        className="p-7"
+        className="flex min-h-0 flex-1 flex-col"
         onSubmit={(e) => {
           e.preventDefault()
           void submit()
         }}
       >
-        <div className="flex items-start gap-3.5">
-          <ProfileAvatar profile={profile} size={36} />
-          <div className="min-w-0 flex-1">
-            <div className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('apikey.changeTitle', { name: profile.name })}</div>
-            <div className="mt-1 min-w-0 text-[13px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">{t(canUseOAuthLogin(profile.kind) ? 'apikey.changeDesc' : 'reasonix.plaintext')}</div>
+        <ModalBody>
+            <p className="text-[13px] text-ink-2">{t(canUseOAuthLogin(profile.kind) ? 'apikey.changeDesc' : 'reasonix.plaintext')}</p>
+
+          <div className="mt-5">
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-[13px] font-medium text-ink">{t('apikey.key')}</span>
+              {page && (
+                <button type="button" className="text-[13px] font-medium text-accent hover:text-accent-hover" onClick={() => void window.agentswitch.sys.openExternal(page)}>
+                  {t('apikey.getKey')}
+                </button>
+              )}
+            </div>
+            <input
+              autoFocus
+              type="password"
+              className={inputCls + ' h-10'}
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+              placeholder={t('apikey.keyPlaceholder')}
+              autoComplete="off"
+              spellCheck={false}
+            />
           </div>
-        </div>
-        <div className="mt-5">
-          <div className="mb-1.5 flex items-center justify-between">
-            <span className="text-[13px] font-medium text-ink">{t('apikey.key')}</span>
-            {page && (
-              <button type="button" className="text-[13px] font-medium text-accent hover:text-accent-hover" onClick={() => void window.agentswitch.sys.openExternal(page)}>
-                {t('apikey.getKey')}
-              </button>
-            )}
-          </div>
-          <input
-            autoFocus
-            type="password"
-            className={inputCls + ' h-10'}
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder={t('apikey.keyPlaceholder')}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </div>
-        {error && <div className="mt-3 min-w-0 text-[13px] break-words [overflow-wrap:anywhere] text-danger">{error}</div>}
-        <div className="mt-6 flex justify-end gap-2.5">
+          {error && <div className="mt-3 min-w-0 text-[13px] break-words [overflow-wrap:anywhere] text-danger">{error}</div>}
+        </ModalBody>
+        <ModalFooter>
           <button type="button" className={btnSecondary} onClick={onClose}>
             {t('common.cancel')}
           </button>
           <button type="submit" className={btnPrimary} disabled={busy}>
             {t('common.save')}
           </button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   )
@@ -425,9 +413,8 @@ export function ConfirmDialog() {
   }, [c])
   if (!c) return null
   return (
-    <Modal onClose={() => c.resolve(false)} native={c.native} label={c.title}>
-      <div className="p-7">
-        <div className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{c.title}</div>
+    <Modal size="sm" onClose={() => c.resolve(false)} native={c.native} label={c.title}>
+      <ModalBody>
         <div className="mt-2 min-w-0 text-[14px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">{c.message}</div>
         {c.option && (
           <label className="mt-4 flex cursor-default items-start gap-2.5 rounded-[12px] bg-surface-2 px-3 py-2.5">
@@ -446,7 +433,8 @@ export function ConfirmDialog() {
             </span>
           </label>
         )}
-        <div className="mt-7 flex justify-end gap-2.5">
+      </ModalBody>
+      <ModalFooter>
           <button className={btnSecondary} onClick={() => c.resolve(false)}>
             {t('common.cancel')}
           </button>
@@ -457,8 +445,7 @@ export function ConfirmDialog() {
           >
             {c.confirmLabel}
           </button>
-        </div>
-      </div>
+      </ModalFooter>
     </Modal>
   )
 }
@@ -486,18 +473,9 @@ export function CliConfigModal({ kind }: { kind: ProfileKind }) {
   }
 
   return (
-    <Modal label={meta.cli} onClose={close} width={560}>
-      <div className="flex items-center gap-3.5 border-b border-hairline px-7 py-5">
-        <KindAvatar kind={kind} size={36} />
-        <div className="flex-1">
-          <div className="text-[17px] font-semibold text-ink">{meta.cli}</div>
-          <div className="text-[13px] text-ink-2">{t('cli.subtitle', { name: meta.name })}</div>
-        </div>
-        <button type="button" className="rounded-full p-1.5 text-ink-3 hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" onClick={close} title={t('common.close')} aria-label={t('common.close')}>
-          <IconX size={16} />
-        </button>
-      </div>
-      <div className="space-y-5 px-7 py-6">
+    <Modal label={meta.cli} onClose={close} size="md" headerLeading={<KindAvatar kind={kind} size={26} />}>
+      <ModalBody className="space-y-4">
+        <p className="text-[13px] text-ink-2">{t('cli.subtitle', { name: meta.name })}</p>
         <div>
           <div className="mb-1.5 text-[13px] font-medium text-ink">{t('cli.binary')}</div>
           <input className={mono} value={binary} onChange={(e) => setBinary(e.target.value)} />
@@ -513,9 +491,9 @@ export function CliConfigModal({ kind }: { kind: ProfileKind }) {
           <input className={mono} value={updateCommand} onChange={(e) => setUpdateCommand(e.target.value)} placeholder={t('cli.updatePlaceholder')} />
           <div className="mt-1.5 text-[12px] text-ink-3">{t('cli.updateHint')}</div>
         </div>
-      </div>
-      <div className="flex items-center justify-between border-t border-hairline px-7 py-4">
-        <button className={btnGhost} onClick={() => void reset()}>
+      </ModalBody>
+      <ModalFooter>
+        <button className={btnGhost + ' mr-auto'} onClick={() => void reset()}>
           {t('cli.resetDefault')}
         </button>
         <div className="flex gap-2.5">
@@ -526,7 +504,7 @@ export function CliConfigModal({ kind }: { kind: ProfileKind }) {
             {t('common.save')}
           </button>
         </div>
-      </div>
+      </ModalFooter>
     </Modal>
   )
 }

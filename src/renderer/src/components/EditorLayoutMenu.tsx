@@ -55,7 +55,7 @@ export function EditorLayoutMenu({ dockPosition, treePosition, onDock, onTree }:
       {open && (
         <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)}
           placement={dockPosition === 'bottom' ? 'top-end' : 'bottom-end'}
-          className="min-w-[min(200px,calc(100vw-24px))] max-w-[min(320px,calc(100vw-24px))]">
+          className="as-editor-layout-picker">
           <div role="group" aria-label={t('editor.layoutPanelGroup')}>
             <div className="px-2 py-1 text-[11px] text-ink-3">{t('editor.layoutPanelGroup')}</div>
             {docks.map(({ value, label, Icon }) => option(label, Icon, value === dockPosition, () => onDock(value)))}

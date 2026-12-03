@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AnchoredPopover } from './AnchoredPopover'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ProfileKind, RequestLogEntry, RequestLogPage, RequestLogQuery, RequestLogStatusFilter } from '@shared/types'
-import { useLayer } from '../lib/escStack'
-import { KIND_META } from '../lib/ui'
+import { KIND_META, contextMenuWidth } from '../lib/ui'
 import { useAppActions } from '../state/AppContext'
 import { selectThread, useChat } from '../state/chat'
 import { t } from '../state/i18n'
-import { KindAvatar } from './common'
-import { IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconCopy, IconExternal, IconInfo, IconSliders, IconX, Spinner } from './icons'
+import { KindAvatar, Modal, ModalBody } from './common'
+import { IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight, IconCopy, IconExternal, IconInfo, IconSliders, Spinner } from './icons'
 
 export type RequestLogColumnKey =
   | 'engine'
@@ -231,21 +231,6 @@ const CARD = 'rounded-xl border border-hairline bg-surface shadow-[0_1px_2px_rgb
 const SELECT_CLS =
   'h-7 rounded-lg border border-editor-hairline bg-surface px-2.5 pr-7 text-[12px] font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.03)] outline-none hover:bg-black/[0.02] focus:border-accent focus-visible:ring-2 focus-visible:ring-accent/35'
 
-function useOutsideClose(open: boolean, close: () => void) {
-  const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) close()
-    }
-    window.addEventListener('mousedown', onDown)
-    return () => window.removeEventListener('mousedown', onDown)
-  }, [open, close])
-  return ref
-}
-
-// ---- Detail Drawer/Panel (no backdrop blur) -------------------------------------------------
-
 function RequestLogDetail({
   entry,
   onClose,
@@ -263,16 +248,6 @@ function RequestLogDetail({
     [entry.rawUsage]
   )
 
-  const closeButton = useRef<HTMLButtonElement>(null)
-  useLayer({ onEsc: onClose, onClose })
-  useLayoutEffect(() => {
-    const focused = document.activeElement
-    closeButton.current?.focus({ preventScroll: true })
-    return () => {
-      if (focused instanceof HTMLElement && focused.isConnected) focused.focus({ preventScroll: true })
-    }
-  }, [])
-
   const copyJson = async () => {
     if (!rawJson) return
     await window.agentswitch.sys.copy(rawJson)
@@ -281,41 +256,13 @@ function RequestLogDetail({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-(--scrim)"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-      role="presentation"
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('reqLog.detailTitle')}
-        className="flex h-full w-[440px] max-w-[92vw] flex-col border-l border-editor-hairline bg-surface shadow-[0_0_32px_rgba(0,0,0,0.18)]"
-      >
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-5 py-3.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <KindAvatar kind={entry.engineKind} size={20} />
-            <span className="truncate text-[14px] font-semibold text-ink">{t('reqLog.detailTitle')}</span>
-            <span className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${statusBadgeClass(entry.statusCode)}`}>
-              {entry.statusCode}
-            </span>
-          </div>
-          <button
-            ref={closeButton}
-            type="button"
-            onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-full text-ink-3 hover:bg-black/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
-            title={t('common.close')}
-            aria-label={t('common.close')}
-          >
-            <IconX size={15} />
-          </button>
-        </div>
-
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4 text-[12.5px]">
-          <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 rounded-xl border border-hairline bg-canvas/70 p-3.5">
+    <Modal size="md" label={t('reqLog.detailTitle')} onClose={onClose}
+      headerLeading={<KindAvatar kind={entry.engineKind} size={24} />}>
+      <ModalBody className="space-y-4 text-[12.5px]">
+        <span className={`inline-block rounded px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums ${statusBadgeClass(entry.statusCode)}`}>
+          {entry.statusCode}
+        </span>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 rounded-xl bg-surface-2 p-3.5">
             <div>
               <div className="text-[11px] text-ink-3">{t('reqLog.col.time')}</div>
               <div className="mt-0.5 font-mono text-ink tabular-nums">{fmtFullDateTime(entry.timestamp)}</div>
@@ -353,7 +300,7 @@ function RequestLogDetail({
           </div>
 
           {(entry.projectDir || entry.threadId) && (
-            <div className="space-y-2 rounded-xl border border-hairline bg-canvas/70 p-3.5">
+            <div className="space-y-2 rounded-xl bg-surface-2 p-3.5">
               {entry.projectDir && (
                 <div>
                   <div className="text-[11px] text-ink-3">{t('reqLog.detailProject')}</div>
@@ -398,7 +345,7 @@ function RequestLogDetail({
                 [t('reqLog.col.duration'), fmtLatency(entry.durationMs)],
                 [t('reqLog.col.speed'), fmtSpeed(entry.tokensPerSecond)]
               ].map(([label, val]) => (
-                <div key={label} className="rounded-lg border border-hairline bg-canvas/70 px-2.5 py-2">
+                <div key={label} className="rounded-lg bg-surface-2 px-2.5 py-2">
                   <div className="text-[10.5px] text-ink-3">{label}</div>
                   <div className="mt-0.5 font-mono text-[12.5px] font-medium text-ink tabular-nums">{val}</div>
                 </div>
@@ -430,18 +377,17 @@ function RequestLogDetail({
               )}
             </div>
             {rawJson ? (
-              <pre className="max-h-64 overflow-auto rounded-xl border border-hairline bg-canvas p-3 font-mono text-[11px] leading-relaxed text-ink-2 select-text">
+              <pre className="rounded-xl bg-surface-2 p-3 whitespace-pre-wrap wrap-anywhere font-mono text-[11px] leading-relaxed text-ink-2 select-text">
                 {rawJson}
               </pre>
             ) : (
-              <div className="rounded-xl border border-hairline bg-canvas/60 px-3 py-2.5 text-[12px] text-ink-3">
+              <div className="rounded-xl bg-surface-2 px-3 py-2.5 text-[12px] text-ink-3">
                 {t('reqLog.noRawUsage')}
               </div>
             )}
           </div>
-        </div>
-      </div>
-    </div>
+      </ModalBody>
+    </Modal>
   )
 }
 
@@ -480,7 +426,7 @@ export function RequestLogView({
   const requestGuardRef = useRef(createLatestRequestGuard())
 
   const closeColMenu = useCallback(() => setColMenuOpen(false), [])
-  const colMenuRef = useOutsideClose(colMenuOpen, closeColMenu)
+  const columnTrigger = useRef<HTMLButtonElement>(null)
 
   const toggleColumn = (key: RequestLogColumnKey) => {
     setColumns((prev) => {
@@ -685,10 +631,11 @@ export function RequestLogView({
           </div>
         </div>
 
-        {/* Column visibility menu (no backdrop blur) */}
-        <div ref={colMenuRef} className="relative">
+        <div className="relative">
           <button
             type="button"
+            ref={columnTrigger}
+            aria-expanded={colMenuOpen}
             onClick={() => setColMenuOpen((o) => !o)}
             className={`flex h-7 items-center gap-1.5 rounded-lg border border-editor-hairline px-2.5 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent ${
               colMenuOpen
@@ -701,14 +648,14 @@ export function RequestLogView({
             <IconChevronDown size={11} />
           </button>
           {colMenuOpen && (
-            <div className="absolute top-full right-0 z-40 mt-1.5 w-fit min-w-[220px] max-w-[min(360px,calc(100vw-32px))] rounded-xl border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
+            <AnchoredPopover anchor={columnTrigger} placement="bottom-end" onClose={closeColMenu} className={contextMenuWidth}>
               <div className="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-ink-3">
                 <span>{t('reqLog.columnsTitle')}</span>
                 <button type="button" onClick={resetColumns} className="text-accent hover:underline">
                   {t('reqLog.columnsReset')}
                 </button>
               </div>
-              <div className="max-h-[min(18rem,max(2rem,calc(100cqh-7rem)))] overflow-y-auto py-0.5">
+              <div className="py-0.5">
                 {REQUEST_LOG_COLUMNS.map((col) => {
                   const checked = columns[col.key]
                   return (
@@ -727,7 +674,7 @@ export function RequestLogView({
                   )
                 })}
               </div>
-            </div>
+            </AnchoredPopover>
           )}
         </div>
       </div>

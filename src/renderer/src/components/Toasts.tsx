@@ -32,7 +32,7 @@ export function Toasts() {
     <div
       role="region"
       aria-live="polite"
-      className="pointer-events-none fixed top-[68px] right-5 z-[60] flex w-fit min-w-[320px] max-w-[min(460px,calc(100vw-32px))] flex-col gap-2.5"
+      className="pointer-events-none fixed top-[68px] right-5 z-[60] flex as-toast-stack flex-col gap-2.5"
     >
       {toasts.map((toast) => (
         <div

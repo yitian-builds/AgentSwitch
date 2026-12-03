@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { Message } from '@shared/chat'
 import { useEscape } from '../lib/escStack'
 import { clampMenuPosition } from '../lib/floatingPosition'
-import { overlayLayer, popover } from '../lib/ui'
+import { POPOVER_WIDTH_CLASSES, overlayLayer, popover } from '../lib/ui'
 import {
   computeTickWidth,
   extractConversationTurns,
@@ -254,7 +254,7 @@ export function TurnNavigator({
           isHoveringRef.current = true
         }}
         onMouseLeave={scheduleClose}
-        className="no-scrollbar pointer-events-auto ml-1.5 flex max-h-[min(66%,calc(100%-24px))] flex-col overflow-y-auto py-2"
+        className="no-scrollbar pointer-events-auto ml-1.5 flex as-turn-rail flex-col overflow-y-auto py-2"
       >
         {turns.map((turn, i) => {
           const isActive = i === activeIndex
@@ -306,7 +306,7 @@ export function TurnNavigator({
           onMouseLeave={scheduleClose}
           onClick={() => handleJump(hoveredTurn, hoveredIndex)}
           style={{ visibility: 'hidden' }}
-          className={`${popover} ${overlayLayer.popover} fixed max-h-[calc(100dvh-24px)] w-[min(320px,calc(100vw-24px))] cursor-pointer overflow-auto px-3 py-2.5 text-left tabular-nums`}
+          className={`${popover} ${overlayLayer.popover} fixed as-turn-preview ${POPOVER_WIDTH_CLASSES.wide} cursor-pointer overflow-auto px-3 py-2.5 text-left tabular-nums`}
         >
           <div className="flex items-center gap-2">
             <span className="shrink-0 rounded bg-fill px-1.5 py-0.5 text-[11px] leading-none font-medium text-ink-3 tabular-nums">

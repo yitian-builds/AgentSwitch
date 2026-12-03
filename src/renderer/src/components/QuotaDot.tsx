@@ -1,5 +1,5 @@
 import { escLayers } from '../lib/escStack'
-import { btnRowPrimary } from '../lib/ui'
+import { POPOVER_WIDTH_CLASSES, btnRowPrimary } from '../lib/ui'
 import { AnchoredPopover } from './AnchoredPopover'
 import { useEffect, useRef, useState } from 'react'
 import type { ProfileId, ProfileState, QuotaWindow } from '@shared/types'
@@ -67,7 +67,7 @@ export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | n
       </button>
       {open && (
         <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} keepFocus
-          className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))] text-[12.5px]">
+          className={POPOVER_WIDTH_CLASSES.detail + ' wrap-anywhere px-3 py-2.5 text-[12.5px]'}>
           <div className={`min-w-0 font-medium break-words [overflow-wrap:anywhere] ${level === 'danger' ? 'text-danger' : level === 'warn' ? 'text-warn' : known ? 'text-ok' : 'text-ink-2'}`}>
             {driver.name} · {status}
           </div>

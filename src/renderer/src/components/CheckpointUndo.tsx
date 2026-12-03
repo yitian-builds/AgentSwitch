@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useId, useState } from 'react'
-import { createPortal } from 'react-dom'
 import type { CheckpointChoice, CheckpointPlan, CheckpointStatus, TurnCheckpoint } from '@shared/checkpoints'
 import { btnPrimary, btnSecondary } from '../lib/ui'
 import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
-import { Modal } from './common'
+import { Modal, ModalBody, ModalFooter } from './common'
 import { IconCheck, IconFile, IconUndo, Spinner } from './icons'
 
 export function useCheckpoints(threadId: string | undefined) {
@@ -96,10 +95,9 @@ export function CheckpointUndo({ threadId, turnId, status, busy, onChange }: {
         {pending && !plan ? <Spinner size={13} /> : finished ? <IconCheck size={13} /> : <IconUndo size={13} />}
         {t(finished ? 'checkpoint.undone' : 'checkpoint.undo')}
       </button>
-      {plan && createPortal(
-        <Modal ariaLabelledBy={titleId} ariaDescribedBy={descriptionId} onClose={() => { if (!pending) setPlan(null) }} escClose={!pending} closeOnCmdW={!pending}>
-          <div className="p-6">
-            <h2 id={titleId} className="min-w-0 text-[18px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('checkpoint.undo')}</h2>
+      {plan && (
+        <Modal size="md" label={t('checkpoint.undo')} showClose={!pending} ariaLabelledBy={titleId} ariaDescribedBy={descriptionId} onClose={() => { if (!pending) setPlan(null) }} escClose={!pending} closeOnCmdW={!pending}>
+          <ModalBody>
             <p id={descriptionId} className="mt-2 min-w-0 text-[14px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">
               {t('checkpoint.description')}
             </p>
@@ -110,7 +108,7 @@ export function CheckpointUndo({ threadId, turnId, status, busy, onChange }: {
             )}
             <p className="mt-4 mb-2 text-[13px] font-medium text-ink">{t('checkpoint.fileCount', { n: ordered.length })}</p>
             <div className="overflow-hidden rounded-[12px] bg-surface-2">
-              <ul className="max-h-56 divide-y divide-hairline overflow-y-auto" tabIndex={expanded ? 0 : undefined}>
+              <ul className="divide-y divide-hairline" tabIndex={expanded ? 0 : undefined}>
                 {visible.map((file) => (
                   <li key={file} className="flex items-center gap-2 px-3 py-2 text-[13px] text-ink">
                     <IconFile size={14} className="shrink-0 text-ink-3" />
@@ -126,20 +124,20 @@ export function CheckpointUndo({ threadId, turnId, status, busy, onChange }: {
                 </button>
               )}
             </div>
-            <div className="mt-6 flex flex-wrap justify-end gap-2">
-              <button autoFocus className={btnSecondary} onClick={() => setPlan(null)} disabled={pending}>{t('common.cancel')}</button>
-              {conflicts.size > 0 && (
-                <button className={btnSecondary} onClick={() => void action('overwrite')} disabled={pending || busy}>
-                  {t('checkpoint.overwrite')}
-                </button>
-              )}
-              <button className={btnPrimary} onClick={() => void action('skip')} disabled={pending || busy}>
-                {pending && <Spinner size={14} />}
-                {t(conflicts.size ? 'checkpoint.skip' : 'checkpoint.confirm')}
+          </ModalBody>
+          <ModalFooter>
+            <button autoFocus className={btnSecondary} onClick={() => setPlan(null)} disabled={pending}>{t('common.cancel')}</button>
+            {conflicts.size > 0 && (
+              <button className={btnSecondary} onClick={() => void action('overwrite')} disabled={pending || busy}>
+                {t('checkpoint.overwrite')}
               </button>
-            </div>
-          </div>
-        </Modal>, document.body
+            )}
+            <button className={btnPrimary} onClick={() => void action('skip')} disabled={pending || busy}>
+              {pending && <Spinner size={14} />}
+              {t(conflicts.size ? 'checkpoint.skip' : 'checkpoint.confirm')}
+            </button>
+          </ModalFooter>
+        </Modal>
       )}
     </>
   )

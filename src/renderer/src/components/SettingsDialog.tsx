@@ -352,13 +352,13 @@ export function SettingsDialog() {
   return (
     <SettingsTransfer>
     <WorkspaceSheetModal
+      size="lg"
       open={settingsOpen}
       onClose={closeSettings}
       onEsc={onEsc}
       onExited={() => setQ('')}
       ariaLabel={t('set.title')}
       bodyClassName="overflow-hidden"
-      panelClassName="w-[min(960px,calc(100vw-48px))]! h-[min(680px,calc(100dvh-64px))]! min-w-0! max-w-none! min-h-0! max-h-none!"
     >
       <aside className="flex w-[min(224px,30%)] shrink-0 flex-col border-r border-hairline bg-surface-2">
         <div className="shrink-0 px-3 pt-3.5 pb-2.5">

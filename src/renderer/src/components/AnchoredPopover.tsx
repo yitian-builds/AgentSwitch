@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useEscape } from '../lib/escStack'
 import { clampAnchoredPopoverPosition, type PopoverPlacement } from '../lib/floatingPosition'
-import { overlayLayer, popover } from '../lib/ui'
+import { popover } from '../lib/ui'
+import { usePopoverLayer } from './common'
 
 export function AnchoredPopover({ anchor, onClose, placement = 'top-start', className = '', children, bare = false, keepFocus = false, manageDismissal = true, label }: {
   anchor: RefObject<HTMLElement | null>
@@ -15,6 +16,7 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
   manageDismissal?: boolean
   label?: string
 }) {
+  const layer = usePopoverLayer()
   const ref = useRef<HTMLDivElement>(null)
   const closeRef = useRef(onClose)
   closeRef.current = onClose
@@ -68,7 +70,7 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
 
   return createPortal(
     <div ref={ref} tabIndex={-1} aria-label={label} data-anchored-popover
-      className={`no-drag fixed w-max max-w-[calc(100vw-24px)] overflow-auto overscroll-contain tabular-nums outline-none ${overlayLayer.popover} ${bare ? '' : popover} ${className}`}
+      className={`as-anchored-popover no-drag fixed overflow-auto overscroll-contain tabular-nums outline-none ${layer} ${bare ? '' : popover} ${className}`}
       style={{ visibility: 'hidden' }}>
       {children}
     </div>,

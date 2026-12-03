@@ -1,3 +1,4 @@
+import { usePopoverLayer } from '../components/common'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -10,7 +11,7 @@ import { canUseOAuthLogin, getProviderCapabilities } from '@shared/providerCapab
 import { useAppActions, useAppData, useAppLayout } from '../state/AppContext'
 import { useLayer } from '../lib/escStack'
 import { clampAnchoredPopoverPosition } from '../lib/floatingPosition'
-import { ENGINE_TONE, KIND_META } from '../lib/ui'
+import { menuSurface, menuItemCls, ENGINE_TONE, KIND_META } from '../lib/ui'
 import { CliInstallPanel } from '../components/CliInstallPanel'
 import { KindAvatar } from '../components/common'
 import { ChangeKeyModal } from '../components/dialogs'
@@ -388,6 +389,7 @@ function AccountRow({ account: a, cliReady }: { account: ProfileState; cliReady:
 }
 
 function RowMenu({ items }: { items: { label: string; run: () => void; destructive?: boolean; disabled?: boolean }[] }) {
+  const menuLayer = usePopoverLayer('contextMenu')
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<CSSProperties>({})
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -453,7 +455,7 @@ function RowMenu({ items }: { items: { label: string; run: () => void; destructi
           ref={menuRef}
           role="menu"
           style={pos}
-          className="fixed z-[70] w-fit min-w-[180px] max-w-[min(480px,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-xl border border-editor-hairline bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.14)]"
+          className={`${menuSurface} ${menuLayer}`}
         >
           {items.map((it, i) => (
             <div key={it.label}>
@@ -463,7 +465,7 @@ function RowMenu({ items }: { items: { label: string; run: () => void; destructi
                 role="menuitem"
                 title={it.label}
                 disabled={it.disabled}
-                className={`flex h-8 w-full min-w-0 items-center rounded-md px-2.5 text-left text-[13px] disabled:opacity-40 ${it.destructive ? 'text-danger hover:bg-danger-soft' : 'text-ink enabled:hover:bg-accent-solid enabled:hover:text-white'}`}
+                className={menuItemCls(it.destructive)}
                 onClick={() => {
                   setOpen(false)
                   it.run()

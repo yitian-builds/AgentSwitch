@@ -81,7 +81,7 @@ export function ProjectBar({
         </button>
 
         {open && (
-          <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))]">
+          <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} className="as-project-picker">
             {locked ? (
               <>
                 <div className="px-2.5 pt-1 pb-1.5 text-[11.5px] leading-relaxed text-ink-3">{dir ? t('proj.lockedHint') : t('proj.lockedNone')}</div>

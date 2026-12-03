@@ -1,3 +1,4 @@
+import { usePopoverLayer } from './common'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -201,6 +202,7 @@ export function EditorFileTree({
     if (restoreFocus) menu?.trigger.focus({ preventScroll: true })
     setMenu(null)
   }, [menu])
+  const menuLayer = usePopoverLayer('contextMenu')
   useEscape(() => closeMenu(), menu !== null)
 
   useLayoutEffect(() => {
@@ -949,7 +951,7 @@ export function EditorFileTree({
           onClick={() => toggleSearchFile(group.relPath)}
           aria-expanded={!collapsed}
           title={group.relPath}
-          className="no-drag mx-1.5 flex h-[26px] w-[calc(100%-12px)] items-center gap-1.5 rounded-md px-1.5 text-left text-[12px] text-ink transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
+          className="no-drag mx-1.5 flex h-[26px] as-editor-tree-input items-center gap-1.5 rounded-md px-1.5 text-left text-[12px] text-ink transition-colors hover:bg-black/[0.045] dark:hover:bg-white/[0.06]"
         >
           <IconChevronRight
             size={11}
@@ -982,7 +984,7 @@ export function EditorFileTree({
                     onOpenFile(group.path)
                   }
                 }}
-                className="no-drag mx-1.5 flex h-[24px] w-[calc(100%-12px)] items-center gap-2 rounded-md pr-2 pl-5 text-left transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.07]"
+                className="no-drag mx-1.5 flex h-[24px] as-editor-tree-input items-center gap-2 rounded-md pr-2 pl-5 text-left transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.07]"
               >
                 <span className="w-7 shrink-0 text-right font-mono text-[10.5px] text-ink-3 tabular-nums">
                   {match.line}
@@ -1325,7 +1327,7 @@ export function EditorFileTree({
         onResize={onResizeWidth} onReset={onResetWidth} />
       {menu && createPortal(
         <div ref={menuRef} role="menu" aria-label={t('editor.fileActions')} data-editor-panel
-          className={menuSurface}
+          className={`${menuSurface} ${menuLayer}`}
           onContextMenu={(event) => event.preventDefault()}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) closeMenu(false)

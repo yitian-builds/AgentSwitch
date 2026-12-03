@@ -3,9 +3,9 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { AutoApprove, EnvPreview, ProfileConfig, ProfileKind, ProfileState, PtyMode } from '@shared/types'
 import { canUseOAuthLogin, getProviderCapabilities, resolvePermissionMode } from '@shared/providerCapabilities'
 import { KIND_META, btnGhost, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
-import { Modal, ProfileAvatar, Segmented } from './common'
+import { Modal, ModalBody, ModalFooter, ProfileAvatar, Segmented } from './common'
 import { ChangeKeyModal } from './dialogs'
-import { IconFolder, IconX } from './icons'
+import { IconFolder } from './icons'
 import { modelLabel, resolveSpec, withEffort } from '../lib/models'
 import { EffortBar } from './EffortBar'
 import { useModels } from '../state/models'
@@ -147,19 +147,9 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
   const mono = inputCls + ' font-mono text-[13px]'
 
   return (
-    <Modal label={profile.name} onClose={onClose} width={640}>
-      <div className="flex items-center gap-3.5 border-b border-hairline px-7 py-5">
-        <ProfileAvatar profile={profile} size={36} />
-        <div className="min-w-0 flex-1">
-          <div className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{profile.name}</div>
-          <div className="min-w-0 text-[13px] break-words [overflow-wrap:anywhere] text-ink-2">{t('cfg.subtitle', { cli: KIND_META[profile.kind].cli })}{profile.imported ? t('cfg.imported') : ''}</div>
-        </div>
-        <button type="button" className="rounded-full p-1.5 text-ink-3 hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent" onClick={onClose} title={t('common.close')} aria-label={t('common.close')}>
-          <IconX size={16} />
-        </button>
-      </div>
-
-      <div className="space-y-5 px-7 py-6">
+    <Modal label={profile.name} onClose={onClose} size="md" headerLeading={<ProfileAvatar profile={profile} size={26} />}>
+      <ModalBody className="space-y-4">
+        <p className="text-[13px] break-words text-ink-2">{t('cfg.subtitle', { cli: KIND_META[profile.kind].cli })}{profile.imported ? t('cfg.imported') : ''}</p>
         <Field label={t('add.name')}>
           <input className={inputCls} value={form.name} onChange={(e) => set('name', e.target.value)} />
         </Field>
@@ -353,10 +343,9 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
         </div>
 
         {error && <div className="text-[13px] text-danger">{error}</div>}
-      </div>
-
-      <div className="flex items-center justify-between border-t border-hairline px-7 py-4">
-        <div className="flex gap-1">
+      </ModalBody>
+      <ModalFooter>
+        <div className="mr-auto flex gap-1">
           <button className={btnGhost + ' text-danger hover:bg-danger-soft hover:text-danger'} onClick={onDelete}>
             {t('cfg.deleteAccount')}
           </button>
@@ -372,7 +361,7 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
             {saved ? t('common.saved') : t('common.save')}
           </button>
         </div>
-      </div>
+      </ModalFooter>
       {changingKey && <ChangeKeyModal profile={profile} onClose={() => setChangingKey(false)} />}
     </Modal>
   )

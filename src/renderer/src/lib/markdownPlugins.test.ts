@@ -17,6 +17,7 @@ describe('markdownPlugins lazy loaders', () => {
     expect(hasMathDelimiter('inline $x^2$ math')).toBe(true)
   })
 
+  // The first import transforms the plugin graph. This test checks cache behavior, not import speed.
   it('loads and caches syntax highlighting and math plugins on demand', async () => {
     const [hl1, hl2] = await Promise.all([loadHighlightPlugin(), loadHighlightPlugin()])
     expect(typeof hl1).toBe('function')
@@ -28,5 +29,5 @@ describe('markdownPlugins lazy loaders', () => {
     expect(typeof math1.rehypeKatex).toBe('function')
     expect(math1).toBe(math2)
     expect(getCachedMathPlugins()).toBe(math1)
-  })
+  }, 30_000)
 })

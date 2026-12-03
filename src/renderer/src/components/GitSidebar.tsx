@@ -1,3 +1,4 @@
+import { usePopoverLayer } from './common'
 import { menuItemCls, menuSepCls, menuSurface } from '../lib/ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -793,6 +794,7 @@ function SidebarContextMenu({
   onClose: () => void
   onSelect: (id: GitSidebarActionId) => void
 }) {
+  const menuLayer = usePopoverLayer('contextMenu')
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   useEscape(onClose, true)
@@ -890,7 +892,7 @@ function SidebarContextMenu({
         top: pos?.top ?? menu.y,
         visibility: pos ? 'visible' : 'hidden'
       }}
-      className={menuSurface}
+      className={`${menuSurface} ${menuLayer}`}
     >
       {items.map((entry, idx) =>
         entry.kind === 'divider' ? (

@@ -27,10 +27,10 @@ export function PageDialog() {
   if (!which) return null
   return (
     <WorkspaceSheetModal
+      size="lg"
       open={open}
       onClose={close}
       bottomOffset={drawer.open ? drawerHeight : 0}
-      panelClassName="bg-canvas"
       ariaLabel={t(which === 'usage' ? 'usage.title' : 'eng.title')}
     >
       <Suspense fallback={null}>

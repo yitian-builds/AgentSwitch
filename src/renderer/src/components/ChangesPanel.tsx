@@ -1,3 +1,4 @@
+import { usePopoverLayer } from './common'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { FileChange, FileChanges, GitCommitFile, GitStashDetail, GitStashEntry, GitStatus } from '@shared/types'
@@ -13,7 +14,7 @@ import type { ProjectGitTools, RunGit } from '../state/useProjectGit'
 import { gitBranchLabel, gitInput } from './GitBranchMenu'
 import { GitCommandLogDrawer } from './GitCommandLogDrawer'
 import { GitConflictBar, GitConflictList, GitConflictModal } from './GitConflicts'
-import { desktopToolbarButton, gitFileStatusTone, menuItemCls, menuSepCls, menuSurface, overlayLayer, underlineTab } from '../lib/ui'
+import { desktopToolbarButton, gitFileStatusTone, menuItemCls, menuSepCls, menuSurface, underlineTab } from '../lib/ui'
 import { EditorResizeHandle } from './EditorResizeHandle'
 import { FileTypeIcon, FolderIcon } from './FileTypeIcon'
 import { DiffView } from './Process'
@@ -535,6 +536,7 @@ function FileContextMenu({ actions, point, close }: {
   point: { x: number; y: number }
   close: () => void
 }) {
+  const menuLayer = usePopoverLayer('contextMenu')
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   useEscape(close, true)
@@ -561,11 +563,11 @@ function FileContextMenu({ actions, point, close }: {
     return () => { observer.disconnect(); window.removeEventListener('resize', fit) }
   }, [point.x, point.y, actions.length])
   return createPortal(
-    <div className={`fixed inset-0 ${overlayLayer.contextMenu}`} onMouseDown={close} onContextMenu={(e) => { e.preventDefault(); close() }}>
+    <div className={`fixed inset-0 ${menuLayer}`} onMouseDown={close} onContextMenu={(e) => { e.preventDefault(); close() }}>
       <div
         ref={ref}
         role="menu"
-        className={menuSurface}
+        className={`${menuSurface} ${menuLayer}`}
         style={{ left: pos?.left ?? point.x, top: pos?.top ?? point.y, visibility: pos ? 'visible' : 'hidden' }}
         onMouseDown={(e) => e.stopPropagation()}
       >

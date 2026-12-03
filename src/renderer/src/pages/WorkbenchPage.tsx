@@ -24,7 +24,7 @@ import {
 } from '../lib/editorLayout'
 import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, accountBadge, btnPrimary, btnSecondary, desktopToolbarButton, inputCls, menuItemCls, menuSepCls, isReady, isSignedIn, popover } from '../lib/ui'
 import { defaultHint, effectiveModel, modelLabel, resolveSpec, withEffort } from '../lib/models'
-import { KindAvatar, Modal, ProfileAvatar } from '../components/common'
+import { KindAvatar, Modal, ModalBody, ModalFooter, ProfileAvatar } from '../components/common'
 import { AttachmentViewer } from '../components/AttachmentViewer'
 import { attachmentPaths, MissingFile, usePathsExist, type PathExistence } from '../components/FilePreview'
 import { AttachmentBar, attachmentTitle } from '../components/AttachmentBar'
@@ -1314,16 +1314,15 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
         />
       )}
       {git.pullConflict && (
-        <Modal role="alertdialog" label={t('git.errPullConflict')} onClose={git.dismissPullConflict} width={460}>
-          <div className="space-y-3 p-6">
-            <h2 className="text-[16px] font-semibold text-ink">{t('git.errPullConflict')}</h2>
+        <Modal role="alertdialog" label={t('git.errPullConflict')} onClose={git.dismissPullConflict} size="sm">
+          <ModalBody className="space-y-3">
             <p className="text-[13px] text-ink-2">{t('git.pullConflictDetail')}</p>
-            <ul className="max-h-[38vh] space-y-1 overflow-y-auto rounded-lg bg-surface-2 p-3 font-mono text-[12px] text-ink">
+            <ul className="space-y-1 rounded-lg bg-surface-2 p-3 font-mono text-[12px] text-ink">
               {git.pullConflict.files.map((path) => <li key={path} className="break-all whitespace-pre-wrap">{path}</li>)}
             </ul>
-            <div className="flex justify-end"><button type="button" autoFocus className={btnPrimary}
-              onClick={git.dismissPullConflict}>{t('common.close')}</button></div>
-          </div>
+          </ModalBody>
+          <ModalFooter><button type="button" autoFocus className={btnPrimary}
+              onClick={git.dismissPullConflict}>{t('common.close')}</button></ModalFooter>
         </Modal>
       )}
       {history && history.dir === ctx.projectDir && (
@@ -1378,9 +1377,8 @@ function RewindDialog({
   const blockedRestore = restoreFiles && hasUnavailable
 
   return (
-    <Modal label={t('rewind.title')} onClose={onClose} escClose={!loading} closeOnCmdW={!loading}>
-      <div className="p-6">
-        <h2 className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('rewind.title')}</h2>
+    <Modal size="md" showClose={!loading} label={t('rewind.title')} onClose={onClose} escClose={!loading} closeOnCmdW={!loading}>
+      <ModalBody>
         <p className="mt-2 min-w-0 text-[13.5px] leading-relaxed break-words [overflow-wrap:anywhere] text-ink-2">{t('rewind.desc', { n: turnsCount })}</p>
 
         {loading && !plan && !error && (
@@ -1390,7 +1388,7 @@ function RewindDialog({
         )}
 
         {plan && (hasRestorable || hasUnavailable) && (
-          <div className="mt-4 rounded-xl border border-hairline bg-fill/60 p-3.5">
+          <div className="mt-4 rounded-xl bg-surface-2 p-3.5">
             {hasRestorable && (
               <label className="flex cursor-pointer items-start gap-2.5 text-[13px] text-ink">
                 <input
@@ -1416,20 +1414,20 @@ function RewindDialog({
 
         {error && <div className="mt-3 min-w-0 rounded-xl bg-danger-soft px-3 py-2 text-[12.5px] break-words [overflow-wrap:anywhere] text-danger">{error}</div>}
 
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" className={btnSecondary} disabled={loading} onClick={onClose}>
-            {t('common.cancel')}
-          </button>
-          <button
-            type="button"
-            className={btnPrimary}
-            disabled={loading || (!plan && !error) || blockedRestore}
-            onClick={() => onConfirm(hasRestorable && restoreFiles)}
-          >
-            {loading ? <Spinner size={13} /> : t('rewind.confirm')}
-          </button>
-        </div>
-      </div>
+      </ModalBody>
+      <ModalFooter>
+        <button type="button" className={btnSecondary} disabled={loading} onClick={onClose}>
+          {t('common.cancel')}
+        </button>
+        <button
+          type="button"
+          className={btnPrimary}
+          disabled={loading || (!plan && !error) || blockedRestore}
+          onClick={() => onConfirm(hasRestorable && restoreFiles)}
+        >
+          {loading ? <Spinner size={13} /> : t('rewind.confirm')}
+        </button>
+      </ModalFooter>
     </Modal>
   )
 }
@@ -1459,7 +1457,7 @@ function ParticipantsButton({ participants, driverId, onChange }: { participants
       </button>
       {open && (
         <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="bottom-end"
-          className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))]">
+          className="as-account-picker">
           <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t('wb.participantsTitle')}</div>
           {accounts.map((p) => {
             const signedIn = isSignedIn(p)
@@ -1985,7 +1983,7 @@ function DriverPicker({ driver, model, onPick }: { driver: ProfileState | null; 
       </button>
       {open && (
         <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="top-start"
-          className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))]">
+          className="as-account-picker">
           <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t(simple ? 'mode.assistant' : 'wb.driverAccount')}</div>
           {accounts.map((p) => (
             <AccountRow
@@ -2071,7 +2069,7 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
       </button>
       {open && (
         <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="top-start"
-          className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))]">
+          className="as-account-picker">
           <div className="flex items-center gap-2 px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">
             <span className="min-w-0 flex-1 truncate">{t('wb.subModelOf', { name: account.name })}</span>
             <button onClick={refresh} disabled={loading} className="flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-black/[0.05] hover:text-ink disabled:opacity-60" title={t('wb.refetchModels')}>
@@ -3015,17 +3013,17 @@ function Composer({
     }
   }
 
-  const completionSize = expanded ? '[&>div]:max-h-[min(380px,calc(50dvh-4.5rem))]' : ''
+  const completionSize = expanded ? 'as-composer-completion' : ''
   return (
     <div ref={wrap} className={`pointer-events-none relative z-20 flex shrink-0 flex-col px-3.5 pt-2 pb-4 [interpolate-size:allow-keywords] transition-[height] duration-[var(--motion-base)] ease-[var(--ease-out-quint)] motion-reduce:transition-none @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6 ${
-      expanded ? 'h-[clamp(260px,50%,calc(100%-3.5rem))]' : 'h-auto'
+      expanded ? 'as-composer-expanded' : 'h-auto'
     }`}>
       <div className="@container pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[var(--chat-content-max-width)] flex-1 flex-col">
         {notice}
         {queue}
         {slash && slashGroups && (
           <AnchoredPopover anchor={composerSurface} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false}
-            className={'w-[min(660px,calc(100vw-24px))] ' + completionSize}>
+            className={'as-composer-skills ' + completionSize}>
             <QuickSkillsPopover
               uiMode={uiMode}
               advancedOpen={advancedSkills}
@@ -3078,7 +3076,7 @@ function Composer({
         {mention && (
           <AnchoredPopover anchor={composerSurface} onClose={() => setMention(null)} bare keepFocus manageDismissal={false}
             className={'flex flex-wrap items-end gap-2 ' + completionSize}>
-            <div className={popover + ' max-h-[min(400px,calc(100dvh-12rem))] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] overflow-y-auto overscroll-contain'}>
+            <div className={popover + ' as-mention-results w-fit as-mention-picker overflow-y-auto overscroll-contain'}>
               <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">
                 <IconAt size={13} /> {t('wb.inviteModels')} <span className="ml-auto">{t('wb.pickSubHint')}</span>
               </div>
@@ -3117,7 +3115,7 @@ function Composer({
               const hot = opts[mention.subIndex]
               const hotOpt = hot ? (findModel(hot, p.id)?.opt ?? null) : null
               return (
-                <div className={popover + ' flex max-h-[400px] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] flex-col'}>
+                <div className={popover + ' flex max-h-[400px] w-fit as-mention-picker flex-col'}>
                   <div className="px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">{t('wb.subModelsOf', { name: p.name })}</div>
                   <EffortBar reasonix={getProviderCapabilities(p.kind).supportsDisabledEffort} opt={hotOpt} effort={subEffort} onChange={setSubEffort} />
                   <div className="min-h-0 flex-1 overflow-y-auto">

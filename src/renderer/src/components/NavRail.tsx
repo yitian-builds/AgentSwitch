@@ -1,3 +1,4 @@
+import { usePopoverLayer } from './common'
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { HistoryEntry, HistoryThread, ProfileKind } from '@shared/types'
@@ -846,6 +847,7 @@ const MenuClose = createContext<() => void>(() => {})
  * when there is no room below. Layout updates only reposition the menu.
  */
 function RowMenu({ at, onClose, children }: { at: MenuAt; onClose: () => void; children: ReactNode }) {
+  const menuLayer = usePopoverLayer('contextMenu')
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   useEscape(onClose)
@@ -890,7 +892,7 @@ function RowMenu({ at, onClose, children }: { at: MenuAt; onClose: () => void; c
       role="menu"
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation() }}
       style={{ position: 'fixed', left: pos?.left ?? at.x, top: pos?.top ?? at.y, visibility: pos ? 'visible' : 'hidden' }}
-      className={menuSurface}
+      className={`${menuSurface} ${menuLayer}`}
     >
       <MenuClose.Provider value={onClose}>{children}</MenuClose.Provider>
     </div>,

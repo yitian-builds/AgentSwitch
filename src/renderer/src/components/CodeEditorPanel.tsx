@@ -22,7 +22,7 @@ import { EditorLayoutMenu } from './EditorLayoutMenu'
 import { EditorResizeHandle } from './EditorResizeHandle'
 import { EditorImagePreview, fmtBytes } from './EditorImagePreview'
 import { Markdown, MarkdownBase } from './Markdown'
-import { Modal } from './common'
+import { Modal, ModalBody, ModalFooter } from './common'
 import {
   IconAlert,
   IconArrowUp,
@@ -1061,32 +1061,31 @@ function DeveloperEditorPanel({
 
       {/* Unsaved Changes Confirmation Modal */}
       {pendingClose && (
-        <Modal role="alertdialog" label={t('editor.unsavedTitle')} onClose={() => onResolvePendingClose('cancel')} width={420}>
-          <div className="space-y-4 p-6">
+        <Modal role="alertdialog" label={t('editor.unsavedTitle')} onClose={() => onResolvePendingClose('cancel')} size="sm">
+          <ModalBody>
             <div className="space-y-1.5">
-              <h2 className="text-[15px] font-semibold text-ink">{t('editor.unsavedTitle')}</h2>
               <p className="text-[13px] leading-relaxed text-ink-2">
                 {pendingClose.names.length === 1
                   ? t('editor.unsavedSingle', { name: pendingClose.names[0] })
                   : t('editor.unsavedMulti', { n: pendingClose.names.length })}
               </p>
             </div>
-            <div className="flex items-center justify-end gap-2">
-              <button type="button" className={btnSecondary} onClick={() => onResolvePendingClose('cancel')}>
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="h-9 rounded-xl px-3.5 text-[13px] font-medium text-danger transition-colors hover:bg-danger-soft"
-                onClick={() => onResolvePendingClose('discard')}
-              >
-                {t('editor.discardChanges')}
-              </button>
-              <button type="button" autoFocus className={btnPrimary} onClick={() => onResolvePendingClose('save')}>
-                {t('editor.saveAndClose')}
-              </button>
-            </div>
-          </div>
+          </ModalBody>
+          <ModalFooter>
+            <button type="button" className={btnSecondary} onClick={() => onResolvePendingClose('cancel')}>
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              className="h-9 rounded-xl px-3.5 text-[13px] font-medium text-danger transition-colors hover:bg-danger-soft"
+              onClick={() => onResolvePendingClose('discard')}
+            >
+              {t('editor.discardChanges')}
+            </button>
+            <button type="button" autoFocus className={btnPrimary} onClick={() => onResolvePendingClose('save')}>
+              {t('editor.saveAndClose')}
+            </button>
+          </ModalFooter>
         </Modal>
       )}
     </aside>

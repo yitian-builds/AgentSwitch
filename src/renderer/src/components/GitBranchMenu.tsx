@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { GitBranch, GitMutation, GitPullStrategy, GitStatus } from '@shared/types'
-import { desktopToolbarButton, inputCls, menuItemCls, menuSepCls } from '../lib/ui'
+import { POPOVER_WIDTH_CLASSES, desktopToolbarButton, inputCls, menuItemCls, menuSepCls } from '../lib/ui'
 import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import { setSetting, useSettings } from '../state/settings'
@@ -96,7 +96,7 @@ export function GitSyncBar({
           </button>
           {options && (
             <AnchoredPopover anchor={optionsTrigger} placement={compact ? 'bottom-end' : 'top-end'} onClose={() => setOptions(false)}
-              className="min-w-[min(240px,calc(100vw-24px))] space-y-2 text-[12px]">
+              className={POPOVER_WIDTH_CLASSES.compact + ' space-y-2 text-[12px]'}>
               <label className="flex items-center gap-2 px-1 text-ink">
                 <input type="checkbox" checked={gitFetchPrune} onChange={(e) => setSetting('gitFetchPrune', e.target.checked)} />
                 {t('git.fetchPrune')}
@@ -232,7 +232,7 @@ export function GitBranchMenu({
       <span className="sr-only" role="status">{progressLabel}</span>
       {open && (
         <AnchoredPopover anchor={trigger} placement="top-end" onClose={close}
-          className="min-w-[min(280px,calc(100vw-24px))] max-w-[min(560px,calc(100vw-24px))]">
+          className={POPOVER_WIDTH_CLASSES.wide}>
           <label className="flex h-8 min-w-0 items-center gap-1.5 rounded-[8px] border border-(--as-border-hairline) bg-surface-2 px-2.5 transition-colors focus-within:border-(--as-border-strong) focus-within:bg-elevated focus-within:ring-1 focus-within:ring-accent">
             <IconSearch size={13} className="shrink-0 text-ink-3" aria-hidden="true" />
             <input

@@ -4,7 +4,7 @@ import type { AttachmentText } from '@shared/types'
 import type { Attachment } from '../state/chat'
 import { useEscape } from '../lib/escStack'
 import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
-import { modalSurface, overlayLayer } from '../lib/ui'
+import { MODAL_SIZE_CLASSES, modalSurface, overlayLayer } from '../lib/ui'
 import { attachmentImages, attachmentPaths, MissingFile, useImageCandidate } from './FilePreview'
 import { t } from '../state/i18n'
 import { IconExternal, IconFile, IconFolder, IconX } from './icons'
@@ -48,7 +48,7 @@ function ImageView({ a, projectDir, onClose, onRebindProject, revision }: ViewPr
       aria-label={a.name}
       tabIndex={-1}
       onKeyDown={cycleDialogFocus}
-      className="fixed inset-0 z-[80] flex cursor-zoom-out flex-col items-center justify-center gap-3 bg-(--scrim) outline-none"
+      className={`fixed inset-0 ${overlayLayer.modalForeground} flex cursor-zoom-out flex-col items-center justify-center gap-3 bg-(--scrim) outline-none`}
       onClick={onClose}
     >
       {candidate ? (
@@ -106,7 +106,7 @@ function TextView({ a, projectDir, onClose, onRebindProject, revision = 0 }: Vie
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocus(dialogRef, true)
   return (
-    <div className={`fixed inset-0 ${overlayLayer.modal} flex items-center justify-center bg-(--scrim-soft)`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className={`scrim-in fixed inset-0 ${overlayLayer.modalForeground} flex items-center justify-center bg-(--scrim-soft)`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={dialogRef}
         role="dialog"
@@ -114,9 +114,9 @@ function TextView({ a, projectDir, onClose, onRebindProject, revision = 0 }: Vie
         aria-label={a.name}
         tabIndex={-1}
         onKeyDown={cycleDialogFocus}
-        className={`flex max-h-[80vh] w-[760px] max-w-[88vw] flex-col overflow-hidden outline-none ${modalSurface}`}
+        className={`sheet-in flex flex-col overflow-hidden outline-none ${MODAL_SIZE_CLASSES.lg} ${modalSurface}`}
       >
-        <div className="flex items-center gap-2.5 border-b border-hairline px-4 py-3">
+        <div className="flex shrink-0 items-center gap-2.5 border-b border-hairline px-4 py-3">
           <IconFile size={16} className="shrink-0 text-ink-2" />
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[14px] font-medium text-ink">{a.name}</span>

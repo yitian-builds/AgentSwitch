@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import type { FileChange, GitConflictChoice, GitConflictFile, GitInProgressOp, GitResult } from '@shared/types'
-import { btnSecondary } from '../lib/ui'
+import { btnPrimary, btnSecondary } from '../lib/ui'
 import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import type { ProjectGitTools, RunGit } from '../state/useProjectGit'
-import { Modal } from './common'
+import { Modal, ModalBody, ModalFooter } from './common'
 import { IconFile, Spinner } from './icons'
 
 const actions = 'rounded-md px-2 py-1 text-[12px] font-medium hover:bg-black/[0.06] dark:hover:bg-white/[0.07] disabled:opacity-45'
@@ -144,12 +144,9 @@ export function GitConflictModal({ dir, path, run, disabled, onClose }: {
     }
   }
   return (
-    <Modal label={t('git.resolveConflict')} onClose={close} width={780}>
-      <div className="max-w-[94vw] space-y-3 p-5">
-        <header className="space-y-1">
-          <h2 className="text-[16px] font-semibold">{t('git.resolveConflict')}</h2>
-          <p className="break-all font-mono text-[12px] text-ink-2">{path}</p>
-        </header>
+    <Modal label={t('git.resolveConflict')} onClose={close} size="lg">
+      <ModalBody className="space-y-3">
+        <p className="break-all font-mono text-[12px] text-ink-2">{path}</p>
         {!result && <Spinner size={15} />}
         {result && !result.ok && <p role="alert" className="whitespace-pre-wrap break-words text-[12px] text-danger">{result.error}</p>}
         {file && (file.missing || file.binary || file.truncated || file.malformed || !file.hunks.length) &&
@@ -160,8 +157,8 @@ export function GitConflictModal({ dir, path, run, disabled, onClose }: {
             <span className="text-[12px] font-medium">{t('git.conflictAll')}</span>
             <ChoiceButtons disabled={unavailable || !!file.malformed} choose={(choice) => void choose(choice)} />
           </div>
-          <div className="max-h-[48vh] space-y-2 overflow-auto">
-            {file.hunks.map((hunk) => <section key={hunk.index} className="overflow-hidden rounded-lg border border-hairline">
+          <div className="divide-y divide-hairline space-y-2">
+            {file.hunks.map((hunk) => <section key={hunk.index} className="overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-1 px-2 py-1">
                 <h3 className="text-[12px] font-medium">{t('git.conflictLines', { start: hunk.startLine, end: hunk.endLine })}</h3>
                 <ChoiceButtons disabled={unavailable || !!file.malformed} choose={(choice) => void choose(choice, hunk.index)} />
@@ -174,13 +171,13 @@ export function GitConflictModal({ dir, path, run, disabled, onClose }: {
             </section>)}
           </div>
         </>}
-        <footer className="flex flex-wrap items-center gap-2">
+      </ModalBody>
+      <ModalFooter>
           <button type="button" className={btnSecondary} onClick={reload} disabled={unavailable || !result}>{t('common.refresh')}</button>
           <button type="button" className={btnSecondary} onClick={() => void open()} disabled={!file || file.missing || file.nonRegular}>{t('git.openInEditor')}</button>
           <button type="button" className={btnSecondary} onClick={() => void mark()} disabled={!file || unavailable}>{t('git.markResolved')}</button>
-          <button type="button" className={btnSecondary + ' ml-auto'} onClick={close} disabled={checking}>{t('common.close')}</button>
-        </footer>
-      </div>
+          <button type="button" className={btnPrimary} onClick={close} disabled={checking}>{t('common.close')}</button>
+      </ModalFooter>
     </Modal>
   )
 }

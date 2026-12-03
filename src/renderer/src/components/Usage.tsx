@@ -1,11 +1,9 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
+import { AnchoredPopover } from './AnchoredPopover'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { GEMINI_AI_STUDIO_USAGE_URL, KIRO_CONSOLE_URL, type AccountBalance, type AccountUsage, type AccountWindowLogRequest, type AccountWindowLogSummary, type BalanceInfo, type BankedResets, type GeminiKeyCheck, type ModelPrice, type PriceRate, type ProfileId, type ProfileKind, type ProfileState, type QuotaGroup, type QuotaWindow, type RequestLogPage, type UsageTotals } from '@shared/types'
 import { canUseSubscriptionQuota } from '@shared/providerCapabilities'
 import { activeQuotaLimitResetAt, isProfileRateLimited, isQuotaErrorRateLimitedActive, quotaWindowLimitResetAt } from '@shared/rateLimit'
 import { estimateSevenDayUsage, formatSevenDayEstimateTime, type SevenDayEstimate } from '../lib/sevenDayEstimate'
-import { useLayer } from '../lib/escStack'
-import { clampAnchoredPopoverPosition } from '../lib/floatingPosition'
 import {
   clearUsageAccountOrder,
   hasCustomAccountOrder,
@@ -16,7 +14,7 @@ import {
   saveUsageAccountOrder,
   sortAccountsByCustomOrder
 } from '../lib/usageAccountOrder'
-import { ENGINE_TONE, KIND_META, accountBadge, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
+import { POPOVER_WIDTH_CLASSES, ENGINE_TONE, KIND_META, accountBadge, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
 import { useAppActions, useAppData } from '../state/AppContext'
 import { currentLocale, t, tNode } from '../state/i18n'
 import { getSettings, useSettings } from '../state/settings'
@@ -39,7 +37,7 @@ import {
   tokenSum,
   useUsage
 } from '../state/usage'
-import { KindAvatar, Modal, ProfileAvatar } from './common'
+import { KindAvatar, Modal, ModalBody, ModalFooter, ProfileAvatar } from './common'
 import { IconChevronDown, IconEdit, IconExternal, IconGrip, IconPlus, IconRefresh, Spinner } from './icons'
 import { RequestLogView } from './RequestLogView'
 import { SevenDayQuotaDetails } from './SevenDayQuotaDetails'
@@ -369,52 +367,8 @@ export function formatBankedResetCountdown(expiresAt: number, now = Date.now()):
 
 function BankedResetsPopover({ resets, now }: { resets: BankedResets; now: number }) {
   const [open, setOpen] = useState(false)
-  const [position, setPosition] = useState<CSSProperties>({})
   const trigger = useRef<HTMLButtonElement>(null)
-  const panel = useRef<HTMLDivElement>(null)
   const id = useId()
-  const close = useCallback(() => setOpen(false), [])
-  useLayer({ onEsc: close, onClose: close, active: open })
-
-  useLayoutEffect(() => {
-    if (!open || !trigger.current || !panel.current) return
-    const anchor = trigger.current.getBoundingClientRect()
-    const pos = clampAnchoredPopoverPosition({
-      anchor,
-      popoverWidth: panel.current.offsetWidth,
-      popoverHeight: panel.current.scrollHeight,
-      viewportWidth: window.innerWidth,
-      viewportHeight: window.innerHeight,
-      placement: 'bottom-end',
-      gap: 6,
-      margin: 8
-    })
-    setPosition({
-      left: pos.left,
-      top: pos.top,
-      maxHeight: pos.maxHeight
-    })
-  }, [open, resets.items.length])
-
-  useEffect(() => {
-    if (!open) return
-    const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !trigger.current?.contains(event.target) && !panel.current?.contains(event.target)) close()
-    }
-    const scroll = (event: Event) => {
-      if (event.target instanceof Node && panel.current?.contains(event.target)) return
-      close()
-    }
-    document.addEventListener('pointerdown', outside, true)
-    window.addEventListener('resize', close)
-    window.addEventListener('scroll', scroll, true)
-    return () => {
-      document.removeEventListener('pointerdown', outside, true)
-      window.removeEventListener('resize', close)
-      window.removeEventListener('scroll', scroll, true)
-    }
-  }, [open, close])
-
   return (
     <>
       <button
@@ -428,34 +382,29 @@ function BankedResetsPopover({ resets, now }: { resets: BankedResets; now: numbe
         <span>{tNode('usage.bankedResetsPill', { n: <span className="font-semibold tabular-nums">{resets.remainingCount}</span> })}</span>
         <IconChevronDown size={12} className={open ? 'rotate-180' : undefined} />
       </button>
-      {open && createPortal(
-        <div
-          id={id}
-          ref={panel}
-          role="region"
-          aria-labelledby={`${id}-title`}
-          className="fixed z-[70] w-fit min-w-[280px] max-w-[min(560px,calc(100vw-32px))] overflow-y-auto rounded-xl border border-editor-hairline bg-elevated px-3 py-2.5 text-[12px] shadow-[0_12px_32px_rgba(0,0,0,0.16)]"
-          style={position}
-        >
-          <div className="flex items-baseline justify-between gap-2">
-            <span id={`${id}-title`} className="font-semibold text-ink">{t('usage.bankedResetsTitle')}</span>
-            <span className="shrink-0 font-semibold text-ok tabular-nums">{t('usage.bankedResetsRemaining', { n: resets.remainingCount })}</span>
+      {open && (
+        <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="bottom-end" keepFocus
+          className={POPOVER_WIDTH_CLASSES.detail + ' text-[12px]'}>
+          <div id={id} role="region" aria-labelledby={`${id}-title`} className="px-1.5 py-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <span id={`${id}-title`} className="font-semibold text-ink">{t('usage.bankedResetsTitle')}</span>
+              <span className="shrink-0 font-semibold text-ok tabular-nums">{t('usage.bankedResetsRemaining', { n: resets.remainingCount })}</span>
+            </div>
+            {resets.items.length > 0 && (
+              <ul className="mt-1.5 divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+                {resets.items.map((item, i) => (
+                  <li key={`${item.expiresAt}-${i}`} className="flex items-baseline justify-between gap-2 py-1.5 tabular-nums">
+                    <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                      <span className="text-ink-2">{formatBankedResetDate(item.expiresAt, currentLocale())}</span>
+                      <span className="text-[11px] text-ink-3">{formatBankedResetCountdown(item.expiresAt, now)}</span>
+                    </span>
+                    <span className="shrink-0 text-ink-2">{t('usage.bankedResetsCount', { n: item.count })}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
-          {resets.items.length > 0 && (
-            <ul className="mt-1.5 divide-y divide-black/[0.06] dark:divide-white/[0.08]">
-              {resets.items.map((item, i) => (
-                <li key={`${item.expiresAt}-${i}`} className="flex items-baseline justify-between gap-2 py-1.5 tabular-nums">
-                  <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                    <span className="text-ink-2">{formatBankedResetDate(item.expiresAt, currentLocale())}</span>
-                    <span className="text-[11px] text-ink-3">{formatBankedResetCountdown(item.expiresAt, now)}</span>
-                  </span>
-                  <span className="shrink-0 text-ink-2">{t('usage.bankedResetsCount', { n: item.count })}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>,
-        document.body
+        </AnchoredPopover>
       )}
     </>
   )
@@ -1094,9 +1043,8 @@ function CustomPriceModal({ target, onClose }: { target: PriceEditTarget; onClos
 
   const def = target.defaultRate
   return (
-    <Modal label={t('usage.priceEditTitle')} onClose={onClose}>
-      <div className="p-6">
-        <div className="min-w-0 text-[17px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink">{t('usage.priceEditTitle')}</div>
+    <Modal size="md" label={t('usage.priceEditTitle')} onClose={onClose}>
+      <ModalBody>
         <div className="mt-1 min-w-0 text-[12.5px] break-words [overflow-wrap:anywhere] text-ink-3">{t('usage.priceUnitHint')}</div>
 
         <div className="mt-4 space-y-3">
@@ -1180,22 +1128,22 @@ function CustomPriceModal({ target, onClose }: { target: PriceEditTarget; onClos
           {err && <div className="rounded-lg bg-danger-soft px-3 py-2 text-[12px] text-danger">{err}</div>}
         </div>
 
-        <div className="mt-5 flex items-center gap-2">
-          {target.isCustom && (
-            <button type="button" disabled={saving} onClick={() => void reset()} className={btnSecondary + ' mr-auto text-danger hover:text-danger'}>
-              {t('usage.priceReset')}
-            </button>
-          )}
-          <div className="ml-auto flex items-center gap-2">
-            <button type="button" disabled={saving} onClick={onClose} className={btnSecondary}>
-              {t('common.cancel')}
-            </button>
-            <button type="button" disabled={saving} onClick={() => void save()} className={btnPrimary}>
-              {saving ? <Spinner size={13} /> : t('common.save')}
-            </button>
-          </div>
+      </ModalBody>
+      <ModalFooter>
+        {target.isCustom && (
+          <button type="button" disabled={saving} onClick={() => void reset()} className={btnSecondary + ' mr-auto text-danger hover:text-danger'}>
+            {t('usage.priceReset')}
+          </button>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          <button type="button" disabled={saving} onClick={onClose} className={btnSecondary}>
+            {t('common.cancel')}
+          </button>
+          <button type="button" disabled={saving} onClick={() => void save()} className={btnPrimary}>
+            {saving ? <Spinner size={13} /> : t('common.save')}
+          </button>
         </div>
-      </div>
+      </ModalFooter>
     </Modal>
   )
 }

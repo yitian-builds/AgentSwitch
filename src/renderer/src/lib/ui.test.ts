@@ -1,9 +1,15 @@
+import { readFileSync } from 'node:fs'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { KINDS, type ProfileState, type ProfileStatus } from '@shared/types'
 
+vi.mock('react-dom', async (load) => ({ ...await load<typeof import('react-dom')>(), createPortal: (children: unknown) => children }))
+
 vi.mock('../state/i18n', () => ({ t: (key: string) => key }))
 
-import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, accountBadge, isReady, isSignedIn, menuItemCls, menuSurface, modalSurface, overlayLayer, popover } from './ui'
+import { Modal, ModalBody, ModalFooter } from '../components/common'
+import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, MODAL_SIZE_CLASSES, type ModalSize, accountBadge, isReady, isSignedIn, menuItemCls, menuSurface, modalSurface, overlayLayer, popover } from './ui'
 
 function makeProfile(status: ProfileStatus): ProfileState {
   return {
@@ -77,7 +83,7 @@ describe('semantic tones', () => {
 })
 
 it('keeps project overlays opaque and ordered above the inset canvas', () => {
-  expect(overlayLayer).toEqual({ popover: 'z-[60]', contextMenu: 'z-[70]', modal: 'z-[80]', priority: 'z-[90]' })
+  expect(overlayLayer).toEqual({ popover: 'z-[60]', contextMenu: 'z-[70]', modal: 'z-[80]', drawer: 'z-[81]', dockedLogin: 'z-[82]', modalForeground: 'z-[85]', priority: 'z-[90]' })
   for (const surface of [popover, menuSurface, modalSurface]) {
     expect(surface).toContain('bg-elevated')
     expect(surface).toContain('border-(--as-border-strong)')
@@ -85,4 +91,56 @@ it('keeps project overlays opaque and ordered above the inset canvas', () => {
   }
   expect(menuItemCls()).toContain('enabled:hover:bg-(--as-hover-bg)')
   expect(menuItemCls(true)).toContain('text-danger')
+})
+
+describe('shared modal shell', () => {
+  const css = readFileSync(new URL('../index.css', import.meta.url), 'utf8')
+
+  it('uses spaced arithmetic in native viewport sizing rules', () => {
+    const calculations = [...css.matchAll(/calc\(([^()]*)\)/g)].map((match) => match[1])
+    expect(calculations.length).toBeGreaterThan(0)
+    for (const expression of calculations) {
+      expect(expression).toMatch(/^\S+(?: [+-] \S+)+$/)
+    }
+  })
+
+  it.each<[ModalSize, string, string[]]>([
+    ['sm', 'as-modal-sm', [
+      'width: fit-content;',
+      'min-width: min(440px, calc(100vw - 48px));',
+      'max-width: min(620px, calc(100vw - 48px));',
+      'max-height: calc(100vh - 80px);'
+    ]],
+    ['md', 'as-modal-md', ['width: min(640px, calc(100vw - 48px));', 'max-height: calc(100vh - 80px);']],
+    ['lg', 'as-modal-lg', ['width: min(1120px, calc(100vw - 64px));', 'height: min(760px, calc(100vh - 72px));']],
+    ['workbench', 'as-modal-workbench', ['width: min(1840px, calc(100vw - 40px));', 'height: calc(100vh - 48px);']]
+  ])('renders the %s preset with a labelled header and a distinct scroll region', (size, className, declarations) => {
+    expect(MODAL_SIZE_CLASSES[size]).toBe(className)
+    const rule = css.split(`.${className} {`)[1]?.split('}')[0]
+    expect(rule).toBeDefined()
+    for (const declaration of declarations) expect(rule).toContain(declaration)
+    vi.stubGlobal('document', { body: {} })
+    try {
+      const html = renderToStaticMarkup(createElement(Modal, {
+        size,
+        label: 'A settings dialog',
+        ariaLabelledBy: 'example-title',
+        onClose: vi.fn(),
+        children: [
+          createElement(ModalBody, { key: 'body', children: 'Scrollable content' }),
+          createElement(ModalFooter, { key: 'footer', children: 'Actions' })
+        ]
+      }))
+      expect(html).toContain(MODAL_SIZE_CLASSES[size])
+      expect(html.match(/<div[^>]*role="dialog"[^>]*>/)?.[0]).not.toContain('min-w-0')
+      expect(html).toContain('aria-labelledby="example-title"')
+      expect(html).toContain('id="example-title"')
+      expect(html).toContain('aria-label="common.close"')
+      expect(html).toContain('type="button"')
+      expect(html).toMatch(/<header.*<\/header><div[^>]*overflow-y-auto.*<\/div><footer/)
+      expect(html).not.toMatch(/backdrop-(blur|filter)/)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

@@ -1,10 +1,11 @@
-import { btnRow, btnRowPrimary, modalSurface, overlayLayer } from '../lib/ui'
+import { btnRow, btnRowPrimary, MODAL_SIZE_CLASSES, modalSurface, overlayLayer } from '../lib/ui'
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import type { TransferProgressEvent } from '@shared/transfer'
 import { useLayer } from '../lib/escStack'
 import { t } from '../state/i18n'
-import { IconFolder, IconX } from './icons'
+import { ModalBody, ModalFooter, ModalHeader } from './common'
+import { IconFolder } from './icons'
 
 export function TransferProgressModal({ progress, onClose }: { progress: TransferProgressEvent; onClose: () => void }) {
   const { phase, type, current, total, percent, result, error } = progress
@@ -52,17 +53,10 @@ export function TransferProgressModal({ progress, onClose }: { progress: Transfe
               event.clientY < rect.top || event.clientY > rect.bottom) onClose()
         }
       }}
-      className={`no-drag sheet-in fixed inset-0 ${overlayLayer.priority} m-auto w-fit min-w-[min(400px,calc(100vw-48px))] max-w-[min(640px,calc(100vw-48px))] p-0 text-ink backdrop:bg-(--scrim-soft) ${modalSurface}`}
+      className={`no-drag sheet-in fixed inset-0 ${overlayLayer.priority} m-auto flex flex-col overflow-hidden not-open:hidden ${MODAL_SIZE_CLASSES.sm} p-0 text-ink backdrop:bg-(--scrim-soft) ${modalSurface}`}
     >
-      <div className="space-y-4 p-5">
-        <div className="flex items-start justify-between gap-3">
-          <h2 id="transfer-progress-title" autoFocus={running} tabIndex={-1} className="min-w-0 text-[15px] leading-snug font-semibold break-words [overflow-wrap:anywhere] outline-none">{title}</h2>
-          {!running && (
-            <button type="button" onClick={onClose} aria-label={t('common.close')} className="-mt-1 grid size-7 shrink-0 place-items-center rounded-lg text-ink-3 hover:bg-fill hover:text-ink">
-              <IconX size={14} />
-            </button>
-          )}
-        </div>
+      <ModalHeader title={title} id="transfer-progress-title" onClose={running ? undefined : onClose} />
+      <ModalBody className="space-y-4">
         {!failed && (
           <>
             {stage && <div role="status" className="text-[13px] text-ink-2">{stage}</div>}
@@ -89,9 +83,10 @@ export function TransferProgressModal({ progress, onClose }: { progress: Transfe
           <p className="text-[13px] text-ink-2">{t('xfer.exportSkipped', { n: exported.manifest.attachments.skippedCount })}</p>
         )}
         {imported && <p className="text-[13px] text-ink-2">{t('xfer.importSkipped', { n: imported.skippedCount ?? 0 })}</p>}
-        {failed && <p id="transfer-error" role="alert" className="max-h-[35vh] min-w-0 overflow-auto text-[13px] break-words [overflow-wrap:anywhere] text-ink-2 select-text">{error}</p>}
-        {!running && (
-          <div className="flex flex-wrap justify-end gap-2">
+        {failed && <p id="transfer-error" role="alert" className="min-w-0 text-[13px] break-words [overflow-wrap:anywhere] text-ink-2 select-text">{error}</p>}
+      </ModalBody>
+      {!running && (
+        <ModalFooter>
             {exported && (
               <button type="button" onClick={() => void window.agentswitch.sys.showInFolder(exported.path).catch(console.error)} className={btnRow}>
                 <IconFolder size={14} /> {t('common.showInFinder')}
@@ -100,9 +95,8 @@ export function TransferProgressModal({ progress, onClose }: { progress: Transfe
             <button ref={doneButton} type="button" onClick={onClose} className={btnRowPrimary}>
               {success ? t('xfer.done') : t('common.close')}
             </button>
-          </div>
-        )}
-      </div>
+        </ModalFooter>
+      )}
     </dialog>,
     document.body
   )

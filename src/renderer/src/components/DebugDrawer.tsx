@@ -1,3 +1,4 @@
+import { overlayLayer } from '../lib/ui'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { SessionId, SessionInfo } from '@shared/types'
 import { useAppActions, useAppData, useAppDrawer, useAppLayout } from '../state/AppContext'
@@ -186,8 +187,8 @@ export function DebugDrawer({ visibleHeight }: { visibleHeight: string | number 
       className={`dark:dark-scroll absolute inset-x-3 bottom-0 flex flex-col overflow-hidden rounded-t-xl border border-editor-hairline bg-elevated shadow-[0_-12px_40px_rgba(0,0,0,0.14)] ${
         dragging ? '' : 'transition-[transform,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none'
       } ${drawer.open ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'} ${
-        // above the 用量 / 模型引擎 scrim (z-40) so the terminal stays usable; below LoginModal (z-50)
-        page !== 'workbench' ? 'z-[45]' : 'z-30'
+        // Keep the terminal usable above the workspace sheet and below docked login.
+        page !== 'workbench' ? overlayLayer.drawer : 'z-30'
       }`}
       style={{
         height: visibleHeight,

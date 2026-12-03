@@ -1,3 +1,4 @@
+import { usePopoverLayer } from './common'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { GitGraphCommit, GitResetMode } from '@shared/types'
@@ -7,7 +8,7 @@ import { btnPrimary, btnSecondary, menuItemCls, menuSepCls, menuSurface } from '
 import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
 import type { ProjectGitTools, RunGit } from '../state/useProjectGit'
-import { Modal } from './common'
+import { Modal, ModalBody, ModalFooter } from './common'
 import { gitInput } from './GitBranchMenu'
 
 export type GitMenuSelection = { commit: GitGraphCommit; x: number; y: number; trigger: HTMLElement }
@@ -23,6 +24,7 @@ export function GitCommitMenu({ dir, tools, selection, onClose, onBranchForm, on
   onTagForm: () => void
   onCopyHash: (hash: string) => void
 }) {
+  const menuLayer = usePopoverLayer('contextMenu')
   const { confirm, toast } = useAppActions()
   const menu = useRef<HTMLDivElement>(null)
   const { commit, x, y, trigger } = selection
@@ -89,7 +91,7 @@ export function GitCommitMenu({ dir, tools, selection, onClose, onBranchForm, on
   )
   return createPortal(
     <div role="menu" aria-label={t('git.commitActions', { hash: commit.shortHash })} ref={menu}
-      className={menuSurface}
+      className={`${menuSurface} ${menuLayer}`}
       onContextMenu={(event) => event.preventDefault()}
       onKeyDown={(event) => {
         if (event.key === 'Tab') {
@@ -131,20 +133,21 @@ export function GitBranchFromCommitForm({ commit, disabled, run, onClose }: {
 }) {
   const [name, setName] = useState('')
   return (
-    <Modal label={t('git.branchBase', { name: commit.shortHash })} onClose={onClose}>
-      <form className="space-y-3 p-5" onSubmit={async (event) => {
+    <Modal size="sm" label={t('git.branchBase', { name: commit.shortHash })} onClose={onClose}>
+      <form className="flex min-h-0 flex-1 flex-col" onSubmit={async (event) => {
         event.preventDefault()
         if (disabled || !name.trim()) return
         if ((await run({ kind: 'createBranch', name: name.trim(), startPoint: commit.hash })).ok) onClose()
       }}>
-        <h2 className="min-w-0 text-[16px] leading-snug font-semibold break-words [overflow-wrap:anywhere]">{t('git.branchBase', { name: commit.shortHash })}</h2>
-        <label className="block space-y-1 text-[12px] text-ink-2">{t('git.branchName')}
-          <input className={gitInput} value={name} onChange={(event) => setName(event.target.value)} autoFocus required />
-        </label>
-        <div className="flex justify-end gap-2">
+        <ModalBody className="space-y-3">
+          <label className="block space-y-1 text-[12px] text-ink-2">{t('git.branchName')}
+            <input className={gitInput} value={name} onChange={(event) => setName(event.target.value)} autoFocus required />
+          </label>
+        </ModalBody>
+        <ModalFooter>
           <button className={btnSecondary} type="button" onClick={onClose}>{t('common.cancel')}</button>
           <button className={btnPrimary} type="submit" disabled={disabled || !name.trim()}>{t('git.createBranch')}</button>
-        </div>
+        </ModalFooter>
       </form>
     </Modal>
   )

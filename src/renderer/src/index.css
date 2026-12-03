@@ -110,6 +110,7 @@
   --warn-muted: #896221;
   --warn-soft: #fff4e0;
   --danger: #d70015;
+  --as-danger-btn-bg: #a32b3a;
   --danger-soft: #fdecec;
   --info: #0a5fcc;
   --info-soft: #e8f1ff;
@@ -205,6 +206,7 @@
   --warn-muted: #d4a853;
   --warn-soft: rgba(255, 159, 10, 0.14);
   --danger: #ff6961;
+  --as-danger-btn-bg: #a93e4b;
   --danger-soft: rgba(255, 69, 58, 0.16);
   --info: #64a8ff;
   --info-soft: rgba(10, 132, 255, 0.16);
@@ -705,6 +707,89 @@ label {
 
 /* Sheet dialogs scale and fade in on mount, and out before unmount. CSS animations run
    even when the window is in the background, unlike requestAnimationFrame-driven transitions. */
+@layer components {
+  .as-modal-sm {
+    width: fit-content;
+    min-width: min(440px, calc(100vw - 48px));
+    max-width: min(620px, calc(100vw - 48px));
+    max-height: calc(100vh - 80px);
+  }
+
+  .as-modal-md {
+    width: min(640px, calc(100vw - 48px));
+    max-height: calc(100vh - 80px);
+  }
+
+  .as-modal-lg {
+    width: min(1120px, calc(100vw - 64px));
+    height: min(760px, calc(100vh - 72px));
+  }
+
+  .as-modal-workbench {
+    width: min(1840px, calc(100vw - 40px));
+    height: calc(100vh - 48px);
+  }
+
+  .as-anchored-popover {
+    width: max-content;
+    max-width: calc(100vw - 24px);
+  }
+
+  .as-popover-compact { width: min(280px, calc(100vw - 24px)); }
+  .as-popover-detail { width: min(300px, calc(100vw - 24px)); }
+  .as-popover-wide { width: min(320px, calc(100vw - 24px)); }
+
+  .as-menu-width {
+    width: fit-content;
+    min-width: min(180px, calc(100vw - 16px));
+    max-width: min(260px, calc(100vw - 16px));
+  }
+
+  .as-menu-max-h { max-height: calc(100dvh - 16px); }
+
+  .as-project-picker,
+  .as-account-picker {
+    min-width: min(280px, calc(100vw - 24px));
+    max-width: min(560px, calc(100vw - 24px));
+  }
+
+  .as-editor-layout-picker {
+    min-width: min(200px, calc(100vw - 24px));
+    max-width: min(320px, calc(100vw - 24px));
+  }
+
+  .as-file-search-picker {
+    min-width: min(320px, calc(100vw - 24px));
+    max-width: min(560px, calc(100vw - 24px));
+  }
+
+  .as-turn-rail { max-height: min(66%, calc(100% - 24px)); }
+  .as-turn-preview { max-height: calc(100dvh - 24px); }
+  .as-editor-tree-input { width: calc(100% - 12px); }
+
+  .as-toast-stack {
+    width: fit-content;
+    min-width: min(320px, calc(100vw - 40px));
+    max-width: min(460px, calc(100vw - 40px));
+  }
+
+  .as-composer-expanded { height: clamp(260px, 50%, calc(100% - 3.5rem)); }
+  .as-composer-completion > div { max-height: min(380px, calc(50dvh - 4.5rem)); }
+  .as-composer-skills { width: min(660px, calc(100vw - 24px)); }
+
+  .as-skills-panel {
+    height: min(410px, calc(100dvh - 12rem));
+    width: min(660px, 100%, calc(100vw - 32px));
+  }
+
+  .as-mention-picker {
+    min-width: min(280px, calc(100vw - 32px));
+    max-width: min(560px, calc(100vw - 32px));
+  }
+
+  .as-mention-results { max-height: min(400px, calc(100dvh - 12rem)); }
+}
+
 @keyframes sheet-in {
   from { opacity: 0; transform: scale(0.97); }
 }
@@ -717,10 +802,12 @@ label {
 @keyframes scrim-out {
   to { opacity: 0; }
 }
-.sheet-in { animation: sheet-in 150ms ease-out; }
-.sheet-out { animation: sheet-out 150ms ease-in forwards; }
-.scrim-in { animation: scrim-in 150ms ease-out; }
-.scrim-out { animation: scrim-out 150ms ease-in forwards; pointer-events: none; }
+.sheet-in { animation: sheet-in var(--motion-fast) var(--ease-desktop); }
+.sheet-out { animation: sheet-out var(--motion-fast) var(--ease-desktop) forwards; }
+.scrim-in { animation: scrim-in var(--motion-fast) var(--ease-desktop); }
+.native-modal.sheet-in::backdrop { animation: scrim-in var(--motion-fast) var(--ease-desktop); }
+.native-modal.sheet-out::backdrop { animation: scrim-out var(--motion-fast) var(--ease-desktop) forwards; }
+.scrim-out { animation: scrim-out var(--motion-fast) var(--ease-desktop) forwards; pointer-events: none; }
 
 @keyframes composer-control-in {
   from { opacity: 0; }
@@ -778,7 +865,8 @@ label {
   .process-chevron { transform: none; rotate: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .cb-reveal, .sheet-in, .sheet-out, .scrim-in, .scrim-out { animation-duration: 1ms; }
+  .cb-reveal, .scrim-in, .scrim-out, .native-modal::backdrop { animation-duration: 1ms; }
+  .sheet-in, .sheet-out { animation: none; }
   .card-hover, .md-figure img { transition: none; }
   .card-hover:hover, .md-figure:hover img { transform: none; }
 }

@@ -1,6 +1,6 @@
 import { useSettings } from './state/settings'
 import { AppProvider, useAppActions, useAppData, useAppDrawer, useAppLayout, useAppOverlays } from './state/AppContext'
-import { Modal } from './components/common'
+import { Modal, ModalBody, ModalFooter } from './components/common'
 import { EDITOR_CHAT_MIN_H, EDITOR_PANEL_MIN_H, TRAFFIC_LIGHT_SAFE_LEFT_PX } from './lib/editorLayout'
 import { btnPrimary, btnSecondary } from './lib/ui'
 import { IconSidebar } from './components/icons'
@@ -242,15 +242,14 @@ function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> })
 function UnsavedChatDialog() {
   const cancel = () => resolveUnsavedChatClose(false)
   return (
-    <Modal onClose={cancel} width={420} role="alertdialog" ariaLabelledBy="chat-close-title" ariaDescribedBy="chat-close-detail">
-      <div className="p-7">
-        <h2 id="chat-close-title" className="text-[17px] font-semibold text-ink">{t('chat.closeTitle')}</h2>
+    <Modal onClose={cancel} size="sm" label={t('chat.closeTitle')} role="alertdialog" ariaLabelledBy="chat-close-title" ariaDescribedBy="chat-close-detail">
+      <ModalBody>
         <p id="chat-close-detail" className="mt-2 text-[14px] leading-relaxed text-ink-2">{t('chat.closeUnsaved')}</p>
-        <div className="mt-7 flex justify-end gap-2.5">
-          <button autoFocus className={btnSecondary} onClick={cancel}>{t('common.cancel')}</button>
-          <button className={btnPrimary} onClick={() => resolveUnsavedChatClose(true)}>{t('chat.closeAnyway')}</button>
-        </div>
-      </div>
+      </ModalBody>
+      <ModalFooter>
+        <button autoFocus className={btnSecondary} onClick={cancel}>{t('common.cancel')}</button>
+        <button className={btnPrimary} onClick={() => resolveUnsavedChatClose(true)}>{t('chat.closeAnyway')}</button>
+      </ModalFooter>
     </Modal>
   )
 }

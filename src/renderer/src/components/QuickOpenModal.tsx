@@ -1,4 +1,4 @@
-import { modalSurface, overlayLayer } from '../lib/ui'
+import { MODAL_SIZE_CLASSES, modalSurface, overlayLayer } from '../lib/ui'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { joinPosixRelative } from '@shared/fileResolve'
@@ -96,7 +96,7 @@ export function QuickOpenModal({
 
   return createPortal(
     <div
-      className={`no-drag fixed inset-0 ${overlayLayer.priority} flex items-start justify-center bg-(--scrim-soft) px-4 pt-[12vh]`}
+      className={`no-drag fixed inset-0 ${overlayLayer.priority} flex flex-col items-center bg-(--scrim-soft) scrim-in px-4 pt-[12vh] pb-4`}
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
@@ -106,9 +106,9 @@ export function QuickOpenModal({
         aria-label={t('editor.quickOpenTitle')}
         tabIndex={-1}
         onKeyDown={cycleDialogFocus}
-        className={`flex max-h-[60vh] w-[540px] max-w-full flex-col overflow-hidden outline-none ${modalSurface}`}
+        className={`sheet-in flex min-h-0 flex-col overflow-hidden outline-none ${MODAL_SIZE_CLASSES.md} ${modalSurface}`}
       >
-        <div className="flex items-center gap-2.5 border-b border-editor-hairline px-3.5 py-2.5 focus-within:inset-ring-1 focus-within:inset-ring-accent">
+        <div className="flex shrink-0 items-center gap-2.5 border-b border-editor-hairline px-3.5 py-2.5 focus-within:inset-ring-1 focus-within:inset-ring-accent">
           <IconSearch size={15} className="shrink-0 text-ink-3" />
           <input
             data-sheet-autofocus={projectDir ? '' : undefined}
@@ -136,7 +136,7 @@ export function QuickOpenModal({
           <kbd className="rounded-md bg-fill px-1.5 py-0.5 font-mono text-[10.5px] text-ink-3">ESC</kbd>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
           {!projectDir ? (
             <div className="px-3 py-6 text-center text-[13px] text-ink-3">{t('wb.fileSearchNoProject')}</div>
           ) : failed ? (

@@ -744,7 +744,7 @@ export function QuickSkillsPopover({
         event.preventDefault()
         onPick(selected)
       }
-    }} className="@container flex h-[min(410px,calc(100dvh-12rem))] w-[min(660px,100%,calc(100vw-32px))] flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]">
+    }} className="@container flex as-skills-panel flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]">
       {picker && (
         <div className="flex h-9 shrink-0 items-center gap-2 px-3 focus-within:inset-ring-1 focus-within:inset-ring-accent">
           <IconSearch size={14} className="shrink-0 text-ink-3" />
