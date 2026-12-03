@@ -39,9 +39,10 @@ export function buildComposerAddMenuGroups({
 }: ComposerAddMenuOptions): ComposerAddMenuGroup[] {
   const simple = uiMode === 'simple'
   const mediaItems: ComposerAddMenuItem[] = [
-    { id: 'files', labelKey: 'wb.addMenu.files' },
-    { id: 'folders', labelKey: 'wb.addMenu.folders' }
+    { id: 'files', labelKey: 'wb.addMenu.files' }
   ]
+  // + 菜单不区分简介模型，所以始终加入 folders
+  mediaItems.push({ id: 'folders', labelKey: 'wb.addMenu.folders' })
   if (canReadClipboardImage) {
     mediaItems.push({ id: 'clipboardImage', labelKey: 'wb.addMenu.clipboardImage' })
   }
