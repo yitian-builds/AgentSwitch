@@ -934,11 +934,26 @@ function thumbnail(file: File): Promise<string | null> {
   })
 }
 
-export async function toAttachment(file: File, projectDir?: string | null): Promise<Attachment> {
+export async function toAttachment(file: File | { isDirectory: true, path: string }, projectDir?: string | null): Promise<Attachment> {
+  if ("isDirectory" in file) {
+    const relativePath = deriveRelativePath(file.path, projectDir) ?? undefined
+    const name = window.agentswitch.sys.basename ? window.agentswitch.sys.basename(file.path) : file.path.split(/[\\/]/).pop() || file.path
+    return {
+      id: uid(), name, path: file.path, size: 0, isImage: false, isDirectory: true, thumb: null,
+      source: relativePath ? "workspace-file" : "chat-attachment", relativePath
+    }
+  }
   const isImage = file.type.startsWith('image/') || IMAGE_RE.test(file.name)
   const ext = (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg')
   const name = file.name || `pasted-${Date.now()}.${ext}`
   let path = await window.agentswitch.attach.registerFile(file).catch(() => null) || window.agentswitch.sys.pathForFile(file) || null
+  if (path && await window.agentswitch.sys.isDirectory(path)) {
+    const relativePath = deriveRelativePath(path, projectDir) ?? undefined
+    return {
+      id: uid(), name, path, size: 0, isImage: false, isDirectory: true, thumb: null,
+      source: relativePath ? "workspace-file" : "chat-attachment", relativePath
+    }
+  }
   // pasted images live only in memory: stage a real file so the CLIs can read it
   if (!path) path = await window.agentswitch.attach.stage(name, await file.arrayBuffer()).catch(() => null)
   const relativePath = path ? deriveRelativePath(path, projectDir) ?? undefined : undefined

@@ -31,6 +31,7 @@ export interface Attachment {
   path: string | null
   size: number
   isImage: boolean
+  isDirectory?: boolean
   /** Small JPEG data URL for images (≈160px). */
   thumb: string | null
   source?: AttachmentSource

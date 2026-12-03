@@ -963,6 +963,19 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     const err = await shell.openPath(expandHome(p))
     if (err) throw new Error(err)
   })
+  ipcMain.handle(IPC.isDirectory, (_e, p: string) => {
+    try { return statSync(p).isDirectory() } catch { return false }
+  })
+  ipcMain.handle(IPC.pickFolders, async (_e, defaultPath?: string, title?: string) => {
+    const w = getWindow()
+    const opts: Electron.OpenDialogOptions = {
+      title, buttonLabel: t("main.choose"),
+      properties: ["openDirectory", "multiSelections", "showHiddenFiles"],
+      defaultPath: defaultPath ? expandHome(defaultPath) : realHome
+    }
+    const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts)
+    return r.canceled ? [] : r.filePaths
+  })
   ipcMain.handle(IPC.pickDirectory, async (_e, defaultPath?: string, title?: string) => {
     const w = getWindow()
     const opts: Electron.OpenDialogOptions = {

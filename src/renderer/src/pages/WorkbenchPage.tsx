@@ -2834,6 +2834,19 @@ function Composer({
     histRef.current = null
   }
 
+  const addFolders = async () => {
+    const paths = await window.agentswitch.sys.pickFolders()
+    if (!paths || !paths.length) return
+    const ready = await Promise.all(paths.map(path => toAttachment({ isDirectory: true, path }, projectDir)))
+    if (!ready.length) return
+    if (live.current.key !== draftKey) {
+      const draft = composerDraft(draftKey)
+      saveComposerDraft(draftKey, draft?.text ?? "", mergeAttachments(draft?.atts ?? [], ready, projectDir).next, draft?.quote ?? null)
+      return
+    }
+    setAtts((items) => mergeAttachments(items, ready, projectDir).next)
+  }
+
   const addFiles = async (files: File[]) => {
     if (!files.length) return
     const added = await Promise.allSettled(files.slice(0, COMPOSER_ATTACHMENT_LIMIT).map((f) => toAttachment(f, projectDir)))
@@ -3326,6 +3339,7 @@ function Composer({
                 }
               }}
               onPickFiles={() => fileInput.current?.click()}
+              onPickFolders={() => void addFolders()}
               onPasteClipboardImage={() => void pasteClipboardImage()}
               onReferenceFile={() => insertTriggerFromAddMenu('#')}
               onMentionModel={() => insertTriggerFromAddMenu('@')}

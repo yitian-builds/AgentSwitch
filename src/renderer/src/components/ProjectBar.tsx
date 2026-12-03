@@ -1,10 +1,16 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useChat } from '../state/chat'
 import { menuItemCls, menuSepCls } from '../lib/ui'
 import { AnchoredPopover } from './AnchoredPopover'
 import { baseName } from '../lib/fileUrl'
 import { t } from '../state/i18n'
 import { IconCheck, IconChevronDown, IconCopy, IconFolder, IconLock, IconPlus, IconX } from './icons'
+
+const ProjectBarAnchorContext = createContext<RefObject<HTMLElement | null> | null>(null)
+
+export function useProjectBarAnchor() {
+  return useContext(ProjectBarAnchorContext)
+}
 
 /** /Users/name/x -> ~/x (display only). */
 export const tildePath = (p: string) => p.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~')
@@ -53,6 +59,7 @@ export function ProjectBar({
 }) {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const barRef = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const recent = useRecentProjects()
   const close = (fn: () => void) => () => {
@@ -61,7 +68,8 @@ export function ProjectBar({
   }
 
   return (
-    <div className="relative mt-2 flex min-w-0 items-center gap-1 px-2 whitespace-nowrap">
+    <ProjectBarAnchorContext.Provider value={barRef}>
+    <div ref={barRef} className="relative mt-2 flex min-w-0 items-center gap-1 px-2 whitespace-nowrap">
       <div className="min-w-0 flex-1">
         <button ref={trigger} type="button" aria-expanded={open}
           onClick={() => setOpen((o) => !o)}
@@ -150,5 +158,6 @@ export function ProjectBar({
       </div>
       {gitBranch}
     </div>
+    </ProjectBarAnchorContext.Provider>
   )
 }

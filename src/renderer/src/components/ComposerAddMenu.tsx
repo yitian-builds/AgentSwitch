@@ -4,9 +4,9 @@ import type { UiMode } from '../lib/uiMode'
 import { menuSepCls } from '../lib/ui'
 import { t } from '../state/i18n'
 import { AnchoredPopover } from './AnchoredPopover'
-import { IconAt, IconClipboard, IconFile, IconPaperclip, IconPlug, IconPlus, IconSlash } from './icons'
+import { IconAt, IconClipboard, IconFile, IconFolder, IconPaperclip, IconPlug, IconPlus, IconSlash } from './icons'
 
-export type ComposerAddMenuItemId = 'files' | 'clipboardImage' | 'refFile' | 'mention' | 'skills' | 'mcp'
+export type ComposerAddMenuItemId = 'files' | 'folders' | 'clipboardImage' | 'refFile' | 'mention' | 'skills' | 'mcp'
 export type ComposerAddMenuGroupId = 'media' | 'context' | 'capabilities'
 
 export interface ComposerAddMenuItem {
@@ -39,7 +39,8 @@ export function buildComposerAddMenuGroups({
 }: ComposerAddMenuOptions): ComposerAddMenuGroup[] {
   const simple = uiMode === 'simple'
   const mediaItems: ComposerAddMenuItem[] = [
-    { id: 'files', labelKey: 'wb.addMenu.files' }
+    { id: 'files', labelKey: 'wb.addMenu.files' },
+    { id: 'folders', labelKey: 'wb.addMenu.folders' }
   ]
   if (canReadClipboardImage) {
     mediaItems.push({ id: 'clipboardImage', labelKey: 'wb.addMenu.clipboardImage' })
@@ -121,6 +122,8 @@ export function insertComposerTrigger(
 function MenuItemIcon({ id }: { id: ComposerAddMenuItemId }) {
   const cls = 'shrink-0 text-ink-2'
   switch (id) {
+    case 'folders':
+      return <IconFolder size={15} className={cls} aria-hidden="true" />
     case 'files':
       return <IconPaperclip size={15} className={cls} aria-hidden="true" />
     case 'clipboardImage':
@@ -145,6 +148,7 @@ export interface ComposerAddMenuProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onPickFiles: () => void
+  onPickFolders: () => void
   onPasteClipboardImage: () => void
   onReferenceFile: () => void
   onMentionModel: () => void
@@ -162,6 +166,7 @@ export function ComposerAddMenu({
   open,
   onOpenChange,
   onPickFiles,
+  onPickFolders,
   onPasteClipboardImage,
   onReferenceFile,
   onMentionModel,
@@ -199,6 +204,9 @@ export function ComposerAddMenu({
     switch (item.id) {
       case 'files':
         onPickFiles()
+        break
+      case 'folders':
+        onPickFolders()
         break
       case 'clipboardImage':
         onPasteClipboardImage()

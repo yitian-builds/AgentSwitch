@@ -288,6 +288,9 @@ const api = {
     copy: (text: string): Promise<void> => ipcRenderer.invoke(IPC.clipboardWrite, text),
     openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IPC.openExternal, url),
     openPath: (p: string): Promise<void> => ipcRenderer.invoke(IPC.openPath, p),
+    isDirectory: (p: string): Promise<boolean> => ipcRenderer.invoke(IPC.isDirectory, p),
+    pickFolders: (defaultPath?: string, title?: string): Promise<string[]> =>
+      ipcRenderer.invoke(IPC.pickFolders, defaultPath, title),
     pickDirectory: (defaultPath?: string, title?: string): Promise<string | null> =>
       ipcRenderer.invoke(IPC.pickDirectory, defaultPath, title),
     info: (): Promise<AppInfo> => ipcRenderer.invoke(IPC.appInfo),

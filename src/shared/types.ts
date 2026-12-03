@@ -827,6 +827,8 @@ export const IPC = {
   openExternal: 'shell:openExternal',
   openPath: 'shell:openPath',
   pickDirectory: 'dialog:pickDirectory',
+  pickFolders: 'dialog:pickFolders',
+  isDirectory: 'fs:isDirectory',
   pickProject: 'dialog:pickProject',
   showInFolder: 'shell:showInFolder',
   showDataDir: 'shell:showDataDir',

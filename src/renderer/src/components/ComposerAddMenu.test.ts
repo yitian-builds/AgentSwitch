@@ -60,6 +60,7 @@ function makeProps(overrides: Partial<ComposerAddMenuProps> = {}): ComposerAddMe
     open: true,
     onOpenChange: vi.fn(),
     onPickFiles: vi.fn(),
+    onPickFolders: vi.fn(),
     onPasteClipboardImage: vi.fn(),
     onReferenceFile: vi.fn(),
     onMentionModel: vi.fn(),
@@ -99,7 +100,7 @@ describe('ComposerAddMenu grouping & mode visibility', () => {
       showMcp: true
     })
     expect(groups.map((g) => g.id)).toEqual(['media', 'context', 'capabilities'])
-    expect(groups[0].items.map((i) => i.id)).toEqual(['files', 'clipboardImage'])
+    expect(groups[0].items.map((i) => i.id)).toEqual(['files', 'folders', 'clipboardImage'])
     expect(groups[1].items).toEqual([
       { id: 'refFile', labelKey: 'wb.addMenu.refFile', shortcut: '#', disabled: false, disabledTitleKey: undefined },
       { id: 'mention', labelKey: 'wb.addMenu.mention', shortcut: '@' }
@@ -131,7 +132,7 @@ describe('ComposerAddMenu grouping & mode visibility', () => {
       showMcp: true
     })
     expect(groups.flatMap((g) => g.items).map((i) => i.id)).toEqual([
-      'files', 'clipboardImage', 'refFile', 'mention', 'skills'
+      'files', 'folders', 'clipboardImage', 'refFile', 'mention', 'skills'
     ])
     expect(groups.flatMap((g) => g.items).every((i) => i.shortcut === undefined)).toBe(true)
 
@@ -155,7 +156,7 @@ describe('ComposerAddMenu grouping & mode visibility', () => {
     const refItem = groups[1].items.find((i) => i.id === 'refFile')
     expect(refItem?.disabled).toBe(true)
     expect(refItem?.disabledTitleKey).toBe('wb.addMenu.noProject')
-    expect(groups[0].items.map((i) => i.id)).toEqual(['files'])
+    expect(groups[0].items.map((i) => i.id)).toEqual(['files', 'folders'])
     expect(groups[2].items.map((i) => i.id)).toEqual(['skills'])
   })
 })
@@ -264,6 +265,8 @@ describe('ComposerAddMenu interaction, keyboard navigation & SSE scroll keep-ali
     }
     clickItem('files')
     expect(props.onPickFiles).toHaveBeenCalledTimes(1)
+    clickItem('folders')
+    expect(props.onPickFolders).toHaveBeenCalledTimes(1)
     clickItem('refFile')
     expect(props.onReferenceFile).toHaveBeenCalledTimes(1)
     clickItem('mention')
@@ -291,6 +294,8 @@ describe('ComposerAddMenu interaction, keyboard navigation & SSE scroll keep-ali
     }
 
     // Initial active is 'files'; ArrowDown -> 'clipboardImage', ArrowDown -> 'refFile', ArrowDown -> 'mention'
+    dispatchMenuKey('ArrowDown')
+    expect(stateVal).toBe('folders')
     dispatchMenuKey('ArrowDown')
     expect(stateVal).toBe('clipboardImage')
     dispatchMenuKey('ArrowDown')

@@ -797,6 +797,16 @@ label {
     max-height: min(380px, calc(100vh - 220px));
   }
 
+  .as-git-branch-popover {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .as-git-branch-list {
+    max-height: min(260px, calc(100vh - 280px));
+  }
+
   .as-mention-picker {
     min-width: min(280px, 100%);
     max-width: min(560px, 100%);

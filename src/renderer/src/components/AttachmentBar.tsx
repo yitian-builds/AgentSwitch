@@ -3,7 +3,7 @@ import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
 import { t } from '../state/i18n'
 import { attachmentImages, attachmentPaths, MissingFile, useImageCandidate, type PathExistence } from './FilePreview'
 import { FileTypeIcon } from './FileTypeIcon'
-import { IconX } from './icons'
+import { IconX, IconFolder } from './icons'
 
 export function attachmentTitle(a: Attachment): string {
   return (a.source === 'workspace-file' ? a.relativePath : a.path) || a.fallbackPath || a.path || a.name
@@ -32,6 +32,9 @@ export function AttachmentIcon({
         className={compact ? 'size-[18px] shrink-0 rounded-[4px] object-cover' : 'size-7 shrink-0 rounded-md object-cover'}
       />
     )
+  }
+  if (a.isDirectory) {
+    return <div className={`flex shrink-0 items-center justify-center bg-transparent ${compact ? "size-[18px]" : "size-7"}`}><IconFolder size={compact ? 14 : 16} className="text-ink-2" /></div>
   }
   const meta = resolveFileTypeMeta(a.name, a.mimeType)
   return <FileTypeIcon meta={meta} size={compact ? 14 : 16} />
