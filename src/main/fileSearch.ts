@@ -5,6 +5,7 @@ import fuzzysort, { type SnapshotKey } from 'fuzzysort'
 import ignore from 'ignore'
 import type { FileSearchItem, FileSearchRequest, FileSearchResponse } from '@shared/types'
 import { git, gitWorktree, isInside, parseStatus, visitGitRecords } from './gitOps'
+import type { WorkspaceCacheStore } from './workspaceCache'
 
 const TTL_MS = 30_000
 const MAX_FILES = 50_000
@@ -31,6 +32,12 @@ interface CacheEntry {
 }
 
 const indexes = new Map<string, CacheEntry>()
+const backgroundRefreshing = new Set<string>()
+let persistedCacheStore: WorkspaceCacheStore | null = null
+
+export function setFileSearchCacheStore(store: WorkspaceCacheStore | null): void {
+  persistedCacheStore = store
+}
 const slashPath = (path: string) => path.split(sep).join('/')
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
@@ -228,18 +235,27 @@ async function buildIndex(cwd: string): Promise<FileIndex> {
   }
 }
 
-function getIndex(cwd: string, refresh: boolean): Promise<FileIndex> {
-  const cached = indexes.get(cwd)
-  if (cached && (cached.expiresAt === null || (!refresh && cached.expiresAt > Date.now()))) {
-    indexes.delete(cwd)
-    indexes.set(cwd, cached)
-    return cached.index
-  }
+function indexFromItems(defaults: IndexedFile[], truncated: boolean): FileIndex {
+  const names = fuzzysort.snapshot(defaults, { key: 'name' })
+  fuzzysort.go('', names, { limit: 1 })
+  return { defaults, names, truncated }
+}
 
+function persistBuiltIndex(cwd: string, index: FileIndex): void {
+  if (!persistedCacheStore) return
+  void persistedCacheStore.saveFileSearch(cwd, {
+    items: index.defaults,
+    truncated: index.truncated,
+    updatedAt: Date.now()
+  }).catch(() => {})
+}
+
+function startLiveBuild(cwd: string): CacheEntry {
   const entry: CacheEntry = {
     expiresAt: null,
     index: buildIndex(cwd).then((index) => {
       entry.expiresAt = Date.now() + TTL_MS
+      persistBuiltIndex(cwd, index)
       if (indexes.get(cwd) !== entry) return index
       for (const [key, candidate] of indexes) {
         if (indexes.size <= MAX_CACHED_PROJECTS) break
@@ -253,7 +269,57 @@ function getIndex(cwd: string, refresh: boolean): Promise<FileIndex> {
   }
   indexes.delete(cwd)
   indexes.set(cwd, entry)
-  return entry.index
+  return entry
+}
+
+function scheduleSilentRefresh(cwd: string): void {
+  if (backgroundRefreshing.has(cwd)) return
+  backgroundRefreshing.add(cwd)
+  void buildIndex(cwd)
+    .then((index) => {
+      persistBuiltIndex(cwd, index)
+      const freshEntry: CacheEntry = {
+        index: Promise.resolve(index),
+        expiresAt: Date.now() + TTL_MS
+      }
+      indexes.delete(cwd)
+      indexes.set(cwd, freshEntry)
+      for (const [key, candidate] of indexes) {
+        if (indexes.size <= MAX_CACHED_PROJECTS) break
+        if (candidate.expiresAt !== null) indexes.delete(key)
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      backgroundRefreshing.delete(cwd)
+    })
+}
+
+async function getIndex(cwd: string, refresh: boolean): Promise<FileIndex> {
+  const cached = indexes.get(cwd)
+  if (cached && (cached.expiresAt === null || (!refresh && cached.expiresAt > Date.now()))) {
+    indexes.delete(cwd)
+    indexes.set(cwd, cached)
+    return cached.index
+  }
+
+  // SWR fast path: on cold start (no in-memory index yet), hydrate instantly from local persistent cache
+  // and kick off a silent background refresh for subsequent `#` queries.
+  if (!cached && !refresh && persistedCacheStore) {
+    const persisted = await persistedCacheStore.getFileSearch(cwd).catch(() => null)
+    if (persisted && persisted.items.length > 0) {
+      const swrIndex = indexFromItems(persisted.items, persisted.truncated)
+      const swrEntry: CacheEntry = {
+        index: Promise.resolve(swrIndex),
+        expiresAt: Date.now() + TTL_MS
+      }
+      indexes.set(cwd, swrEntry)
+      scheduleSilentRefresh(cwd)
+      return swrIndex
+    }
+  }
+
+  return startLiveBuild(cwd).index
 }
 
 export function invalidateFileIndex(cwd?: string): void {

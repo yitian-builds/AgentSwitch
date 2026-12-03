@@ -3,13 +3,29 @@ export type EditorEol = 'LF' | 'CRLF'
 export type EditorErrorCode =
   | 'OUT_OF_BOUNDS'
   | 'NOT_FOUND'
+  | 'PERMISSION_DENIED'
   | 'NOT_A_FILE'
   | 'FILE_TOO_LARGE'
   | 'BINARY_FILE'
   | 'CONFLICT'
   | 'IO_ERROR'
 
-type EditorFailure = { ok: false; code: EditorErrorCode; message: string }
+type EditorFailure = { ok: false; code: EditorErrorCode; fsCode?: string; message: string }
+
+export interface AdaptiveIoProfile {
+  mode: 'fast' | 'conservative'
+  debounceMs: number
+  concurrency: number
+}
+
+export const IO_FAST_THRESHOLD_MS = 100
+export const IO_SLOW_THRESHOLD_MS = 300
+export const IO_FAST_DEBOUNCE_MS = 150
+export const IO_FAST_CONCURRENCY = 4
+export const IO_CONSERVATIVE_DEBOUNCE_MS = 500
+export const IO_CONSERVATIVE_CONCURRENCY = 2
+export const WORKSPACE_CACHE_ACTIVE_TAB_MAX_BYTES = 512 * 1024
+export const WORKSPACE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
 export type EditorReadRequest = { path: string; workspaceDir?: string | null; allowLarge?: boolean }
 
@@ -29,6 +45,7 @@ export type EditorStatResult =
       tooLarge: boolean
       isBinary: boolean
       language: string
+      ioProfile?: AdaptiveIoProfile
     }
   | (EditorFailure & { size?: number; realPath?: string })
 
@@ -62,8 +79,57 @@ export type EditorListDirRequest = {
 }
 
 export type EditorListDirResult =
-  | { ok: true; dirPath: string; entries: EditorDirEntry[]; truncated?: boolean }
+  | { ok: true; dirPath: string; entries: EditorDirEntry[]; truncated?: boolean; ioProfile?: AdaptiveIoProfile }
   | (EditorFailure & { realPath?: string })
+
+export interface WorkspaceTreeCache {
+  rootRealDir: string | null
+  expandedDirs: string[]
+  entriesByDir: Record<string, EditorDirEntry[]>
+  updatedAt: number
+}
+
+export interface WorkspaceActiveTabCache {
+  path: string
+  realPath: string | null
+  content: string
+  mtimeMs: number
+  size: number
+  eol: EditorEol
+  language: string
+  cursor?: { line: number; col: number }
+  scrollTop?: number
+  updatedAt: number
+}
+
+export interface WorkspaceUnsavedDraftCache {
+  content: string
+  savedContent: string
+  mtimeMs: number
+  size: number
+  eol: EditorEol
+  language: string
+  updatedAt: number
+}
+
+export interface WorkspaceFileSearchCacheItem {
+  relPath: string
+  name: string
+  dir: string
+}
+
+export interface WorkspaceFileSearchCache {
+  items: WorkspaceFileSearchCacheItem[]
+  truncated: boolean
+  updatedAt: number
+}
+
+export interface WorkspaceCacheSnapshot {
+  projectDir: string
+  tree: WorkspaceTreeCache | null
+  activeTab: WorkspaceActiveTabCache | null
+  unsavedDrafts: Record<string, WorkspaceUnsavedDraftCache>
+}
 
 export type EditorFileChangedEvent = {
   path: string
@@ -85,7 +151,7 @@ export type WorkspaceFsChangedEvent = {
   coarse?: boolean
 }
 
-export const WORKSPACE_WATCH_DEBOUNCE_MS = 400
+export const WORKSPACE_WATCH_DEBOUNCE_MS = IO_FAST_DEBOUNCE_MS
 export const EDITOR_FORCE_MAX_BYTES = 10 * 1024 * 1024
 
 export interface WorkspaceSearchRequest {

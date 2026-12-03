@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import type { EditorDirEntry, WorkspaceFsChangedEvent, WorkspaceSearchFileGroup, WorkspaceSearchMatch, WorkspaceSearchResponse } from '@shared/editor'
+import {
+  IO_FAST_CONCURRENCY,
+  type EditorDirEntry,
+  type EditorErrorCode,
+  type WorkspaceFsChangedEvent,
+  type WorkspaceSearchFileGroup,
+  type WorkspaceSearchMatch,
+  type WorkspaceSearchResponse
+} from '@shared/editor'
 import type { FileChange } from '@shared/types'
 import { normalizedFilePathKey } from '@shared/fileResolve'
 import { useEscape } from '../lib/escStack'
@@ -12,15 +20,16 @@ import { t } from '../state/i18n'
 import {
   clearProjectDirty,
   isProjectDirty,
+  markProjectDirty,
   normalizeProjectId,
   runWithConcurrency,
-  TREE_RESCAN_CONCURRENCY,
-  useProjectDirtyVersion
+  useProjectDirtyVersion,
+  useWindowFocused
 } from '../state/workspaceIoGate'
 import { EDITOR_TREE_MIN_W, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorFileTreePosition } from '../lib/editorLayout'
 import { EditorResizeHandle } from './EditorResizeHandle'
 import { FileTypeIcon, FolderIcon } from './FileTypeIcon'
-import { IconChevronRight, IconCopy, IconExternal, IconFolder, IconFolderTree, IconRefresh, IconSearch, IconSidebar, IconX, Spinner } from './icons'
+import { IconAlert, IconChevronRight, IconCopy, IconExternal, IconFolder, IconFolderTree, IconRefresh, IconSearch, IconSidebar, IconX, Spinner } from './icons'
 
 export interface EditorFileTreeProps {
   projectDir: string | null
@@ -46,9 +55,13 @@ export interface EditorFileTreeProps {
 
 type TreeMenu = { entry: EditorDirEntry; x: number; y: number; trigger: HTMLElement }
 type TreeMode = 'all' | 'modified' | 'search'
+type RootLoadStatus = 'idle' | 'loading' | 'loaded' | 'error'
+type SubdirLoadStatus = 'loading' | 'loaded' | 'error'
+type TreeErrorInfo = { code?: EditorErrorCode; fsCode?: string; message: string }
 
 const MAX_SEARCH_RESULTS = 2000
 const SEARCH_DEBOUNCE_MS = 150
+const SLOW_LOAD_HINT_MS = 1500
 
 const rowClass = 'no-drag flex h-[27px] min-w-0 flex-1 items-center gap-1.5 rounded-md pr-1 text-left text-[12.5px]'
 const rowGroup = 'group relative mx-1.5 flex items-center rounded-md'
@@ -76,6 +89,34 @@ type CachedTreeState = {
   entriesByDir: Map<string, EditorDirEntry[]>
   expandedDirs: Set<string>
   rootRealDir: string | null
+  rootStatus: RootLoadStatus
+  isFromCache: boolean
+}
+
+function classifyRootError(err: TreeErrorInfo, projectDir: string): { title: string; desc: string; showPath: boolean } {
+  const isNotFound = err.code === 'NOT_FOUND' || err.fsCode === 'ENOENT' || err.fsCode === 'ENOTDIR'
+  if (isNotFound) {
+    const isRemovableVolume = projectDir.startsWith('/Volumes/')
+    return {
+      title: t('editor.treeErrNotFoundTitle'),
+      desc: t(isRemovableVolume ? 'editor.treeErrNotFoundVolumeHint' : 'editor.treeErrNotFoundDesc'),
+      showPath: true
+    }
+  }
+  const isPermission = err.code === 'PERMISSION_DENIED' || err.fsCode === 'EACCES' || err.fsCode === 'EPERM'
+  if (isPermission) {
+    return {
+      title: t('editor.treeErrPermissionTitle'),
+      desc: t('editor.treeErrPermissionDesc'),
+      showPath: true
+    }
+  }
+  const detail = err.fsCode ? `${err.message} (${err.fsCode})` : err.message
+  return {
+    title: t('editor.treeErrGenericTitle'),
+    desc: detail,
+    showPath: false
+  }
 }
 
 export function EditorFileTree({
@@ -101,11 +142,17 @@ export function EditorFileTree({
 }: EditorFileTreeProps) {
   const { toast } = useAppActions()
   const dirtyVersion = useProjectDirtyVersion(projectDir)
+  const windowFocused = useWindowFocused()
   const [entriesByDir, setEntriesByDir] = useState<Map<string, EditorDirEntry[]>>(() => new Map())
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
-  const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set())
+  const [dirStatusByPath, setDirStatusByPath] = useState<Map<string, SubdirLoadStatus>>(() => new Map())
+  const [dirErrorByPath, setDirErrorByPath] = useState<Map<string, TreeErrorInfo>>(() => new Map())
   const [rootRealDir, setRootRealDir] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [rootStatus, setRootStatus] = useState<RootLoadStatus>('idle')
+  const [isFromCache, setIsFromCache] = useState(false)
+  const [isRevalidating, setIsRevalidating] = useState(false)
+  const [rootError, setRootError] = useState<TreeErrorInfo | null>(null)
+  const [slowLoad, setSlowLoad] = useState(false)
   const [filter, setFilter] = useState('')
   const [mode, setMode] = useState<TreeMode>('all')
   const [menu, setMenu] = useState<TreeMenu | null>(null)
@@ -114,14 +161,24 @@ export function EditorFileTree({
   const abortRef = useRef<AbortController | null>(null)
   const treeCacheRef = useRef(new Map<string, CachedTreeState>())
   const prevProjectDirRef = useRef<string | null | undefined>(undefined)
+  const adaptiveConcurrencyRef = useRef<number>(IO_FAST_CONCURRENCY)
+  const cacheHydrationSeqRef = useRef(0)
+  const [cacheHydratedVersion, setCacheHydratedVersion] = useState(0)
+
   const entriesRef = useRef(entriesByDir)
   entriesRef.current = entriesByDir
   const expandedRef = useRef(expandedDirs)
   expandedRef.current = expandedDirs
   const rootRealDirRef = useRef(rootRealDir)
   rootRealDirRef.current = rootRealDir
+  const rootStatusRef = useRef(rootStatus)
+  rootStatusRef.current = rootStatus
+  const isFromCacheRef = useRef(isFromCache)
+  isFromCacheRef.current = isFromCache
   const panelActiveRef = useRef(panelActive)
   panelActiveRef.current = panelActive
+  const windowFocusedRef = useRef(windowFocused)
+  windowFocusedRef.current = windowFocused
 
   // Global text search state
   const [searchQuery, setSearchQuery] = useState('')
@@ -179,6 +236,16 @@ export function EditorFileTree({
     }
   }, [menu, closeMenu])
 
+  // Show slow-disk hint if initial uncached load takes > 1.5s.
+  useEffect(() => {
+    if (rootStatus !== 'loading') {
+      setSlowLoad(false)
+      return
+    }
+    const timer = window.setTimeout(() => setSlowLoad(true), SLOW_LOAD_HINT_MS)
+    return () => window.clearTimeout(timer)
+  }, [rootStatus])
+
   // Respond to Cmd+Shift+F / Ctrl+Shift+F from WorkbenchPage.
   useEffect(() => {
     if (!searchFocusRequest || searchFocusRequest.seq === lastSearchFocusSeqRef.current) return
@@ -196,7 +263,6 @@ export function EditorFileTree({
     return () => cancelAnimationFrame(raf)
   }, [searchFocusRequest])
 
-  // Focus search input when user clicks the "搜索" tab directly.
   const selectMode = useCallback((nextMode: TreeMode) => {
     setMode(nextMode)
     if (nextMode === 'search') {
@@ -206,7 +272,6 @@ export function EditorFileTree({
     }
   }, [])
 
-  // Debounced workspace text search with stale-request protection.
   const triggerSearch = useCallback(
     (immediate = false) => {
       if (!projectDir) return
@@ -270,7 +335,6 @@ export function EditorFileTree({
     return triggerSearch(false)
   }, [mode, triggerSearch])
 
-  // Cancel any in-flight search on unmount or workspace switch.
   useEffect(() => {
     return () => {
       searchReqIdRef.current += 1
@@ -318,50 +382,112 @@ export function EditorFileTree({
     </button>
   )
 
-  const loadDir = useCallback(async (dirPath: string | null, expectedSeq: number, signal?: AbortSignal) => {
-    if (!projectDir || !panelActiveRef.current || signal?.aborted) return
+  const persistShallowTreeCache = useCallback((dir: string) => {
+    const saveFn = window.agentswitch.editor.saveWorkspaceTreeCache
+    if (typeof saveFn !== 'function') return
+    const rootKeyNow = rootRealDirRef.current ?? dir
+    const expanded = Array.from(expandedRef.current)
+    const allowedKeys = new Set<string>([dir, rootKeyNow, ...expanded])
+    const serialized: Record<string, EditorDirEntry[]> = {}
+    for (const [k, entries] of entriesRef.current) {
+      if (allowedKeys.has(k)) serialized[k] = entries
+    }
+    if (!serialized[rootKeyNow] && !serialized[dir]) return
+    void saveFn(dir, {
+      rootRealDir: rootRealDirRef.current,
+      expandedDirs: expanded,
+      entriesByDir: serialized,
+      updatedAt: Date.now()
+    }).catch(() => {})
+  }, [])
+
+  const loadDir = useCallback(async (
+    dirPath: string | null,
+    expectedSeq: number,
+    signal?: AbortSignal
+  ): Promise<'ok' | 'error' | 'aborted'> => {
+    if (!projectDir || !panelActiveRef.current || signal?.aborted) return 'aborted'
+    const isRoot = !dirPath || dirPath === projectDir || (rootRealDirRef.current !== null && dirPath === rootRealDirRef.current)
     const key = dirPath ?? projectDir
-    setLoadingDirs((prev) => {
-      const next = new Set(prev)
-      next.add(key)
-      return next
-    })
+
+    if (!isRoot) {
+      setDirStatusByPath((prev) => new Map(prev).set(key, 'loading'))
+      setDirErrorByPath((prev) => {
+        if (!prev.has(key)) return prev
+        const next = new Map(prev)
+        next.delete(key)
+        return next
+      })
+    }
+
     try {
       const res = await window.agentswitch.editor.listDir({
         workspaceDir: projectDir,
         dirPath: dirPath ?? undefined
       })
-      if (seqRef.current !== expectedSeq || signal?.aborted || !panelActiveRef.current) return
-      if (!res.ok) {
-        if (!dirPath || dirPath === projectDir) setError(res.message)
-        return
+      if (seqRef.current !== expectedSeq || signal?.aborted || !panelActiveRef.current) {
+        return 'aborted'
       }
-      setError(null)
-      if (!dirPath || dirPath === projectDir) {
+      if (!res.ok) {
+        const errInfo: TreeErrorInfo = { code: res.code, fsCode: res.fsCode, message: res.message }
+        if (isRoot) {
+          setRootError(errInfo)
+          const hasData = entriesRef.current.has(rootRealDirRef.current ?? projectDir) || entriesRef.current.has(projectDir)
+          if (!hasData) {
+            rootStatusRef.current = 'error'
+            setRootStatus('error')
+          }
+        } else {
+          setDirStatusByPath((prev) => new Map(prev).set(key, 'error'))
+          setDirErrorByPath((prev) => new Map(prev).set(key, errInfo))
+        }
+        return 'error'
+      }
+
+      if (res.ioProfile?.concurrency) {
+        adaptiveConcurrencyRef.current = res.ioProfile.concurrency
+      }
+
+      if (isRoot) {
+        setRootError(null)
         rootRealDirRef.current = res.dirPath
         setRootRealDir(res.dirPath)
+      } else {
+        setDirStatusByPath((prev) => new Map(prev).set(key, 'loaded'))
+        if (res.dirPath !== key) {
+          setDirStatusByPath((prev) => new Map(prev).set(res.dirPath, 'loaded'))
+        }
       }
+
       setEntriesByDir((prev) => {
         const next = new Map(prev)
         next.set(res.dirPath, res.entries)
         if (dirPath && dirPath !== res.dirPath) next.set(dirPath, res.entries)
+        if (isRoot && res.dirPath !== projectDir) next.set(projectDir, res.entries)
         entriesRef.current = next
         return next
       })
+      return 'ok'
     } catch (err) {
-      if (seqRef.current !== expectedSeq || signal?.aborted) return
-      if (!dirPath || dirPath === projectDir) {
-        setError(err instanceof Error ? err.message : String(err))
+      if (seqRef.current !== expectedSeq || signal?.aborted || !panelActiveRef.current) {
+        return 'aborted'
       }
-    } finally {
-      if (seqRef.current === expectedSeq) {
-        setLoadingDirs((prev) => {
-          if (!prev.has(key)) return prev
-          const next = new Set(prev)
-          next.delete(key)
-          return next
-        })
+      const errInfo: TreeErrorInfo = {
+        code: 'IO_ERROR',
+        message: err instanceof Error ? err.message : String(err)
       }
+      if (isRoot) {
+        setRootError(errInfo)
+        const hasData = entriesRef.current.has(rootRealDirRef.current ?? projectDir) || entriesRef.current.has(projectDir)
+        if (!hasData) {
+          rootStatusRef.current = 'error'
+          setRootStatus('error')
+        }
+      } else {
+        setDirStatusByPath((prev) => new Map(prev).set(key, 'error'))
+        setDirErrorByPath((prev) => new Map(prev).set(key, errInfo))
+      }
+      return 'error'
     }
   }, [projectDir])
 
@@ -373,35 +499,91 @@ export function EditorFileTree({
     return { seq, signal: controller.signal }
   }, [])
 
-  const rescanExpandedDirs = useCallback(async (dirs: readonly (string | null)[]) => {
+  const rescanDirs = useCallback(async (
+    dirs: readonly (string | null)[],
+    opts: { includesRoot?: boolean; clearDirtyOnSuccess?: boolean } = {}
+  ) => {
     if (!projectDir || !panelActiveRef.current || !dirs.length) return
     const { seq, signal } = startBatch()
+    const hasRootData = entriesRef.current.has(rootRealDirRef.current ?? projectDir) || entriesRef.current.has(projectDir)
+
+    if (opts.includesRoot) {
+      if (!hasRootData) {
+        rootStatusRef.current = 'loading'
+        setRootStatus('loading')
+        setRootError(null)
+      } else {
+        setIsRevalidating(true)
+      }
+    }
+
+    let rootOutcome: 'ok' | 'error' | 'aborted' | null = null
     await runWithConcurrency(
       dirs,
-      TREE_RESCAN_CONCURRENCY,
+      adaptiveConcurrencyRef.current,
       async (dir, runSignal) => {
         if (seqRef.current !== seq || runSignal.aborted) return
-        await loadDir(dir, seq, runSignal)
+        const outcome = await loadDir(dir, seq, runSignal)
+        if (dir === null || dir === projectDir || dir === rootRealDirRef.current) {
+          rootOutcome = outcome
+        }
       },
       signal
     )
-  }, [projectDir, loadDir, startBatch])
+
+    const aborted = seqRef.current !== seq || signal.aborted || !panelActiveRef.current
+    if (aborted) {
+      setIsRevalidating(false)
+      if (opts.includesRoot) {
+        const stillHasData = entriesRef.current.has(rootRealDirRef.current ?? projectDir) || entriesRef.current.has(projectDir)
+        if (!stillHasData) {
+          // Strict Abort recovery: never leave an uncached root stuck in 'loaded' or 'loading'.
+          rootStatusRef.current = 'idle'
+          setRootStatus('idle')
+        } else {
+          markProjectDirty(projectDir)
+        }
+      }
+      return
+    }
+
+    setIsRevalidating(false)
+    if (opts.includesRoot) {
+      if (rootOutcome === 'ok') {
+        rootStatusRef.current = 'loaded'
+        isFromCacheRef.current = false
+        setRootStatus('loaded')
+        setIsFromCache(false)
+        setRootError(null)
+        if (opts.clearDirtyOnSuccess) clearProjectDirty(projectDir)
+        persistShallowTreeCache(projectDir)
+      }
+    } else {
+      persistShallowTreeCache(projectDir)
+    }
+  }, [projectDir, loadDir, startBatch, persistShallowTreeCache])
 
   // Abort in-flight directory scans immediately when panel becomes inactive or unmounts.
   useEffect(() => {
     if (!panelActive) {
+      const wasLoadingUncached = rootStatusRef.current === 'loading' &&
+        (!projectDir || (!entriesRef.current.has(rootRealDirRef.current ?? projectDir) && !entriesRef.current.has(projectDir)))
       abortRef.current?.abort()
       abortRef.current = null
       seqRef.current += 1
-      setLoadingDirs(new Set())
+      setIsRevalidating(false)
+      if (wasLoadingUncached) {
+        rootStatusRef.current = 'idle'
+        setRootStatus('idle')
+      }
     }
     return () => {
       abortRef.current?.abort()
       abortRef.current = null
     }
-  }, [panelActive])
+  }, [panelActive, projectDir])
 
-  // Preserve per-project tree cache on project switch; zero disk I/O if panelActive is false.
+  // Switch project: save outgoing in-memory snapshot, hydrate incoming from memory or local SWR cache (0 project-disk I/O).
   useEffect(() => {
     const prev = prevProjectDirRef.current
     if (prev === projectDir) return
@@ -410,20 +592,26 @@ export function EditorFileTree({
     abortRef.current?.abort()
     abortRef.current = null
     seqRef.current += 1
+    const hydrateSeq = ++cacheHydrationSeqRef.current
 
     if (prev) {
       const prevKey = normalizeProjectId(prev)
-      if (prevKey) {
+      if (prevKey && rootStatusRef.current === 'loaded') {
         treeCacheRef.current.set(prevKey, {
           entriesByDir: entriesRef.current,
           expandedDirs: expandedRef.current,
-          rootRealDir: rootRealDirRef.current
+          rootRealDir: rootRealDirRef.current,
+          rootStatus: 'loaded',
+          isFromCache: isFromCacheRef.current
         })
       }
     }
 
-    setLoadingDirs(new Set())
-    setError(null)
+    setDirStatusByPath(new Map())
+    setDirErrorByPath(new Map())
+    setRootError(null)
+    setIsRevalidating(false)
+    setSlowLoad(false)
     setFilter('')
     setSearchQuery('')
     setSearchResult(null)
@@ -432,58 +620,95 @@ export function EditorFileTree({
     setCollapsedSearchFiles(new Set())
     setMode('all')
     setMenu(null)
+    adaptiveConcurrencyRef.current = IO_FAST_CONCURRENCY
 
     if (!projectDir) {
       entriesRef.current = new Map()
       expandedRef.current = new Set()
       rootRealDirRef.current = null
+      rootStatusRef.current = 'idle'
+      isFromCacheRef.current = false
       setEntriesByDir(new Map())
       setExpandedDirs(new Set())
       setRootRealDir(null)
+      setRootStatus('idle')
+      setIsFromCache(false)
       return
     }
 
     const nextKey = normalizeProjectId(projectDir)
-    const cached = nextKey ? treeCacheRef.current.get(nextKey) : undefined
-    if (cached) {
-      entriesRef.current = cached.entriesByDir
-      expandedRef.current = cached.expandedDirs
-      rootRealDirRef.current = cached.rootRealDir
-      setEntriesByDir(cached.entriesByDir)
-      setExpandedDirs(cached.expandedDirs)
-      setRootRealDir(cached.rootRealDir)
-    } else {
-      entriesRef.current = new Map()
-      expandedRef.current = new Set()
-      rootRealDirRef.current = null
-      setEntriesByDir(new Map())
-      setExpandedDirs(new Set())
-      setRootRealDir(null)
-    }
-  }, [projectDir])
-
-  // When panel is active: load root (1 level) if uncached, or rescan ONLY root + expandedDirs if dirty.
-  useEffect(() => {
-    if (!panelActive || !projectDir) return
-    const rootKeyNow = rootRealDirRef.current ?? projectDir
-    const hasRoot = entriesRef.current.has(rootKeyNow)
-    const dirty = isProjectDirty(projectDir)
-
-    if (!hasRoot) {
-      const dirs: (string | null)[] = [null, ...expandedRef.current]
-      void rescanExpandedDirs(dirs).then(() => {
-        if (panelActiveRef.current) clearProjectDirty(projectDir)
-      })
+    const memCached = nextKey ? treeCacheRef.current.get(nextKey) : undefined
+    if (memCached) {
+      entriesRef.current = memCached.entriesByDir
+      expandedRef.current = memCached.expandedDirs
+      rootRealDirRef.current = memCached.rootRealDir
+      rootStatusRef.current = memCached.rootStatus
+      isFromCacheRef.current = memCached.isFromCache
+      setEntriesByDir(memCached.entriesByDir)
+      setExpandedDirs(memCached.expandedDirs)
+      setRootRealDir(memCached.rootRealDir)
+      setRootStatus(memCached.rootStatus)
+      setIsFromCache(memCached.isFromCache)
       return
     }
 
-    if (dirty) {
-      const dirs: (string | null)[] = [null, ...expandedRef.current]
-      void rescanExpandedDirs(dirs).then(() => {
-        if (panelActiveRef.current) clearProjectDirty(projectDir)
-      })
+    // No in-memory cache yet: start in 'idle' and attempt instant SWR hydration from local app data.
+    entriesRef.current = new Map()
+    expandedRef.current = new Set()
+    rootRealDirRef.current = null
+    rootStatusRef.current = 'idle'
+    isFromCacheRef.current = false
+    setEntriesByDir(new Map())
+    setExpandedDirs(new Set())
+    setRootRealDir(null)
+    setRootStatus('idle')
+    setIsFromCache(false)
+
+    const getCacheFn = window.agentswitch.editor.getWorkspaceCache
+    if (typeof getCacheFn === 'function') {
+      void getCacheFn(projectDir)
+        .then((snapshot) => {
+          if (cacheHydrationSeqRef.current !== hydrateSeq) return
+          if (!snapshot?.tree) return
+          // Do not overwrite if a live disk load already completed!
+          if (rootStatusRef.current === 'loaded' && !isFromCacheRef.current) return
+          const hydratedEntries = new Map<string, EditorDirEntry[]>(Object.entries(snapshot.tree.entriesByDir))
+          const rootKeyHydrated = snapshot.tree.rootRealDir ?? projectDir
+          if (!hydratedEntries.has(rootKeyHydrated) && !hydratedEntries.has(projectDir)) return
+          const hydratedExpanded = new Set<string>(snapshot.tree.expandedDirs)
+          entriesRef.current = hydratedEntries
+          expandedRef.current = hydratedExpanded
+          rootRealDirRef.current = snapshot.tree.rootRealDir
+          rootStatusRef.current = 'loaded'
+          isFromCacheRef.current = true
+          setEntriesByDir(hydratedEntries)
+          setExpandedDirs(hydratedExpanded)
+          setRootRealDir(snapshot.tree.rootRealDir)
+          setRootStatus('loaded')
+          setIsFromCache(true)
+          setCacheHydratedVersion((v) => v + 1)
+        })
+        .catch(() => {})
     }
-  }, [panelActive, projectDir, dirtyVersion, rescanExpandedDirs])
+  }, [projectDir])
+
+  // Strict trigger rule: whenever panelActive is true AND (rootStatus === 'idle' || isFromCache || dirty),
+  // immediately load or silently revalidate root + expandedDirs.
+  useEffect(() => {
+    if (!panelActive || !projectDir) return
+    const needsLoad = rootStatusRef.current === 'idle' || isFromCacheRef.current || isProjectDirty(projectDir)
+    if (!needsLoad) return
+    const dirs: (string | null)[] = [null, ...expandedRef.current]
+    void rescanDirs(dirs, { includesRoot: true, clearDirtyOnSuccess: true })
+  }, [panelActive, projectDir, dirtyVersion, cacheHydratedVersion, rescanDirs])
+
+  // When window regains focus after being blurred while panel is active, coalesce any dirty marks.
+  useEffect(() => {
+    if (!windowFocused || !panelActive || !projectDir) return
+    if (!isProjectDirty(projectDir)) return
+    const dirs: (string | null)[] = [null, ...expandedRef.current]
+    void rescanDirs(dirs, { includesRoot: true, clearDirtyOnSuccess: true })
+  }, [windowFocused, panelActive, projectDir, rescanDirs])
 
   // Incremental refresh on debounced single-active workspace watcher events (expanded parent dirs ONLY).
   useEffect(() => {
@@ -495,19 +720,27 @@ export function EditorFileTree({
       if (!panelActiveRef.current) return
       if (normalizeProjectId(event.workspaceDir) !== normalizeProjectId(projectDir)) return
 
+      // Pause Watcher-triggered UI refreshes while window is unfocused; coalesce on refocus.
+      if (!windowFocusedRef.current) {
+        markProjectDirty(projectDir)
+        return
+      }
+
       if (event.coarse) {
-        void rescanExpandedDirs([null, ...expandedRef.current])
+        void rescanDirs([null, ...expandedRef.current], { includesRoot: true, clearDirtyOnSuccess: true })
         return
       }
 
       const baseRoot = (rootRealDirRef.current ?? event.realWorkspaceDir ?? projectDir).replace(/\/+$/, '')
       const targets: (string | null)[] = []
       const seen = new Set<string>()
+      let includesRoot = false
       for (const relDir of event.changedParentDirs) {
         if (!relDir) {
           if (!seen.has('')) {
             seen.add('')
             targets.push(null)
+            includesRoot = true
           }
           continue
         }
@@ -521,30 +754,42 @@ export function EditorFileTree({
         }
       }
       if (targets.length) {
-        void rescanExpandedDirs(targets)
+        void rescanDirs(targets, { includesRoot, clearDirtyOnSuccess: includesRoot })
       }
     })
-  }, [panelActive, projectDir, rescanExpandedDirs])
+  }, [panelActive, projectDir, rescanDirs])
 
   const refreshTree = useCallback(() => {
     if (!projectDir || !panelActiveRef.current) return
-    void rescanExpandedDirs([null, ...expandedRef.current]).then(() => {
-      if (panelActiveRef.current) clearProjectDirty(projectDir)
+    void rescanDirs([null, ...expandedRef.current], { includesRoot: true, clearDirtyOnSuccess: true })
+  }, [projectDir, rescanDirs])
+
+  const loadSingleSubdir = useCallback((dirPath: string) => {
+    if (!projectDir || !panelActiveRef.current) return
+    const seq = seqRef.current
+    void loadDir(dirPath, seq, abortRef.current?.signal).then((outcome) => {
+      if (outcome === 'ok') persistShallowTreeCache(projectDir)
     })
-  }, [projectDir, rescanExpandedDirs])
+  }, [projectDir, loadDir, persistShallowTreeCache])
 
   const toggleDir = useCallback((dirPath: string) => {
     const next = new Set(expandedRef.current)
-    if (next.has(dirPath)) next.delete(dirPath)
-    else {
+    if (next.has(dirPath)) {
+      next.delete(dirPath)
+      expandedRef.current = next
+      setExpandedDirs(next)
+      if (projectDir) persistShallowTreeCache(projectDir)
+    } else {
       next.add(dirPath)
-      if (panelActiveRef.current && !entriesByDir.has(dirPath) && !loadingDirs.has(dirPath)) {
-        void loadDir(dirPath, seqRef.current, abortRef.current?.signal)
+      expandedRef.current = next
+      setExpandedDirs(next)
+      if (panelActiveRef.current && !entriesRef.current.has(dirPath) && dirStatusByPath.get(dirPath) !== 'loading') {
+        loadSingleSubdir(dirPath)
+      } else if (projectDir) {
+        persistShallowTreeCache(projectDir)
       }
     }
-    expandedRef.current = next
-    setExpandedDirs(next)
-  }, [entriesByDir, loadingDirs, loadDir])
+  }, [projectDir, dirStatusByPath, loadSingleSubdir, persistShallowTreeCache])
 
   const toggleSearchFile = useCallback((relPath: string) => {
     setCollapsedSearchFiles((prev) => {
@@ -556,7 +801,7 @@ export function EditorFileTree({
   }, [])
 
   const rootKey = rootRealDir ?? projectDir ?? ''
-  const rootEntries = rootKey ? (entriesByDir.get(rootKey) ?? []) : []
+  const rootEntries = rootKey ? (entriesByDir.get(rootKey) ?? entriesByDir.get(projectDir ?? '') ?? []) : []
   const query = filter.trim().toLowerCase()
 
   const normActive = activeFilePath ? normalizedFilePathKey(activeFilePath) : null
@@ -619,7 +864,10 @@ export function EditorFileTree({
       if (entry.isDirectory) {
         const cycle = parents.includes(entry.path)
         const expanded = !cycle && (expandedDirs.has(entry.path) || (!!query && entriesByDir.has(entry.path)))
-        const loading = loadingDirs.has(entry.path)
+        const subStatus = dirStatusByPath.get(entry.path)
+        const subError = dirErrorByPath.get(entry.path)
+        const loading = subStatus === 'loading'
+        const hasLoadedChildren = entriesByDir.has(entry.path)
         const children = entriesByDir.get(entry.path) ?? []
         const hasChanges = dirHasGitChange.has(entry.relPath)
         return (
@@ -648,11 +896,34 @@ export function EditorFileTree({
               </button>
               {menuButton(entry)}
             </div>
-            {expanded && children.length > 0 && (
+            {expanded && (
               <div className="relative">
                 <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 w-px bg-black/[0.06] dark:bg-white/[0.06]"
                   style={{ left: 16 + depth * 14 }} />
-                {renderNodes(children, [...parents, entry.path])}
+                {subStatus === 'error' && subError ? (
+                  <div
+                    className="mx-1.5 flex items-center gap-1.5 py-1 pr-2 text-[11px] text-danger"
+                    style={{ paddingLeft: 23 + depth * 14 }}
+                  >
+                    <span className="min-w-0 flex-1 truncate" title={subError.message}>{subError.message}</span>
+                    <button
+                      type="button"
+                      onClick={() => loadSingleSubdir(entry.path)}
+                      className="no-drag shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-ink-2 hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
+                    >
+                      {t('editor.treeRetry')}
+                    </button>
+                  </div>
+                ) : children.length > 0 ? (
+                  renderNodes(children, [...parents, entry.path])
+                ) : !loading && (subStatus === 'loaded' || hasLoadedChildren) ? (
+                  <div
+                    className="py-1 text-[11px] text-ink-3"
+                    style={{ paddingLeft: 23 + depth * 14 }}
+                  >
+                    {t('editor.treeEmptyDir')}
+                  </div>
+                ) : null}
               </div>
             )}
           </div>
@@ -722,9 +993,11 @@ export function EditorFileTree({
     )
   }
 
-  const rootLoading = !!projectDir && loadingDirs.has(projectDir) && rootEntries.length === 0
   const modifiedFiles = mode === 'modified' ? changedFiles.filter((file) => file.path.toLowerCase().includes(query)) : []
   const hasCustomFilters = !useDefaultExcludes || includeGlobs.trim().length > 0 || excludeGlobs.trim().length > 0
+  const hasRootEntries = entriesByDir.has(rootKey) || (!!projectDir && entriesByDir.has(projectDir))
+  const showReadonlyCacheBanner = !!rootError && hasRootEntries
+  const classifiedRootError = rootError && projectDir ? classifyRootError(rootError, projectDir) : null
 
   const compact = width < EDITOR_TREE_MIN_W
   const toolbarActions = (
@@ -735,7 +1008,7 @@ export function EditorFileTree({
           else if (mode === 'all') refreshTree()
           onRefreshChangedFiles()
         }}>
-        <IconRefresh size={13} />
+        {isRevalidating ? <Spinner size={12} /> : <IconRefresh size={13} />}
       </button>
       <button type="button" className={toolbarButton} title={`${t('editor.treeHide')} (⌘B)`}
         aria-label={t('editor.treeHide')} onClick={onHideTree}>
@@ -961,6 +1234,21 @@ export function EditorFileTree({
         </div>
       )}
 
+      {/* Non-blocking readonly cache fallback banner when revalidation fails but cached snapshot exists */}
+      {mode === 'all' && showReadonlyCacheBanner && (
+        <div className="mx-2 mb-1.5 flex items-start gap-1.5 rounded-md bg-warn-soft px-2 py-1.5 text-[11px] leading-snug text-warn">
+          <IconAlert size={13} className="mt-0.5 shrink-0" />
+          <span className="min-w-0 flex-1">{t('editor.treeCacheReadonlyBanner')}</span>
+          <button
+            type="button"
+            onClick={refreshTree}
+            className="no-drag shrink-0 rounded bg-editor-canvas px-1.5 py-0.5 text-[10.5px] font-medium text-ink shadow-[0_0_0_1px_var(--editor-hairline)] hover:bg-editor-chrome"
+          >
+            {t('editor.treeRetry')}
+          </button>
+        </div>
+      )}
+
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden py-1">
         {!projectDir ? (
@@ -992,14 +1280,36 @@ export function EditorFileTree({
               {t(query && changedFiles.length ? 'editor.treeNoMatches' : 'editor.treeModifiedEmpty')}
             </div>
           )
-        ) : rootLoading ? (
-          <div className="flex items-center justify-center gap-1.5 py-6 text-[11.5px] text-ink-3">
-            <Spinner size={12} />
-            <span>{t('ext.loading')}</span>
+        ) : rootStatus === 'error' && classifiedRootError && !hasRootEntries ? (
+          <div className="flex flex-col items-center gap-2 px-3 py-6 text-center">
+            <IconAlert size={16} className="text-danger" />
+            <div className="text-[12px] font-medium text-ink">{classifiedRootError.title}</div>
+            <div className="text-[11px] leading-relaxed text-ink-3">{classifiedRootError.desc}</div>
+            {classifiedRootError.showPath && (
+              <div className="max-w-full truncate rounded bg-black/[0.04] px-2 py-0.5 font-mono text-[10.5px] text-ink-2 dark:bg-white/[0.06]" title={projectDir}>
+                {projectDir}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={refreshTree}
+              className="no-drag mt-1 inline-flex items-center gap-1 rounded-md bg-editor-canvas px-2.5 py-1 text-[11.5px] font-medium text-ink shadow-[0_0_0_1px_var(--editor-hairline)] hover:bg-fill"
+            >
+              <IconRefresh size={11} />
+              {t('editor.treeRetry')}
+            </button>
           </div>
-        ) : error ? (
-          <div className="px-2.5 py-4 text-[11.5px] text-danger">{error}</div>
-        ) : rootEntries.length === 0 ? (
+        ) : (rootStatus === 'idle' || rootStatus === 'loading') && !hasRootEntries ? (
+          <div className="flex flex-col items-center justify-center gap-1.5 px-3 py-6 text-center text-[11.5px] text-ink-3">
+            <div className="flex items-center gap-1.5">
+              <Spinner size={12} />
+              <span>{t('editor.treeLoading')}</span>
+            </div>
+            {slowLoad && (
+              <span className="text-[10.5px] leading-snug text-ink-3/80">{t('editor.treeLoadingSlow')}</span>
+            )}
+          </div>
+        ) : rootStatus === 'loaded' && rootEntries.length === 0 && !rootError ? (
           <div className="px-2.5 py-6 text-center text-[11.5px] text-ink-3">{t('editor.treeEmpty')}</div>
         ) : (
           renderNodes(rootEntries, [])

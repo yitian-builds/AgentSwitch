@@ -109,11 +109,13 @@ import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from
 import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind, setKiroModelsListener } from './models'
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
 import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags } from './gitOps'
-import { invalidateFileIndex, searchProjectFiles } from './fileSearch'
+import { invalidateFileIndex, searchProjectFiles, setFileSearchCacheStore } from './fileSearch'
 import { allowFile, allowRoot, attachmentsDir, fileAccessSnapshot, isAllowedEditorAttachment, isAllowedEditorWorkspace, isAllowedPath } from './fileProtocol'
 import { EditorFileWatcher, WorkspaceSingleWatcher, listEditorDir, readEditorFile, resolveAuthorizedEditorPath, saveEditorFile, statEditorFile } from './editorFiles'
+import { IoLatencyObserver } from './ioLatency'
+import { WorkspaceCacheStore } from './workspaceCache'
 import { WorkspaceTextSearcher } from './workspaceSearch'
-import type { EditorActionResult, EditorListDirRequest, EditorReadRequest, EditorSaveRequest, EditorStatRequest, EditorWatchRequest, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceWatchRequest } from '@shared/editor'
+import type { EditorActionResult, EditorListDirRequest, EditorReadRequest, EditorSaveRequest, EditorStatRequest, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
 import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { basename, isAbsolute, join, sep } from 'node:path'
@@ -534,13 +536,18 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   ipcMain.handle(IPC.ptySessions, () => ptys.list(sessionLabel))
   ipcMain.handle(IPC.filesSearch, (_e, request: FileSearchRequest) => searchProjectFiles(request))
 
+  const workspaceCache = new WorkspaceCacheStore(app.getPath('userData'))
+  void workspaceCache.pruneExpired().catch(() => {})
+  setFileSearchCacheStore(workspaceCache)
+  const ioLatency = new IoLatencyObserver()
   const editorWatcher = new EditorFileWatcher((event) => send(IPC.editorFileChanged, event))
   const workspaceWatcher = new WorkspaceSingleWatcher((event) => send(IPC.editorWorkspaceChanged, event))
   const editorOptions = {
     isExtraAllowed: isAllowedEditorAttachment,
     isWorkspaceAllowed: isAllowedEditorWorkspace,
     watcher: editorWatcher,
-    workspaceWatcher
+    workspaceWatcher,
+    ioLatency
   }
   const resolveEditorRequest = (req: EditorWatchRequest) =>
     resolveAuthorizedEditorPath(req?.path, req?.workspaceDir, editorOptions.isExtraAllowed, editorOptions.isWorkspaceAllowed)
@@ -550,6 +557,21 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   ipcMain.handle(IPC.editorReadFile, (_e, req: EditorReadRequest) => readEditorFile(req, editorOptions))
   ipcMain.handle(IPC.editorStatFile, (_e, req: EditorStatRequest) => statEditorFile(req, editorOptions))
   ipcMain.handle(IPC.editorSaveFile, (_e, req: EditorSaveRequest) => saveEditorFile(req, editorOptions))
+  ipcMain.handle(IPC.editorCacheGet, (_e, workspaceDir: unknown) =>
+    typeof workspaceDir === 'string' && workspaceDir.trim() ? workspaceCache.getSnapshot(workspaceDir) : null)
+  ipcMain.handle(IPC.editorCacheSaveTree, (_e, workspaceDir: unknown, tree: WorkspaceTreeCache) => {
+    if (typeof workspaceDir !== 'string' || !workspaceDir.trim() || !tree) return
+    return workspaceCache.saveTree(workspaceDir, tree)
+  })
+  ipcMain.handle(IPC.editorCacheSaveEditor, (
+    _e,
+    workspaceDir: unknown,
+    activeTab: WorkspaceActiveTabCache | null,
+    unsavedDrafts: Record<string, WorkspaceUnsavedDraftCache>
+  ) => {
+    if (typeof workspaceDir !== 'string' || !workspaceDir.trim()) return
+    return workspaceCache.saveEditor(workspaceDir, activeTab ?? null, unsavedDrafts ?? {})
+  })
   ipcMain.handle(IPC.editorWatchFile, async (e, req: EditorWatchRequest): Promise<EditorActionResult> => {
     const path = req?.path
     const request = Symbol()
@@ -578,6 +600,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     if (e.sender.isDestroyed() || getWindow()?.webContents !== e.sender) {
       return { ok: false, code: 'IO_ERROR', message: 'Watch request was cancelled' }
     }
+    workspaceWatcher.setDebounceMs(ioLatency.getProfile(workspaceDir).debounceMs)
     const result = await workspaceWatcher.subscribe(workspaceDir, generationId, editorOptions.isWorkspaceAllowed)
     if (latestWorkspaceWatchGen !== generationId || e.sender.isDestroyed() || getWindow()?.webContents !== e.sender) {
       workspaceWatcher.unsubscribe(generationId)

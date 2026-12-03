@@ -2,7 +2,7 @@ import type { AppInstallRestriction, AppUpdateState } from '@shared/appUpdate'
 import type { CheckpointChoice, CheckpointResult, RewindCheckResult, RewindExecuteResult, TurnCheckpoint } from '@shared/checkpoints'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { ChatChanges, OpenChats } from '@shared/chat'
-import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceWatchRequest } from '@shared/editor'
+import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceCacheSnapshot, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
 import type { CommitImportRequest, CommitImportResult, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
 import {
@@ -250,7 +250,10 @@ const api = {
     openExternal: (req: EditorWatchRequest): Promise<EditorActionResult> => ipcRenderer.invoke(IPC.editorOpenExternal, req),
     listDir: (req: EditorListDirRequest): Promise<EditorListDirResult> => ipcRenderer.invoke(IPC.editorListDir, req),
     searchText: (req: WorkspaceSearchRequest): Promise<WorkspaceSearchResult> => ipcRenderer.invoke(IPC.editorSearchText, req),
-    cancelSearchText: (): Promise<void> => ipcRenderer.invoke(IPC.editorCancelSearchText)
+    cancelSearchText: (): Promise<void> => ipcRenderer.invoke(IPC.editorCancelSearchText),
+    getWorkspaceCache: (workspaceDir: string): Promise<WorkspaceCacheSnapshot | null> => ipcRenderer.invoke(IPC.editorCacheGet, workspaceDir),
+    saveWorkspaceTreeCache: (workspaceDir: string, tree: WorkspaceTreeCache): Promise<void> => ipcRenderer.invoke(IPC.editorCacheSaveTree, workspaceDir, tree),
+    saveWorkspaceEditorCache: (workspaceDir: string, activeTab: WorkspaceActiveTabCache | null, unsavedDrafts: Record<string, WorkspaceUnsavedDraftCache>): Promise<void> => ipcRenderer.invoke(IPC.editorCacheSaveEditor, workspaceDir, activeTab, unsavedDrafts)
   },
   git: {
     /** Changed files of a project folder (read-only git status / diff). */

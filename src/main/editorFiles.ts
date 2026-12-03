@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { constants, lstatSync, watch, type FSWatcher, type Stats } from 'node:fs'
 import { lstat, open, readdir, readFile, realpath, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { performance } from 'node:perf_hooks'
 import ignore from 'ignore'
 import {
   EDITOR_FORCE_MAX_BYTES,
@@ -9,6 +10,7 @@ import {
   WORKSPACE_WATCH_DEBOUNCE_MS,
   detectEditorLanguage,
   isKnownBinaryPath,
+  type AdaptiveIoProfile,
   type EditorActionResult,
   type EditorDirEntry,
   type EditorEol,
@@ -25,6 +27,7 @@ import {
   type WorkspaceFsChangedEvent
 } from '@shared/editor'
 import { isAllowedPath } from './fileProtocol'
+import type { IoLatencyObserver } from './ioLatency'
 
 type PathCheck = (realPath: string) => boolean
 type EditorFailure = Extract<EditorActionResult, { ok: false }> & { size?: number }
@@ -34,9 +37,11 @@ type EditorFileOptions = {
   isWorkspaceAllowed?: PathCheck
   watcher?: EditorFileWatcher
   workspaceWatcher?: WorkspaceSingleWatcher
+  ioLatency?: IoLatencyObserver
 }
 
-const failure = (code: EditorErrorCode, message: string): EditorFailure => ({ ok: false, code, message })
+const failure = (code: EditorErrorCode, message: string, fsCode?: string): EditorFailure =>
+  ({ ok: false, code, ...(fsCode ? { fsCode } : {}), message })
 const outside = (): EditorFailure => failure('OUT_OF_BOUNDS', 'File is outside the authorized workspace')
 const notFile = (): EditorFailure => failure('NOT_A_FILE', 'Path is not a regular file')
 const tooLarge = (): EditorFailure => failure('FILE_TOO_LARGE', 'File exceeds the editor size limit')
@@ -53,9 +58,19 @@ class EditorFileError extends Error {
 function fileError(error: unknown): EditorFailure {
   if (error instanceof EditorFileError) return error.result
   const code = (error as NodeJS.ErrnoException | null)?.code
-  if (code === 'ENOENT' || code === 'ENOTDIR') return failure('NOT_FOUND', 'File does not exist')
+  if (code === 'ENOENT' || code === 'ENOTDIR') return failure('NOT_FOUND', 'File does not exist', code)
   if (code === 'ELOOP') return outside()
-  return failure('IO_ERROR', 'File operation failed')
+  return failure('IO_ERROR', error instanceof Error ? error.message : 'File operation failed', typeof code === 'string' ? code : undefined)
+}
+
+function recordIoLatency(opts: EditorFileOptions, workspaceDir: string | null | undefined, startMs: number): AdaptiveIoProfile | undefined {
+  if (!opts.ioLatency || !workspaceDir) return undefined
+  const profile = opts.ioLatency.record(workspaceDir, Math.max(0, performance.now() - startMs))
+  const activeDir = opts.workspaceWatcher?.activeWorkspaceDir
+  if (activeDir && activeDir.replace(/\\/g, '/').replace(/\/+$/, '') === workspaceDir.replace(/\\/g, '/').replace(/\/+$/, '')) {
+    opts.workspaceWatcher?.setDebounceMs(profile.debounceMs)
+  }
+  return profile
 }
 
 function absolutePath(value: unknown): value is string {
@@ -135,11 +150,13 @@ async function readTextFile(realPath: string, maxBytes = EDITOR_MAX_BYTES): Prom
 }
 
 export async function statEditorFile(req: EditorStatRequest, opts: EditorFileOptions = {}): Promise<EditorStatResult> {
+  const startedAt = performance.now()
   const resolved = await resolveAuthorizedEditorPath(req?.path, req?.workspaceDir, opts.isExtraAllowed, opts.isWorkspaceAllowed)
   if (!resolved.ok) return resolved
   const { realPath } = resolved
   try {
     const st = await statCanonicalFile(realPath)
+    const ioProfile = recordIoLatency(opts, req?.workspaceDir, startedAt)
     return {
       ok: true,
       path: req.path,
@@ -148,7 +165,8 @@ export async function statEditorFile(req: EditorStatRequest, opts: EditorFileOpt
       size: st.size,
       tooLarge: st.size > EDITOR_MAX_BYTES,
       isBinary: isKnownBinaryPath(realPath),
-      language: detectEditorLanguage(realPath)
+      language: detectEditorLanguage(realPath),
+      ...(ioProfile && { ioProfile })
     }
   } catch (error) {
     return fileError(error)
@@ -361,9 +379,17 @@ export class WorkspaceSingleWatcher {
 
   constructor(
     private readonly onChange: (event: WorkspaceFsChangedEvent) => void,
-    private readonly debounceMs = WORKSPACE_WATCH_DEBOUNCE_MS,
+    private debounceMs = WORKSPACE_WATCH_DEBOUNCE_MS,
     private readonly watchFactory: typeof watch = watch
   ) {}
+
+  setDebounceMs(ms: number): void {
+    if (Number.isFinite(ms) && ms > 0) this.debounceMs = ms
+  }
+
+  getDebounceMs(): number {
+    return this.debounceMs
+  }
 
   get activeWorkspaceDir(): string | null {
     return this.active?.workspaceDir ?? null
@@ -550,6 +576,7 @@ export async function listEditorDir(req: EditorListDirRequest, opts: EditorFileO
   if (!absolutePath(req?.workspaceDir)) return outside()
   const target = req.dirPath ?? req.workspaceDir
   if (!absolutePath(target)) return outside()
+  const startedAt = performance.now()
   try {
     const root = await realpath(req.workspaceDir)
     if (opts.isWorkspaceAllowed && !opts.isWorkspaceAllowed(root)) return outside()
@@ -594,11 +621,13 @@ export async function listEditorDir(req: EditorListDirRequest, opts: EditorFileO
 
     entries.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || naturalCollator.compare(a.name, b.name))
     const truncated = entries.length > MAX_DIR_ENTRIES
+    const ioProfile = recordIoLatency(opts, req.workspaceDir, startedAt)
     return {
       ok: true,
       dirPath: realDir,
       entries: truncated ? entries.slice(0, MAX_DIR_ENTRIES) : entries,
-      ...(truncated && { truncated: true })
+      ...(truncated && { truncated: true }),
+      ...(ioProfile && { ioProfile })
     }
   } catch (error) {
     return fileError(error)

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 
-export const TREE_RESCAN_CONCURRENCY = 3
+export const TREE_RESCAN_CONCURRENCY = 4
 export const MAX_LOADED_CLEAN_TABS = 10
 const MAX_DIRTY_PATHS = 200
 
@@ -21,7 +21,8 @@ export function normalizeProjectId(projectDir: string | null | undefined): strin
  * Unified workspace panel I/O gate.
  * UI-side disk I/O (directory tree scans, single-active watcher, active tab stat/read)
  * is ONLY permitted when all conditions hold simultaneously:
- * 1. The application window is visible and focused (`windowActive === true`)
+ * 1. The application window is visible (`!document.hidden`, NOT `document.hasFocus()`,
+ *    so cold-start loads are never aborted when focus is transiently false)
  * 2. `projectId` matches the currently focused project (`activeProjectId`)
  * 3. The workspace file-tree + editor panel is expanded and visible (`panelOpen === true`)
  */
@@ -29,57 +30,91 @@ export function isWorkspacePanelActive(
   projectId: string | null | undefined,
   activeProjectId: string | null | undefined,
   panelOpen: boolean,
-  windowActive: boolean
+  windowVisible: boolean
 ): boolean {
-  if (!windowActive || !panelOpen) return false
+  if (!windowVisible || !panelOpen) return false
   const normTarget = normalizeProjectId(projectId)
   const normActive = normalizeProjectId(activeProjectId)
   return Boolean(normTarget && normActive && normTarget === normActive)
 }
 
-// ---- Window visibility & focus store ---------------------------------------------------------
+// ---- Window visibility vs focus store --------------------------------------------------------
 
-function readWindowActive(): boolean {
+function readWindowVisible(): boolean {
   if (typeof document === 'undefined') return true
-  if (document.visibilityState === 'hidden') return false
+  return !document.hidden && document.visibilityState !== 'hidden'
+}
+
+function readWindowFocused(): boolean {
+  if (typeof document === 'undefined') return true
+  if (document.hidden || document.visibilityState === 'hidden') return false
   return typeof document.hasFocus === 'function' ? document.hasFocus() : true
 }
 
-let windowActiveSnapshot = readWindowActive()
-const windowActiveListeners = new Set<() => void>()
+let windowVisibleSnapshot = readWindowVisible()
+let windowFocusedSnapshot = readWindowFocused()
+const windowVisibleListeners = new Set<() => void>()
+const windowFocusedListeners = new Set<() => void>()
 let windowHooksInstalled = false
 
-function updateWindowActive(): void {
-  const next = readWindowActive()
-  if (next === windowActiveSnapshot) return
-  windowActiveSnapshot = next
-  for (const listener of windowActiveListeners) listener()
+function updateWindowState(): void {
+  const nextVisible = readWindowVisible()
+  if (nextVisible !== windowVisibleSnapshot) {
+    windowVisibleSnapshot = nextVisible
+    for (const listener of windowVisibleListeners) listener()
+  }
+  const nextFocused = readWindowFocused()
+  if (nextFocused !== windowFocusedSnapshot) {
+    windowFocusedSnapshot = nextFocused
+    for (const listener of windowFocusedListeners) listener()
+  }
 }
 
 function ensureWindowHooks(): void {
   if (windowHooksInstalled || typeof window === 'undefined' || typeof document === 'undefined') return
   windowHooksInstalled = true
-  window.addEventListener('focus', updateWindowActive)
-  window.addEventListener('blur', updateWindowActive)
-  document.addEventListener('visibilitychange', updateWindowActive)
+  window.addEventListener('focus', updateWindowState)
+  window.addEventListener('blur', updateWindowState)
+  document.addEventListener('visibilitychange', updateWindowState)
 }
 
-export function isWindowActive(): boolean {
+export function isWindowVisible(): boolean {
   ensureWindowHooks()
-  return windowActiveSnapshot
+  return windowVisibleSnapshot
 }
 
-export function useWindowActive(): boolean {
+export function useWindowVisible(): boolean {
   ensureWindowHooks()
   return useSyncExternalStore(
     (listener) => {
-      windowActiveListeners.add(listener)
-      return () => { windowActiveListeners.delete(listener) }
+      windowVisibleListeners.add(listener)
+      return () => { windowVisibleListeners.delete(listener) }
     },
-    () => windowActiveSnapshot,
+    () => windowVisibleSnapshot,
     () => true
   )
 }
+
+export function isWindowFocused(): boolean {
+  ensureWindowHooks()
+  return windowFocusedSnapshot
+}
+
+export function useWindowFocused(): boolean {
+  ensureWindowHooks()
+  return useSyncExternalStore(
+    (listener) => {
+      windowFocusedListeners.add(listener)
+      return () => { windowFocusedListeners.delete(listener) }
+    },
+    () => windowFocusedSnapshot,
+    () => true
+  )
+}
+
+/** Backwards-compatible alias: active means visible (`!document.hidden`), never killed by transient cold-start blur. */
+export const isWindowActive = isWindowVisible
+export const useWindowActive = useWindowVisible
 
 // ---- Per-project in-memory dirty registry (zero disk I/O) ------------------------------------
 
@@ -159,7 +194,8 @@ export function useProjectDirtyVersion(projectDir: string | null | undefined): n
 export function resetWorkspaceIoGateForTest(): void {
   projectDirtyMap.clear()
   projectSearchDirtySet.clear()
-  windowActiveSnapshot = readWindowActive()
+  windowVisibleSnapshot = readWindowVisible()
+  windowFocusedSnapshot = readWindowFocused()
 }
 
 // ---- Controlled concurrency helper -----------------------------------------------------------
