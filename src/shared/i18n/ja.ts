@@ -1164,6 +1164,7 @@ export const ja: Dict = {
   'ext.detail.model': 'モデル',
   'ext.detail.tools': 'ツール',
   'ext.quickNavHint': 'Tab でカテゴリ切替 · ↑↓ で選択 · Enter で挿入',
+  'ext.quickShortcutHint': '↑↓ 選択 · Enter で挿入 · Esc で閉じる',
   'ext.manageAll': 'すべての拡張機能を管理 →',
   'ext.quickLoading': '機能を読み込み中…',
   'ext.quickEmpty': 'このカテゴリには利用可能な機能がありません',
@@ -1887,8 +1888,9 @@ export const ja: Dict = {
   'turnNav.streamingFallback': '思考・生成中…',
   'turnNav.emptyReplyFallback': '返信はまだありません',
   'ext.cmdGroupFavorites': 'ピン留め・最近使用',
+  'ext.cmdGroupProject': '現在のプロジェクト',
   'ext.cmdGroupQuick': 'クイック操作',
-  'ext.cmdGroupSkills': 'プロジェクト・スキル',
+  'ext.cmdGroupGlobalBuiltin': 'グローバル・組み込み',
   'ext.browseAllCount': 'すべて見る ({n}) →',
   'wb.compactRingTip': 'クリックして長い会話を圧縮'
 }

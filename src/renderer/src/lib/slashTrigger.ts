@@ -401,7 +401,7 @@ export function buildQuickCapabilitiesView(
   }
 }
 
-export type CommandMenuGroupId = 'favorites' | 'quickActions' | 'projectAndSkills' | 'results'
+export type CommandMenuGroupId = 'favorites' | 'project' | 'quickActions' | 'globalAndBuiltin' | 'results'
 
 export interface CommandMenuGroup {
   id: CommandMenuGroupId
@@ -416,6 +416,17 @@ export interface CommandMenuView {
 }
 
 export const RECENT_CAPABILITY_LIMIT = 5
+
+const CORE_QUICK_ACTION_ORDER = ['compact', 'clear', 'help'] as const
+const CORE_QUICK_ACTION_RANK = new Map<string, number>(
+  CORE_QUICK_ACTION_ORDER.map((name, index) => [name, index])
+)
+const MAX_QUICK_ACTIONS = 3
+
+function isProjectScopedEntry(entry: QuickCapabilityItem): boolean {
+  if (entry.type === 'rules') return entry.item.scope === 'project'
+  return entry.item.source === 'project'
+}
 
 /** Pure helper: prepends `key`, deduplicates, and caps recent capabilities to `limit`. */
 export function pushRecentCapability(list: readonly string[], key: string, limit = RECENT_CAPABILITY_LIMIT): string[] {
@@ -432,7 +443,7 @@ export interface CommandMenuOptions {
 
 /**
  * Builds the compact single-column `/` command menu view:
- * - Empty query: grouped into Pinned & Recent -> Quick Actions (builtins) -> Project & Skills (and other capabilities).
+ * - Empty query: grouped into Pinned & Recent -> Current Project -> Quick Actions (core built-ins only, max 3) -> Global & Built-in.
  * - Non-empty query: unified cross-category fuzzy match across all 5 categories, ranked by relevance, pin, and recency.
  */
 export function buildCommandMenuView(
@@ -442,6 +453,7 @@ export function buildCommandMenuView(
 ): CommandMenuView {
   const { query, pinned, recentIds = [], locale } = options
   const searching = !!query.trim()
+  const builtinNames = new Set(builtinSkills.map((item) => normalize(item.name)))
   const skills = [...(overview?.skills ?? []).filter((item) => !isCliCompactCommand(item)), ...builtinSkills]
   const entriesByCategory: Record<ExtTabId, QuickCapabilityItem[]> = {
     skills: skills.map((item) => ({ type: 'skills', item })),
@@ -506,7 +518,7 @@ export function buildCommandMenuView(
   }
   let recentAdded = 0
   for (const key of recentIds) {
-    if (recentAdded >= 5) break
+    if (recentAdded >= RECENT_CAPABILITY_LIMIT) break
     const entry = byKey.get(key)
     if (entry && !used.has(key)) {
       used.add(key)
@@ -515,8 +527,9 @@ export function buildCommandMenuView(
     }
   }
 
-  const quickActions: QuickCapabilityItem[] = []
-  const projectAndSkills: QuickCapabilityItem[] = []
+  const project: QuickCapabilityItem[] = []
+  const quickActionCandidates: { entry: QuickCapabilityItem; rank: number }[] = []
+  const globalAndBuiltin: QuickCapabilityItem[] = []
 
   const remainingSkills = entriesByCategory.skills
     .filter((entry) => !used.has(extensionPinKey(entry)))
@@ -527,25 +540,44 @@ export function buildCommandMenuView(
 
   for (const entry of remainingSkills) {
     const key = extensionPinKey(entry)
+    if (used.has(key)) continue
     used.add(key)
-    if (entry.type === 'skills' && entry.item.source === 'builtin') {
-      quickActions.push(entry)
-    } else {
-      projectAndSkills.push(entry)
+    if (entry.type === 'skills' && entry.item.source === 'project') {
+      project.push(entry)
+      continue
     }
+    if (entry.type === 'skills' && entry.item.source === 'builtin') {
+      const normalizedName = normalize(entry.item.name)
+      const coreRank = CORE_QUICK_ACTION_RANK.get(normalizedName)
+      if (coreRank !== undefined || builtinNames.has(normalizedName)) {
+        quickActionCandidates.push({ entry, rank: coreRank ?? CORE_QUICK_ACTION_ORDER.length })
+        continue
+      }
+    }
+    globalAndBuiltin.push(entry)
+  }
+
+  quickActionCandidates.sort((a, b) =>
+    a.rank - b.rank || capabilityLabel(a.entry).localeCompare(capabilityLabel(b.entry), locale)
+  )
+  const quickActions = quickActionCandidates.slice(0, MAX_QUICK_ACTIONS).map(({ entry }) => entry)
+  for (const { entry } of quickActionCandidates.slice(MAX_QUICK_ACTIONS)) {
+    globalAndBuiltin.push(entry)
   }
 
   for (const { entry } of allEntries) {
     const key = extensionPinKey(entry)
     if (used.has(key)) continue
     used.add(key)
-    projectAndSkills.push(entry)
+    if (isProjectScopedEntry(entry)) project.push(entry)
+    else globalAndBuiltin.push(entry)
   }
 
   const groups: CommandMenuGroup[] = []
   if (favorites.length) groups.push({ id: 'favorites', items: favorites })
+  if (project.length) groups.push({ id: 'project', items: project })
   if (quickActions.length) groups.push({ id: 'quickActions', items: quickActions })
-  if (projectAndSkills.length) groups.push({ id: 'projectAndSkills', items: projectAndSkills })
+  if (globalAndBuiltin.length) groups.push({ id: 'globalAndBuiltin', items: globalAndBuiltin })
 
   return {
     totalCount,

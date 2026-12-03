@@ -1,6 +1,6 @@
 import { getModeCopyKey, type UiMode } from '../lib/uiMode'
 import { BrandIcon } from './brandIcons'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useEscape } from '../lib/escStack'
 import { EXT_CAPABILITY_TONE, isSignedIn } from '../lib/ui'
 import { useAppActions, useSortedAccounts } from '../state/AppContext'
@@ -20,7 +20,7 @@ import {
 } from '../state/extensions'
 import { t, useI18n } from '../state/i18n'
 import { Markdown } from './Markdown'
-import { IconChevronDown, IconCopy, IconExternal, IconFile, IconFolder, IconFolderTree, IconPlug, IconPuzzle, IconRefresh, IconSearch, IconSlash, IconSparkle, IconStar, IconWorkflow, Spinner } from './icons'
+import { IconChevronDown, IconCopy, IconExternal, IconFolder, IconFolderTree, IconRefresh, IconSearch, IconSlash, IconStar, Spinner } from './icons'
 
 const SOURCE_KEY = { project: 'ext.src.project', global: 'ext.src.global', plugin: 'ext.src.plugin', builtin: 'ext.src.builtin' } as const
 export const sourceLabel = (s: ExtSource): string => t(SOURCE_KEY[s])
@@ -633,20 +633,13 @@ const TYPE_BADGE_KEY = {
 
 const CMD_GROUP_LABEL_KEY: Record<Exclude<CommandMenuGroupId, 'results'>, MsgKey> = {
   favorites: 'ext.cmdGroupFavorites',
+  project: 'ext.cmdGroupProject',
   quickActions: 'ext.cmdGroupQuick',
-  projectAndSkills: 'ext.cmdGroupSkills'
+  globalAndBuiltin: 'ext.cmdGroupGlobalBuiltin'
 }
 
-function CapabilityTypeIcon({ type, active }: { type: QuickCapabilityItem['type']; active: boolean }) {
-  const cls = `shrink-0 ${active ? 'text-ink-2' : 'text-ink-3'}`
-  switch (type) {
-    case 'skills': return <IconSlash size={14} className={cls} aria-hidden />
-    case 'agents': return <IconSparkle size={14} className={cls} aria-hidden />
-    case 'plugins': return <IconPuzzle size={14} className={cls} aria-hidden />
-    case 'mcp': return <IconPlug size={14} className={cls} aria-hidden />
-    case 'rules': return <IconFile size={14} className={cls} aria-hidden />
-    case 'hooks': return <IconWorkflow size={14} className={cls} aria-hidden />
-  }
+function CapabilityTypeDot({ type }: { type: QuickCapabilityItem['type'] }) {
+  return <span aria-hidden className={`size-1.5 shrink-0 rounded-full bg-current ${EXT_CAPABILITY_TONE[type].text}`} />
 }
 
 function capabilitySourceBadge(entry: QuickCapabilityItem, locale: Locale): string {
@@ -694,14 +687,21 @@ export function QuickSkillsPopover({
   const preferOriginal = useShowOriginalDesc()
   const original = !simple && preferOriginal
   const { totalCount, searching, groups, flat } = menu
-  const selected = flat[active]
+  const activeIndex = flat.length ? Math.min(Math.max(0, active), flat.length - 1) : -1
+  const selected = activeIndex >= 0 ? flat[activeIndex] : undefined
   const rowIndices = new Map(flat.map((item, index) => [item, index]))
+  const [descTruncated, setDescTruncated] = useState(false)
+
+  useLayoutEffect(() => {
+    const el = list.current
+    if (el) el.scrollTop = 0
+  }, [query])
 
   const hasMountedList = useRef(false)
   useEffect(() => {
     const el = list.current
     if (!el) return
-    if (active === 0) {
+    if (activeIndex <= 0) {
       if (el.scrollTop !== 0) el.scrollTop = 0
       hasMountedList.current = true
       return
@@ -710,8 +710,24 @@ export function QuickSkillsPopover({
       hasMountedList.current = true
       return
     }
-    el.querySelector<HTMLElement>(`[data-skill-index="${active}"]`)?.scrollIntoView({ block: 'nearest' })
-  }, [active, flat])
+    el.querySelector<HTMLElement>(`[data-skill-index="${activeIndex}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [activeIndex, flat])
+  useLayoutEffect(() => {
+    const el = list.current
+    if (!el || activeIndex < 0) {
+      setDescTruncated(false)
+      return
+    }
+    const measure = () => {
+      const descEl = el.querySelector<HTMLElement>(`[data-skill-index="${activeIndex}"] [data-skill-desc]`)
+      setDescTruncated(!!descEl && descEl.scrollWidth > descEl.clientWidth + 1)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [activeIndex, flat, original, query, locale])
   useEffect(() => {
     const outside = (event: PointerEvent) => {
       const target = event.target
@@ -729,31 +745,36 @@ export function QuickSkillsPopover({
     const starred = pins.includes(pinKey)
     const description = capabilitySubtitle(entry, original)
     const label = simple && entry.type === 'skills' && entry.item.insert === '/compact' ? t('mode.compact') : capabilityLabel(entry)
-    const highlighted = index === active
+    const highlighted = index === activeIndex
     const badge = capabilitySourceBadge(entry, locale)
     return (
       <div
         key={`${pinKey}:${index}`}
         data-skill-index={index}
-        onMouseEnter={() => onHover(index)}
-        className={`group flex h-[34px] min-w-0 items-center gap-1 rounded-[8px] pr-1 transition-colors ${
-          highlighted ? 'bg-(--as-active-bg)' : 'hover:bg-(--as-hover-bg)'
+        data-active={highlighted ? 'true' : 'false'}
+        onMouseMove={() => {
+          if (index !== activeIndex) onHover(index)
+        }}
+        className={`flex h-[34px] min-w-0 items-center gap-1 rounded-[8px] pr-1 transition-colors ${
+          highlighted ? 'bg-(--as-active-bg)' : ''
         }`}
       >
         <button
           type="button"
           aria-pressed={highlighted}
-          onFocus={() => onHover(index)}
+          onFocus={() => {
+            if (index !== activeIndex) onHover(index)
+          }}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => onPick(entry)}
           className="flex h-full min-w-0 flex-1 items-center gap-2 pl-2 text-left"
         >
-          <CapabilityTypeIcon type={entry.type} active={highlighted} />
+          <CapabilityTypeDot type={entry.type} />
           <span className={`shrink-0 max-w-[46%] truncate text-[13px] font-medium text-ink ${entry.type === 'skills' || entry.type === 'rules' ? 'font-mono' : ''}`}>
             {label}
           </span>
           {description && (
-            <span className="min-w-0 flex-1 truncate text-[12px] text-ink-3">
+            <span data-skill-desc className="min-w-0 flex-1 truncate text-[12px] text-ink-3">
               {description}
             </span>
           )}
@@ -768,7 +789,7 @@ export function QuickSkillsPopover({
             kind={kind}
             pinKey={pinKey}
             pinned={starred}
-            className={starred || highlighted ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}
+            className={starred || highlighted ? '' : 'opacity-0 focus-visible:opacity-100'}
           />
         )}
       </div>
@@ -776,6 +797,7 @@ export function QuickSkillsPopover({
   }
 
   const selectedDescription = selected ? (capabilitySubtitle(selected, original) || capabilityLabel(selected)) : ''
+  const selectedKey = selected ? extensionPinKey(selected) : ''
 
   return (
     <div
@@ -792,13 +814,14 @@ export function QuickSkillsPopover({
         if (flat.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
           event.preventDefault()
           const direction = event.key === 'ArrowDown' ? 1 : -1
-          onHover((active + direction + flat.length) % flat.length)
+          const base = activeIndex < 0 ? 0 : activeIndex
+          onHover((base + direction + flat.length) % flat.length)
         } else if (event.key === 'Enter' && selected && !(event.target instanceof HTMLButtonElement)) {
           event.preventDefault()
           onPick(selected)
         }
       }}
-      className="as-skills-panel flex w-full flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]"
+      className="as-skills-panel flex min-h-0 flex-1 w-full flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]"
     >
       {picker && (
         <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3">
@@ -815,7 +838,7 @@ export function QuickSkillsPopover({
         </div>
       )}
 
-      <div ref={list} tabIndex={-1} className="min-h-0 max-h-[288px] flex-1 overflow-y-auto overscroll-contain scroll-pt-1.5 p-1.5">
+      <div ref={list} tabIndex={-1} className="max-h-[268px] min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pt-1.5 px-1.5 py-1.5">
         {simple ? (
           <>
             {flat.filter(isEverydayCapability).map(renderRow)}
@@ -841,7 +864,7 @@ export function QuickSkillsPopover({
           groups.map((group, groupIndex) => (
             <div key={group.id} className={groupIndex > 0 ? 'mt-1.5' : ''}>
               {group.id !== 'results' && (
-                <div className="px-2 pt-1 pb-1 text-[11px] font-medium text-ink-3 select-none">
+                <div className="px-3 py-1.5 text-[11px] leading-normal font-medium text-ink-3 select-none">
                   {t(CMD_GROUP_LABEL_KEY[group.id])}
                 </div>
               )}
@@ -857,10 +880,20 @@ export function QuickSkillsPopover({
       </div>
 
       {!simple && (
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-hairline bg-surface-2 px-3 py-2">
-          <p className="min-w-0 flex-1 line-clamp-2 text-[12px] leading-[1.45] text-ink-2">
-            {selectedDescription || t('ext.quickNavHint')}
-          </p>
+        <div
+          data-skill-footer
+          data-active-item={selectedKey}
+          className="flex min-h-[38px] shrink-0 items-center justify-between gap-3 border-t border-hairline bg-surface-2 px-3 py-2"
+        >
+          {descTruncated && selectedDescription ? (
+            <p data-skill-preview className="min-w-0 flex-1 line-clamp-2 text-[12px] leading-[1.45] text-ink-2">
+              {selectedDescription}
+            </p>
+          ) : (
+            <p data-skill-preview className="min-w-0 flex-1 truncate text-[11.5px] leading-[1.45] text-ink-3">
+              {t('ext.quickShortcutHint')}
+            </p>
+          )}
           <button
             type="button"
             onMouseDown={(event) => event.preventDefault()}

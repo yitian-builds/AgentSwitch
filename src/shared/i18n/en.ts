@@ -1164,6 +1164,7 @@ export const en: Dict = {
   'ext.detail.model': 'Model',
   'ext.detail.tools': 'Tools',
   'ext.quickNavHint': 'Tab to switch category · ↑↓ to select · Enter to use',
+  'ext.quickShortcutHint': '↑↓ Select · Enter to insert · Esc to close',
   'ext.manageAll': 'Manage all extensions →',
   'ext.quickLoading': 'Loading capabilities…',
   'ext.quickEmpty': 'No capabilities in this category',
@@ -1887,8 +1888,9 @@ export const en: Dict = {
   'turnNav.streamingFallback': 'Thinking and generating…',
   'turnNav.emptyReplyFallback': 'No reply yet',
   'ext.cmdGroupFavorites': 'Pinned & recent',
+  'ext.cmdGroupProject': 'Current project',
   'ext.cmdGroupQuick': 'Quick actions',
-  'ext.cmdGroupSkills': 'Project & skills',
+  'ext.cmdGroupGlobalBuiltin': 'Global & built-in',
   'ext.browseAllCount': 'Browse all ({n}) →',
   'wb.compactRingTip': 'Click to compact long conversation'
 }

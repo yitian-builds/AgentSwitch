@@ -712,12 +712,12 @@ label {
     width: fit-content;
     min-width: min(440px, calc(100vw - 48px));
     max-width: min(520px, calc(100vw - 48px));
-    max-height: calc(100vh - 80px);
+    max-height: min(520px, calc(100vh - 80px));
   }
 
   .as-modal-md {
-    width: min(640px, calc(100vw - 48px));
-    max-height: calc(100vh - 80px);
+    width: min(680px, calc(100vw - 48px));
+    max-height: min(640px, calc(100vh - 80px));
   }
 
   .as-modal-lg {
@@ -776,13 +776,17 @@ label {
   .as-composer-expanded { height: clamp(260px, 50%, calc(100% - 3.5rem)); }
   .as-composer-completion > div { max-height: min(380px, calc(50dvh - 4.5rem)); }
   .as-composer-skills {
-    width: min(540px, calc(100vw - 24px));
+    display: flex;
+    flex-direction: column;
+    width: min(620px, 100%);
     overflow: hidden;
   }
 
   .as-skills-panel {
-    max-height: min(380px, calc(100dvh - 12rem));
+    min-height: 0;
+    flex: 1 1 auto;
     width: 100%;
+    max-height: min(380px, calc(100vh - 220px));
   }
 
   .as-mention-picker {
@@ -846,11 +850,7 @@ label {
 .cb-reveal { animation: cb-reveal var(--motion-base) var(--ease-out-quint) forwards; }
 :root { font-variant-numeric: tabular-nums; }
 .mode-segment { transition: background-color var(--motion-base) var(--ease-out-quint), color var(--motion-base) var(--ease-out-quint); }
-.focus-reveal, .row-more { transition: opacity var(--motion-fast) var(--ease-out-quint); }
-.focus-reveal { opacity: 0; }
-.message-focus:hover .focus-reveal,
-.message-focus:focus-within .focus-reveal,
-.focus-reveal:has([data-copied=true]) { opacity: 1; }
+.row-more { transition: opacity var(--motion-fast) var(--ease-out-quint); }
 .process-disclosure {
   display: grid;
   grid-template-rows: 0fr;
@@ -860,7 +860,7 @@ label {
 .process-disclosure > div { min-height: 0; overflow: hidden; }
 .process-chevron { transition: transform var(--motion-fast) var(--ease-out-quint); }
 @media (hover: none), (pointer: coarse) {
-  .focus-reveal, .row-more { opacity: 1; }
+  .row-more { opacity: 1; }
   .row-unread { opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) {

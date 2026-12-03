@@ -98,7 +98,7 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
   return (
     <Modal size="md" label={t('xfer.exportTitle')} onClose={close} showClose={!busy} escClose={!busy} closeOnCmdW={!busy} backdropClose={!busy}>
       <p className="shrink-0 px-5 py-2 text-[12px] text-ink-3">{t('xfer.exportDesc')}</p>
-      <div className="flex items-center gap-2 border-b border-hairline bg-black/[0.02] px-5 py-2 text-[12px]">
+      <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-black/[0.02] px-5 py-2 text-[12px]">
         <button onClick={() => setSelected(new Set(threads.map((th) => th.id)))} className="rounded-md px-2 py-0.5 font-medium text-accent hover:bg-accent/10">
           {t('xfer.selectAll')}
         </button>
@@ -252,7 +252,7 @@ export function ImportThreadsDialog({ preview, onClose, onImport }: {
       <p className="shrink-0 truncate px-5 py-2 font-mono text-[11.5px] text-ink-3" title={filePath}>
         {developer ? filePath : folderBase(filePath)} · {fmtDate(bundle.exportedAt)} · {kind === 'zip' && manifest ? t('xfer.archiveAttachments', { n: manifest.attachments.packedCount }) : t('xfer.legacyJson')}
       </p>
-      <div className="flex flex-wrap items-center gap-2 border-b border-hairline bg-black/[0.02] px-5 py-2 text-[12px]">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-black/[0.02] px-5 py-2 text-[12px]">
         <button
           onClick={() => setSelected(new Set(analyzed.filter((a) => a.diff === 'new' || a.diff === 'newer').map((a) => a.item.thread.id)))}
           className="rounded-md px-2 py-0.5 font-medium text-accent hover:bg-accent/10"

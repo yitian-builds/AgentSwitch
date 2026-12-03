@@ -1186,6 +1186,7 @@ export const zhTW: Dict = {
   'ext.detail.model': '模型',
   'ext.detail.tools': '工具',
   'ext.quickNavHint': 'Tab 切換分類 · ↑↓ 選擇 · Enter 使用',
+  'ext.quickShortcutHint': '↑↓ 選擇 · Enter 插入 · Esc 關閉',
   'ext.manageAll': '管理所有擴充 →',
   'ext.quickLoading': '正在載入能力…',
   'ext.quickEmpty': '此分類暫無可用能力',
@@ -1909,8 +1910,9 @@ export const zhTW: Dict = {
   'turnNav.streamingFallback': '正在思考與生成…',
   'turnNav.emptyReplyFallback': '尚無回覆內容',
   'ext.cmdGroupFavorites': '常用與釘選',
+  'ext.cmdGroupProject': '目前專案',
   'ext.cmdGroupQuick': '快捷操作',
-  'ext.cmdGroupSkills': '目前專案與技能',
+  'ext.cmdGroupGlobalBuiltin': '全域與內建',
   'ext.browseAllCount': '瀏覽全部 ({n}) →',
   'wb.compactRingTip': '點擊壓縮整理長對話'
 }

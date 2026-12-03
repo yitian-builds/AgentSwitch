@@ -109,9 +109,9 @@ describe('shared modal shell', () => {
       'width: fit-content;',
       'min-width: min(440px, calc(100vw - 48px));',
       'max-width: min(520px, calc(100vw - 48px));',
-      'max-height: calc(100vh - 80px);'
+      'max-height: min(520px, calc(100vh - 80px));'
     ]],
-    ['md', 'as-modal-md', ['width: min(640px, calc(100vw - 48px));', 'max-height: calc(100vh - 80px);']],
+    ['md', 'as-modal-md', ['width: min(680px, calc(100vw - 48px));', 'max-height: min(640px, calc(100vh - 80px));']],
     ['lg', 'as-modal-lg', ['width: min(1120px, calc(100vw - 64px));', 'height: min(760px, calc(100vh - 72px));']],
     ['workbench', 'as-modal-workbench', ['width: min(1840px, calc(100vw - 40px));', 'height: calc(100vh - 48px);']]
   ])('renders the %s preset with a labelled header and a distinct scroll region', (size, className, declarations) => {

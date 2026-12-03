@@ -1,5 +1,49 @@
-import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
 import type { ExtOverview, SkillItem } from '@shared/types'
+
+vi.hoisted(() => {
+  const storage = new Map<string, string>()
+  const localStorage = {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value) },
+    removeItem: (key: string) => { storage.delete(key) }
+  }
+  Object.assign(globalThis, {
+    document: { documentElement: { lang: '', classList: { toggle: vi.fn() }, dataset: {}, style: { colorScheme: '' } } },
+    localStorage,
+    matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+    window: {
+      localStorage,
+      matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      agentswitch: {
+        i18n: { get: () => ({ locale: 'zh-CN', pref: 'zh-CN' }), onChanged: vi.fn(() => () => {}) },
+        theme: { get: () => ({ mode: 'system', dark: false }), onChanged: vi.fn(() => () => {}) },
+        chat: { onEvent: vi.fn(() => () => {}) },
+        ext: {
+          pins: vi.fn(async () => ({})),
+          onTranslateProgress: vi.fn(() => () => {}),
+          onChanged: vi.fn(() => () => {})
+        }
+      }
+    }
+  })
+})
+
+vi.mock('../state/i18n', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../state/i18n')>()
+  return { ...actual, useI18n: () => ({ locale: 'zh-CN', pref: 'zh-CN' }) }
+})
+
+vi.mock('../state/extensions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../state/extensions')>()
+  return { ...actual, useShowOriginalDesc: () => false }
+})
+
+import { QuickSkillsPopover } from '../components/Extensions'
 import {
   applyCapabilityInsert,
   buildCapabilityInsert,
@@ -138,7 +182,7 @@ describe('mid-sentence / trigger & exclusions', () => {
 })
 
 describe('buildCommandMenuView', () => {
-  it('groups empty query into favorites (pinned + up to 5 recent) -> quickActions -> projectAndSkills', () => {
+  it('groups empty query into favorites (pinned + up to 5 recent) -> project -> quickActions -> globalAndBuiltin', () => {
     const view = buildCommandMenuView(overview, builtins, {
       query: '',
       pinned: ['review-pr'],
@@ -148,7 +192,7 @@ describe('buildCommandMenuView', () => {
 
     expect(view.searching).toBe(false)
     expect(view.totalCount).toBe(9)
-    expect(view.groups.map((g) => g.id)).toEqual(['favorites', 'quickActions', 'projectAndSkills'])
+    expect(view.groups.map((g) => g.id)).toEqual(['favorites', 'project', 'quickActions', 'globalAndBuiltin'])
 
     // Pinned item first, then deduplicated recent items
     expect(view.groups[0].items.map(extensionPinKey)).toEqual([
@@ -156,10 +200,63 @@ describe('buildCommandMenuView', () => {
       'mcp:chrome-devtools',
       'agent:ui-reviewer'
     ])
-    // Builtin quick action
-    expect(view.groups[1].items.map(extensionPinKey)).toEqual(['compact'])
-    // Project skill comes before plugin skill in projectAndSkills
-    expect(view.groups[2].items[0]).toMatchObject({ type: 'skills', item: { name: 'asset-audit', source: 'project' } })
+    // Project-scoped entries appear right after favorites
+    expect(view.groups[1].items[0]).toMatchObject({ type: 'skills', item: { name: 'asset-audit', source: 'project' } })
+    // Core builtin quick action
+    expect(view.groups[2].items.map(extensionPinKey)).toEqual(['compact'])
+    // Global/plugin items land in globalAndBuiltin
+    expect(view.groups[3].items.map(extensionPinKey)).toContain('deploy-check')
+  })
+
+  it('keeps CLI-scanned builtin skills out of quickActions and surfaces project skills first when favorites is empty', () => {
+    const cliBuiltins: SkillItem[] = [
+      skill('agy-customizations', { source: 'builtin' }),
+      skill('antigravity-guide', { source: 'builtin' }),
+      skill('swarm_worker', { source: 'builtin' }),
+      skill('migrate-project', { source: 'builtin' }),
+      skill('plugin', { source: 'builtin' })
+    ]
+    const withCliBuiltins: ExtOverview = {
+      ...overview,
+      skills: [...cliBuiltins, ...overview.skills]
+    }
+    const coreBuiltins: SkillItem[] = [
+      skill('compact', { source: 'builtin' }),
+      skill('clear', { source: 'builtin' }),
+      skill('help', { source: 'builtin' }),
+      skill('extra-builtin', { source: 'builtin' })
+    ]
+
+    const view = buildCommandMenuView(withCliBuiltins, coreBuiltins, {
+      query: '',
+      pinned: [],
+      recentIds: [],
+      locale: 'zh-CN'
+    })
+
+    // Empty favorites group is omitted; project skills come first
+    expect(view.groups.map((g) => g.id)).toEqual(['project', 'quickActions', 'globalAndBuiltin'])
+    expect(view.groups[0].items[0]).toMatchObject({ type: 'skills', item: { name: 'asset-audit', source: 'project' } })
+
+    // quickActions strictly contains core built-in commands (max 3)
+    const quickKeys = view.groups[1].items.map(extensionPinKey)
+    expect(quickKeys).toEqual(['compact', 'clear', 'help'])
+
+    // CLI-scanned builtin skills go to globalAndBuiltin
+    const globalKeys = view.groups[2].items.map(extensionPinKey)
+    for (const cliName of ['agy-customizations', 'antigravity-guide', 'swarm_worker', 'migrate-project', 'plugin', 'extra-builtin']) {
+      expect(quickKeys).not.toContain(cliName)
+      expect(globalKeys).toContain(cliName)
+    }
+
+    // Searching still hits CLI-scanned builtin skills immediately
+    const searchCli = buildCommandMenuView(withCliBuiltins, coreBuiltins, {
+      query: 'swarm',
+      pinned: [],
+      locale: 'zh-CN'
+    })
+    expect(searchCli.searching).toBe(true)
+    expect(searchCli.flat[0]).toMatchObject({ type: 'skills', item: { name: 'swarm_worker' } })
   })
 
   it('caps unpinned recent items in favorites to 5', () => {
@@ -200,6 +297,75 @@ describe('buildCommandMenuView', () => {
       locale: 'zh-CN'
     })
     expect(hookSearch.flat[0]).toMatchObject({ type: 'hooks', item: { name: 'lint-guard' } })
+  })
+})
+
+describe('QuickSkillsPopover active item sync & layout guards', () => {
+  const noop = () => {}
+
+  it('binds row highlight and footer preview to the exact same clamped activeIndex without sticky headers or backdrop-blur', () => {
+    const menu = buildCommandMenuView(overview, builtins, {
+      query: '',
+      pinned: [],
+      recentIds: [],
+      locale: 'zh-CN'
+    })
+    const targetIndex = 2
+    const expectedKey = extensionPinKey(menu.flat[targetIndex])
+    const html = renderToStaticMarkup(
+      createElement(QuickSkillsPopover, {
+        mode: 'picker',
+        query: '',
+        menu,
+        kind: 'claude',
+        pins: [],
+        loading: false,
+        active: targetIndex,
+        onQuery: noop,
+        onPick: noop,
+        onHover: noop,
+        onDismiss: noop,
+        onCancel: noop,
+        onManage: noop
+      })
+    )
+
+    // Exactly one row is active, and it matches the footer data-active-item
+    const activeRows = html.match(/data-active="true"/g) ?? []
+    expect(activeRows).toHaveLength(1)
+    expect(html).toContain(`data-skill-index="${targetIndex}" data-active="true"`)
+    expect(html).toContain(`data-active-item="${expectedKey}"`)
+
+    // Height cap, clean padding, non-sticky group headers, solid surface (no backdrop-blur)
+    expect(html).toContain('max-h-[268px]')
+    expect(html).toContain('py-1.5')
+    expect(html).toContain('px-3 py-1.5 text-[11px] leading-normal')
+    expect(html).not.toContain('sticky')
+    expect(html).not.toContain('backdrop-blur')
+    expect(html).not.toContain('group-hover:opacity-100')
+
+    // Out-of-bounds active index clamps cleanly to the last item so highlight & footer never desync
+    const clampedHtml = renderToStaticMarkup(
+      createElement(QuickSkillsPopover, {
+        mode: 'inline',
+        query: '',
+        menu,
+        kind: 'claude',
+        pins: [],
+        loading: false,
+        active: 999,
+        onQuery: noop,
+        onPick: noop,
+        onHover: noop,
+        onDismiss: noop,
+        onCancel: noop,
+        onManage: noop
+      })
+    )
+    const lastIndex = menu.flat.length - 1
+    const lastKey = extensionPinKey(menu.flat[lastIndex])
+    expect(clampedHtml).toContain(`data-skill-index="${lastIndex}" data-active="true"`)
+    expect(clampedHtml).toContain(`data-active-item="${lastKey}"`)
   })
 })
 

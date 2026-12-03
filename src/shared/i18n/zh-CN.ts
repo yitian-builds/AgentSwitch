@@ -1188,6 +1188,7 @@ export const zhCN = {
   'ext.detail.model': '模型',
   'ext.detail.tools': '工具',
   'ext.quickNavHint': 'Tab 切分类 · ↑↓ 选择 · 回车使用',
+  'ext.quickShortcutHint': '↑↓ 选择 · 回车插入 · Esc 关闭',
   'ext.manageAll': '管理全部拓展 →',
   'ext.quickLoading': '加载能力中…',
   'ext.quickEmpty': '此分类暂无可用能力',
@@ -1911,8 +1912,9 @@ export const zhCN = {
   'turnNav.streamingFallback': '正在思考与生成…',
   'turnNav.emptyReplyFallback': '暂无回复内容',
   'ext.cmdGroupFavorites': '常用与置顶',
+  'ext.cmdGroupProject': '当前项目',
   'ext.cmdGroupQuick': '快捷操作',
-  'ext.cmdGroupSkills': '当前项目与技能',
+  'ext.cmdGroupGlobalBuiltin': '全局与内置',
   'ext.browseAllCount': '浏览全部 ({n}) →',
   'wb.compactRingTip': '点击压缩整理长对话'
 } as const

@@ -1616,7 +1616,7 @@ const UserBubble = memo(function UserBubble({
   }, [fileExists, onOpenEditorFile, projectDir])
   const openAttachment = useCallback((a: Attachment) => openAttachmentRef.current(a), [])
   return (
-    <div className="message-focus flex min-w-0 flex-col items-end gap-1.5 pl-6 @min-[640px]/chat-pane:pl-14 @min-[1040px]/chat-pane:pl-24">
+    <div className="flex min-w-0 flex-col items-end gap-1.5 pl-6 @min-[640px]/chat-pane:pl-14 @min-[1040px]/chat-pane:pl-24">
       {viewing && <AttachmentViewer a={viewing} projectDir={projectDir} onRebindProject={rebindFor(viewing)} revision={revision} onClose={() => setViewing(null)} />}
       <AttachmentBar items={msg.attachments} projectDir={projectDir} revision={revision} fileExists={fileExists}
         alignEnd onRebindProject={onRebindProject} onOpen={openAttachment} />
@@ -1633,7 +1633,7 @@ const UserBubble = memo(function UserBubble({
           <IconCheck size={11} /> {msg.note}
         </div>
       )}
-      <div className="focus-reveal flex flex-wrap items-center justify-end gap-1 text-[11px] text-ink-3">
+      <div className="flex flex-wrap items-center justify-end gap-1 text-[11px] text-ink-3 opacity-100 tabular-nums">
         {!msg.mentions.length && (
           <>
             {tNode('wb.sentTo', {
@@ -1793,7 +1793,7 @@ const AssistantBlock = memo(function AssistantBlock({
     )
 
   const body = (
-    <div ref={rootRef} className="message-focus flex min-w-0 gap-3 pr-1 @min-[640px]/chat-pane:pr-5 @min-[1040px]/chat-pane:pr-10">
+    <div ref={rootRef} className="flex min-w-0 gap-3 pr-1 @min-[640px]/chat-pane:pr-5 @min-[1040px]/chat-pane:pr-10">
       <div className="pt-0.5">
         <RefAvatar r={msg.agent} size={28} />
       </div>
@@ -1847,7 +1847,7 @@ const AssistantBlock = memo(function AssistantBlock({
           )}
         </div>
         {!streaming && (msg.content || msg.usage) && (
-          <div className="focus-reveal mt-1 -ml-2 flex flex-wrap items-center gap-2">
+          <div className="mt-1 -ml-2 flex flex-wrap items-center gap-2 opacity-100">
             {msg.content && (
               <button data-copied={copied} onClick={() => void copy()} className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-ink-3 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]">
                 {copied ? <IconCheck size={14} className="text-ok" /> : <IconCopy size={14} />}
@@ -1860,7 +1860,7 @@ const AssistantBlock = memo(function AssistantBlock({
                 {t('quote.action')}
               </button>
             )}
-            {!plainLanguage && <AssistantUsageLine msg={msg} />}
+            <AssistantUsageLine msg={msg} />
           </div>
         )}
         {checkpoint && threadId && onCheckpointChange && (
@@ -2391,6 +2391,7 @@ function Composer({
   const fileSearch = useFileSearch(projectDir, fileOpen ? file.trigger : null, atts)
   const fileActive = Math.min(file?.index ?? 0, Math.max(0, fileSearch.items.length - 1))
   const ta = useRef<HTMLTextAreaElement>(null)
+  const composerComposite = useRef<HTMLDivElement>(null)
   const composerSurface = useRef<HTMLDivElement>(null)
   const mirror = useRef<HTMLDivElement>(null)
   const editor = useRef<HTMLDivElement>(null)
@@ -2996,11 +2997,11 @@ function Composer({
     <div ref={wrap} className={`pointer-events-none relative z-20 flex shrink-0 flex-col px-3.5 pt-2 pb-4 [interpolate-size:allow-keywords] transition-[height] duration-[var(--motion-base)] ease-[var(--ease-out-quint)] motion-reduce:transition-none @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6 ${
       expanded ? 'as-composer-expanded' : 'h-auto'
     }`}>
-      <div className="@container pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[var(--chat-content-max-width)] flex-1 flex-col">
+      <div ref={composerComposite} className="@container pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[var(--chat-content-max-width)] flex-1 flex-col">
         {notice}
         {queue}
         {slash && slashMenu && (
-          <AnchoredPopover anchor={composerSurface} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false} constrainToAnchorWidth gap={8}
+          <AnchoredPopover anchor={composerComposite} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false} constrainToAnchorWidth gap={8}
             className={'as-composer-skills ' + completionSize}>
             <QuickSkillsPopover
               uiMode={uiMode}
