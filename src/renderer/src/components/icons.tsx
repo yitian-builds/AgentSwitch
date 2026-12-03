@@ -401,3 +401,16 @@ export const IconBookmark = ({ filled, ...p }: P & { filled?: boolean }) => (
     <path d="M6.5 4.5h11a1 1 0 0 1 1 1V20l-6.5-4-6.5 4V5.5a1 1 0 0 1 1-1Z" />
   </svg>
 )
+export const IconPaperclip = (p: P) => (
+  <svg {...base(p)}>
+    <path d="m21.44 11.05-8.49 8.49a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18.69 8.1l-8.58 8.58a2 2 0 0 1-2.83-2.83l7.8-7.79" />
+  </svg>
+)
+export const IconClipboard = (p: P) => (
+  <svg {...base(p)}>
+    <rect x="8.5" y="3" width="7" height="3.5" rx="1" />
+    <path d="M15.5 4.75H18a1.5 1.5 0 0 1 1.5 1.5V19.5A1.5 1.5 0 0 1 18 21H6a1.5 1.5 0 0 1-1.5-1.5V6.25A1.5 1.5 0 0 1 6 4.75h2.5" />
+    <circle cx="9.5" cy="11.5" r="1.1" />
+    <path d="m6.5 17.5 3.2-3.2a1 1 0 0 1 1.4 0l1.8 1.8 1.4-1.4a1 1 0 0 1 1.4 0l1.8 2.8" />
+  </svg>
+)

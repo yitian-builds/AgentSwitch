@@ -6,6 +6,7 @@ import { deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile
 import { defaultContextWindowFor, getProviderCapabilities } from '@shared/providerCapabilities'
 import type { ModelOption, ProfileId, ProfileState } from '@shared/types'
 import { AnchoredPopover } from '../components/AnchoredPopover'
+import { ComposerAddMenu, insertComposerTrigger } from '../components/ComposerAddMenu'
 import { QuickSkillsButton, QuickSkillsPopover } from '../components/Extensions'
 import { FileSearchMenu } from '../components/FileSearchMenu'
 import { recordRecentCapability, useOverview, usePins, useRecentCapabilities } from '../state/extensions'
@@ -2340,15 +2341,16 @@ function Composer({
   /** @ menu: `sub` = index of the account whose sub-model list is open. */
   const [mention, setMention] = useState<{ start: number; query: string; index: number; sub: number | null; subIndex: number } | null>(null)
   /** / menu: AgentSwitch built-in commands and the lead account’s capabilities in this project. */
+  const [addMenuOpen, setAddMenuOpen] = useState(false)
   const [slash, setSlash] = useState<(
     | ({ mode: 'inline' } & SlashTrigger)
-    | { mode: 'picker'; query: string }
+    | { mode: 'picker'; query: string; category?: 'skills' | 'mcp' }
   ) & { index: number; activePinKey?: string } | null>(null)
   const [file, setFile] = useState<{ trigger: FileTrigger; index: number } | null>(null)
   const fileMenuId = useId()
   const [capabilityReferences, setCapabilityReferences] = useState<ReadonlyMap<string, QuickCapabilityItem['type']>>(() => new Map())
   const extensionsEnabled = !!driver && getProviderCapabilities(driver.kind).supportsExtensions
-  const overview = useOverview(extensionsEnabled ? driver.id : null, projectDir, !!slash && extensionsEnabled)
+  const overview = useOverview(extensionsEnabled ? driver.id : null, projectDir, (!!slash || addMenuOpen) && extensionsEnabled)
   const [advancedSkills, setAdvancedSkills] = useState(false)
   const toggleAdvancedSkills = () => {
     setAdvancedSkills(!advancedSkills)
@@ -2363,18 +2365,19 @@ function Composer({
   const recentIds = useRecentCapabilities(driver?.kind)
   const { locale: skillLocale } = useI18n()
   const slashQuery = slash?.query
+  const slashCategory = slash?.mode === 'picker' ? slash.category : undefined
   const slashMenu = useMemo(
     () => {
       if (slashQuery === undefined) return null
       const view = buildCommandMenuView(overview.data, builtinSlash, {
-        query: slashQuery, pinned: pins, recentIds, locale: skillLocale
+        query: slashQuery, pinned: pins, recentIds, locale: skillLocale, category: slashCategory
       })
       if (!quickSkillsSimple) return view
       const basic = view.flat.filter(isEverydayCapability).sort((a, b) => Number(hasFriendlyDescription(b)) - Number(hasFriendlyDescription(a)))
       const advanced = view.flat.filter((entry) => !isEverydayCapability(entry))
       return { ...view, flat: advancedSkills ? [...basic, ...advanced] : basic, advancedCount: advanced.length }
     },
-    [overview.data, builtinSlash, slashQuery, pins, recentIds, skillLocale, quickSkillsSimple, advancedSkills]
+    [overview.data, builtinSlash, slashQuery, slashCategory, pins, recentIds, skillLocale, quickSkillsSimple, advancedSkills]
   )
   const slashIndex = Math.min(slash?.index ?? 0, Math.max(0, (slashMenu?.flat.length ?? 0) - 1))
   const entryAtIndex = slashMenu?.flat[slashIndex]
@@ -2417,6 +2420,7 @@ function Composer({
     setText(d?.text ?? '')
     setAtts(d?.atts ?? [])
     setQuote(d?.quote ?? null)
+    setAddMenuOpen(false)
     setMention(null)
     setSlash(null)
     setFile(null)
@@ -2844,6 +2848,53 @@ function Composer({
     setAtts((items) => mergeAttachments(items, ready, projectDir).next)
   }
 
+  const pasteClipboardImage = async () => {
+    try {
+      const read = navigator.clipboard?.read
+      if (!read) {
+        toast({ kind: 'info', title: t('wb.addMenu.clipboardEmpty') })
+        return
+      }
+      const items = await read.call(navigator.clipboard)
+      const files: File[] = []
+      for (const item of items) {
+        const imageType = item.types.find((type) => type.startsWith('image/'))
+        if (!imageType) continue
+        const blob = await item.getType(imageType)
+        const ext = imageType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png'
+        files.push(new File([blob], `clipboard-${Date.now()}-${files.length + 1}.${ext}`, { type: imageType }))
+      }
+      if (!files.length) {
+        toast({ kind: 'info', title: t('wb.addMenu.clipboardEmpty') })
+        return
+      }
+      await addFiles(files)
+      ta.current?.focus({ preventScroll: true })
+    } catch {
+      toast({ kind: 'info', title: t('wb.addMenu.clipboardEmpty') })
+    }
+  }
+
+  const insertTriggerFromAddMenu = (trigger: '#' | '@') => {
+    const el = ta.current
+    const currentText = el?.value ?? live.current.text
+    const start = el ? el.selectionStart : currentText.length
+    const end = el ? el.selectionEnd : currentText.length
+    const next = insertComposerTrigger(currentText, start, end, trigger)
+    histRef.current = null
+    dismissed.current = null
+    pendingReferenceFocus.current = null
+    setSlash(null)
+    setText(next.value)
+    requestAnimationFrame(() => {
+      const box = ta.current
+      if (!box) return
+      box.focus({ preventScroll: true })
+      box.setSelectionRange(next.caret, next.caret)
+      syncCompletion(next.value, next.caret)
+    })
+  }
+
   const canSend = !!driver && (text.trim().length > 0 || atts.length > 0)
   const doSend = () => {
     if (isCompactCommand(text)) {
@@ -3249,6 +3300,7 @@ function Composer({
               uiMode={uiMode}
               open={!!slash}
               onToggle={() => {
+                setAddMenuOpen(false)
                 if (slash?.mode === 'picker') {
                   dismissQuickSkills()
                   ta.current?.focus({ preventScroll: true })
@@ -3259,14 +3311,36 @@ function Composer({
                 setSlash({ mode: 'picker', query: '', index: 0 })
               }}
             />
-            <button
-              onClick={() => fileInput.current?.click()}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md whitespace-nowrap text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]"
-              title={t('wb.attachHint')}
-              aria-label={t('wb.attachHint')}
-            >
-              <IconPlus size={16} />
-            </button>
+            <ComposerAddMenu
+              uiMode={uiMode}
+              hasProject={!!projectDir}
+              showSkills
+              showMcp={developer && extensionsEnabled && (!overview.data || overview.data.mcp.length > 0)}
+              open={addMenuOpen}
+              onOpenChange={(nextOpen) => {
+                setAddMenuOpen(nextOpen)
+                if (nextOpen) {
+                  setMention(null)
+                  setFile(null)
+                  setSlash(null)
+                }
+              }}
+              onPickFiles={() => fileInput.current?.click()}
+              onPasteClipboardImage={() => void pasteClipboardImage()}
+              onReferenceFile={() => insertTriggerFromAddMenu('#')}
+              onMentionModel={() => insertTriggerFromAddMenu('@')}
+              onOpenSkills={() => {
+                setMention(null)
+                setFile(null)
+                setSlash({ mode: 'picker', query: '', index: 0, category: 'skills' })
+              }}
+              onOpenMcp={() => {
+                setMention(null)
+                setFile(null)
+                setSlash({ mode: 'picker', query: '', index: 0, category: 'mcp' })
+              }}
+              onRestoreFocus={() => ta.current?.focus({ preventScroll: true })}
+            />
             <input
               ref={fileInput}
               type="file"

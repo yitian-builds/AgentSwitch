@@ -439,6 +439,7 @@ export interface CommandMenuOptions {
   pinned: readonly string[]
   recentIds?: readonly string[]
   locale: Locale
+  category?: 'skills' | 'mcp'
 }
 
 /**
@@ -451,7 +452,7 @@ export function buildCommandMenuView(
   builtinSkills: SkillItem[],
   options: CommandMenuOptions
 ): CommandMenuView {
-  const { query, pinned, recentIds = [], locale } = options
+  const { query, pinned, recentIds = [], locale, category } = options
   const searching = !!query.trim()
   const builtinNames = new Set(builtinSkills.map((item) => normalize(item.name)))
   const skills = [...(overview?.skills ?? []).filter((item) => !isCliCompactCommand(item)), ...builtinSkills]
@@ -465,10 +466,11 @@ export function buildCommandMenuView(
       ...(overview?.hooks ?? []).map((item) => ({ type: 'hooks' as const, item }))
     ]
   }
-  const allEntries = EXT_TABS.flatMap((category, categoryRank) =>
-    entriesByCategory[category].map((entry) => ({ entry, categoryRank }))
+  const activeTabs: readonly ExtTabId[] = category ? [category] : EXT_TABS
+  const allEntries = activeTabs.flatMap((tab, categoryRank) =>
+    entriesByCategory[tab].map((entry) => ({ entry, categoryRank }))
   )
-  const totalCount = allEntries.length
+  const totalCount = EXT_TABS.reduce((sum, tab) => sum + entriesByCategory[tab].length, 0)
   const pinRank = new Map(pinned.map((key, index) => [key, index]))
   const recentRank = new Map(recentIds.map((key, index) => [key, index]))
 
@@ -531,7 +533,7 @@ export function buildCommandMenuView(
   const quickActionCandidates: { entry: QuickCapabilityItem; rank: number }[] = []
   const globalAndBuiltin: QuickCapabilityItem[] = []
 
-  const remainingSkills = entriesByCategory.skills
+  const remainingSkills = (!category || category === 'skills' ? entriesByCategory.skills : [])
     .filter((entry) => !used.has(extensionPinKey(entry)))
     .sort((a, b) => {
       if (a.type !== 'skills' || b.type !== 'skills') return 0
