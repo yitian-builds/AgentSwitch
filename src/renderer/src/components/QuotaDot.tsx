@@ -32,8 +32,7 @@ export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | n
   if (!driver) return null
   const u = snap?.accounts[driver.id]
   const { level, reason } = quotaLevel(driver, u, model)
-  // Stay invisible when quota is healthy so the composer toolbar stays calm and free of stray colored dots.
-  if (level === 'ok' && !open) return null
+  
   const alt = level === 'ok' ? null : recommendSwitch(driver, profiles, snap, model)
   const eff = effectiveQuota(u, model ?? driver.defaultModel)
   const five = liveWindow(eff.fiveHour, undefined, u?.quota?.fetchedAt)

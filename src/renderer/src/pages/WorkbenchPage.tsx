@@ -3307,8 +3307,8 @@ function Composer({
 
           <div className="flex min-w-0 shrink-0 items-center gap-0.5 px-2.5 whitespace-nowrap pt-1 pb-3 @min-[560px]/chat-pane:gap-1 @min-[560px]/chat-pane:px-3">
             <DriverPicker driver={driver} model={driverModel} onPick={(id) => onDriver(id, null)} />
-            <QuotaDot driver={driver} model={driverModel} onSwitch={(id) => onDriver(id, null)} />
             {developer && driver && <ModelCapsule account={driver} model={driverModel} onPick={(m) => onDriver(driver.id, m)} />}
+            <QuotaDot driver={driver} model={driverModel} onSwitch={(id) => onDriver(id, null)} />
             <QuickSkillsButton
               uiMode={uiMode}
               open={!!slash}
