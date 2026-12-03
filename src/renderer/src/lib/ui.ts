@@ -95,6 +95,9 @@ const base =
 /** Apple system-blue primary, subtle inner highlight. */
 export const btnPrimary = `${base} h-9 rounded-[10px] bg-accent-solid px-4 text-[14px] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.25),0_1px_2px_rgba(0,122,255,0.3)] hover:bg-accent-solid-hover`
 
+/** Destructive primary action button. */
+export const btnDanger = `${base} h-9 rounded-[10px] bg-red px-4 text-[14px] text-white hover:bg-red/90 focus-visible:outline-red`
+
 /** Neutral filled button (secondary). */
 export const btnSecondary = `${base} h-9 rounded-[10px] bg-fill px-4 text-[14px] text-ink hover:bg-fill-hover`
 

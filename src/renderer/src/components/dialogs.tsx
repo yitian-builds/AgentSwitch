@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { API_KEY_PAGES, REASONIX_MODELS, type ReasonixModel, type ApiKeyConfig, type ProfileKind, type ProfileState } from '@shared/types'
 import { canUseOAuthLogin, getProviderCapabilities } from '@shared/providerCapabilities'
 import { ipcError, useAppActions, useAppData, useAppOverlays } from '../state/AppContext'
-import { KIND_META, btnGhost, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
+import { KIND_META, btnDanger, btnGhost, btnPrimary, btnSecondary, inputCls } from '../lib/ui'
 import { KindAvatar, Modal, ProfileAvatar } from './common'
 import { IconX } from './icons'
 import { t } from '../state/i18n'
@@ -451,7 +451,7 @@ export function ConfirmDialog() {
           </button>
           <button
             ref={okRef}
-            className={c.destructive ? btnPrimary.replace('bg-accent', 'bg-red').replace('hover:bg-accent-hover', 'hover:bg-red') + ' shadow-none' : btnPrimary}
+            className={c.destructive ? btnDanger : btnPrimary}
             onClick={() => c.resolve(true)}
           >
             {c.confirmLabel}
