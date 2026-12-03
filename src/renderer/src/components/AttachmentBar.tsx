@@ -56,6 +56,25 @@ function AttachmentPreviewCard({
   const title = attachmentTitle(a)
   const meta = resolveFileTypeMeta(a.name, a.mimeType)
   const { candidate, imageKey, fail } = useImageCandidate(a.isImage ? attachmentImages(a, projectDir) : [], revision)
+  if (a.isDirectory) {
+    return (
+      <div title={title} className="group relative flex h-[34px] max-w-[200px] shrink-0 items-center gap-1.5 overflow-hidden rounded-md border border-hairline bg-surface pl-2 pr-2.5 shadow-sm transition-colors hover:border-black/20 dark:bg-surface-2 dark:hover:border-white/20">
+        <IconFolder size={15} className="shrink-0 text-ink-2" />
+        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">{a.name}</span>
+        {onRemove && (
+          <button
+            type="button"
+            title={t("common.remove")}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => { e.stopPropagation(); onRemove(a) }}
+            className="flex size-5 shrink-0 items-center justify-center rounded-full text-ink-3 opacity-0 transition-all hover:bg-black/5 hover:text-ink group-hover:opacity-100 dark:hover:bg-white/10"
+          >
+            <IconX size={12} />
+          </button>
+        )}
+      </div>
+    )
+  }
   const tooltip = [title, meta.label ? `${meta.label} · ${t('att.clickPreview')}` : t('att.clickPreview')].filter(Boolean).join('\n')
 
   return (
