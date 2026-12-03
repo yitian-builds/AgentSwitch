@@ -7,9 +7,9 @@ import { useAppActions, useSortedAccounts } from '../state/AppContext'
 import { activeThread, useChat } from '../state/chat'
 import { pickDriver, useDraft } from '../state/draft'
 import {
-  ALL_PACKS_ID, EXT_TABS, PINNED_PACK_ID, QUICK_CAPABILITY_TABS, capabilityLabel, cycleQuickCapabilityTab, extensionPack, extensionPackLabel, extensionPinKey, isEverydayCapability,
-  groupExtensionPacks, matchesExtensionSearch, type buildQuickCapabilitiesView, type ExtensionPack,
-  type ExtensionPackFilter, type ExtTabId, type QuickCapabilityItem, type QuickCapabilityTab
+  EXT_TABS, capabilityLabel, extensionPack, extensionPackLabel, extensionPinKey, isEverydayCapability,
+  groupExtensionPacks, matchesExtensionSearch, type CommandMenuGroupId, type CommandMenuView, type ExtensionPack,
+  type ExtensionPackFilter, type ExtTabId, type QuickCapabilityItem
 } from '../lib/slashTrigger'
 import type { Locale, MsgKey } from '@shared/i18n'
 import type { ExtDescription, ExtDetail, ExtOverview, ExtPackMeta, ExtSource, McpServer, ProfileKind, ProfileState, RuleFile, RuleScope } from '@shared/types'
@@ -20,7 +20,7 @@ import {
 } from '../state/extensions'
 import { t, useI18n } from '../state/i18n'
 import { Markdown } from './Markdown'
-import { IconChevronDown, IconCopy, IconExternal, IconFile, IconFolder, IconFolderTree, IconRefresh, IconSearch, IconSlash, IconStar, Spinner } from './icons'
+import { IconChevronDown, IconCopy, IconExternal, IconFile, IconFolder, IconFolderTree, IconPlug, IconPuzzle, IconRefresh, IconSearch, IconSlash, IconSparkle, IconStar, IconWorkflow, Spinner } from './icons'
 
 const SOURCE_KEY = { project: 'ext.src.project', global: 'ext.src.global', plugin: 'ext.src.plugin', builtin: 'ext.src.builtin' } as const
 export const sourceLabel = (s: ExtSource): string => t(SOURCE_KEY[s])
@@ -540,7 +540,7 @@ export function QuickSkillsButton({ open, onToggle, uiMode = 'developer' }: { op
       title={`${label} · ${t('ext.quickSkillsTip')}`}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onToggle}
-      className={`flex h-7 shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-[12px] font-medium whitespace-nowrap transition-colors hover:bg-fill hover:text-ink @min-[560px]/chat-pane:px-2.5 ${open ? 'bg-accent/10 text-accent' : 'text-ink-2'}`}
+      className={`flex h-7 shrink-0 items-center justify-center gap-1 rounded-md px-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] @min-[560px]/chat-pane:px-2 ${open ? 'bg-black/[0.05] text-ink dark:bg-white/[0.07]' : 'text-ink-2'}`}
     >
       <IconSlash size={13} className="shrink-0" />
       <span className="hidden @min-[560px]/chat-pane:inline">{label}</span>
@@ -631,9 +631,41 @@ const TYPE_BADGE_KEY = {
   mcp: 'ext.badge.mcp', rules: 'ext.badge.rule', hooks: 'ext.badge.hook'
 } as const satisfies Record<QuickCapabilityItem['type'], MsgKey>
 
+const CMD_GROUP_LABEL_KEY: Record<Exclude<CommandMenuGroupId, 'results'>, MsgKey> = {
+  favorites: 'ext.cmdGroupFavorites',
+  quickActions: 'ext.cmdGroupQuick',
+  projectAndSkills: 'ext.cmdGroupSkills'
+}
+
+function CapabilityTypeIcon({ type, active }: { type: QuickCapabilityItem['type']; active: boolean }) {
+  const cls = `shrink-0 ${active ? 'text-ink-2' : 'text-ink-3'}`
+  switch (type) {
+    case 'skills': return <IconSlash size={14} className={cls} aria-hidden />
+    case 'agents': return <IconSparkle size={14} className={cls} aria-hidden />
+    case 'plugins': return <IconPuzzle size={14} className={cls} aria-hidden />
+    case 'mcp': return <IconPlug size={14} className={cls} aria-hidden />
+    case 'rules': return <IconFile size={14} className={cls} aria-hidden />
+    case 'hooks': return <IconWorkflow size={14} className={cls} aria-hidden />
+  }
+}
+
+function capabilitySourceBadge(entry: QuickCapabilityItem, locale: Locale): string {
+  const { type, item } = entry
+  if (type === 'skills') {
+    if (item.source === 'builtin') return t('ext.src.builtin')
+    const pack = extensionPack(item)
+    return extensionPackLabel(pack, locale)
+  }
+  if (type === 'agents') return item.plugin || t(TYPE_BADGE_KEY[type])
+  if (type === 'plugins') return item.marketplace || t(TYPE_BADGE_KEY[type])
+  if (type === 'mcp') return t('ext.badge.mcp')
+  if (type === 'rules') return t(SCOPE_KEY[item.scope])
+  return t('ext.badge.hook')
+}
+
 export function QuickSkillsPopover({
   uiMode = 'developer', advancedOpen = false, advancedCount = 0, onToggleAdvanced,
-  mode, query, groups, onTab, onPackFilter, onTogglePack,
+  mode, query, menu,
   kind, pins, loading, active, onQuery, onPick, onHover, onDismiss, onCancel, onManage
 }: {
   uiMode?: UiMode
@@ -642,10 +674,7 @@ export function QuickSkillsPopover({
   onToggleAdvanced?: () => void
   mode: 'inline' | 'picker'
   query: string
-  groups: ReturnType<typeof buildQuickCapabilitiesView>
-  onTab: (tab: QuickCapabilityTab) => void
-  onPackFilter: (id: string) => void
-  onTogglePack: (id: string) => void
+  menu: CommandMenuView
   kind: ProfileKind | undefined
   pins: string[]
   loading: boolean
@@ -659,25 +688,19 @@ export function QuickSkillsPopover({
 }) {
   const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
-  const filters = useRef<HTMLDivElement>(null)
-  const tabs = useRef<HTMLDivElement>(null)
   const picker = mode === 'picker'
   const simple = uiMode === 'simple'
   const { locale } = useI18n()
   const preferOriginal = useShowOriginalDesc()
   const original = !simple && preferOriginal
-  const { effectiveTab, fallbackAll, allCount, showTypeBadge, packs, sections, flat, showPackBar, packFilter, tabCounts } = groups
-  const searching = !!query.trim()
+  const { totalCount, searching, groups, flat } = menu
   const selected = flat[active]
-  const selectedFilter = packs.findIndex((pack) => pack.id === packFilter)
-  const filterIndex = Math.max(0, selectedFilter)
   const rowIndices = new Map(flat.map((item, index) => [item, index]))
 
   const hasMountedList = useRef(false)
   useEffect(() => {
     const el = list.current
     if (!el) return
-    // Keep the top group header fully visible at rest and when resetting to the first row.
     if (active === 0) {
       if (el.scrollTop !== 0) el.scrollTop = 0
       hasMountedList.current = true
@@ -690,14 +713,6 @@ export function QuickSkillsPopover({
     el.querySelector<HTMLElement>(`[data-skill-index="${active}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [active, flat])
   useEffect(() => {
-    const el = filters.current
-    if (!el || filterIndex === 0) return
-    el.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
-  }, [filterIndex, showPackBar])
-  useEffect(() => {
-    tabs.current?.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [effectiveTab])
-  useEffect(() => {
     const outside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Element) || root.current?.contains(target) || target.closest('[data-quick-skills-toggle]')) return
@@ -708,223 +723,154 @@ export function QuickSkillsPopover({
   }, [onDismiss])
   useEscape(onCancel, picker, onCancel)
 
-  const showGroupedSections = !showTypeBadge && packFilter === ALL_PACKS_ID
-
-  const renderResult = (entry: QuickCapabilityItem) => {
+  const renderRow = (entry: QuickCapabilityItem) => {
     const index = rowIndices.get(entry)!
     const pinKey = extensionPinKey(entry)
     const starred = pins.includes(pinKey)
     const description = capabilitySubtitle(entry, original)
     const label = simple && entry.type === 'skills' && entry.item.insert === '/compact' ? t('mode.compact') : capabilityLabel(entry)
     const highlighted = index === active
-    const tone = EXT_CAPABILITY_TONE[entry.type]
+    const badge = capabilitySourceBadge(entry, locale)
     return (
-      <div key={`${pinKey}:${index}`} data-skill-index={index} onMouseEnter={() => onHover(index)}
-        className={`group relative flex min-w-0 items-center gap-1 rounded-md pr-1.5 transition-colors ${highlighted ? 'bg-(--as-active-bg)' : 'hover:bg-(--as-hover-bg)'}`}>
-        {highlighted && <span aria-hidden className="absolute top-1.5 bottom-1.5 left-0.5 w-[2px] rounded-full bg-ink/70" />}
-        <button type="button" aria-pressed={highlighted} onFocus={() => onHover(index)} onMouseDown={(event) => event.preventDefault()}
-          onClick={() => onPick(entry)} className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-2.5 text-left">
-          <span className={`size-1.5 shrink-0 rounded-full bg-current ${tone.text}`} aria-hidden />
-          <span className="min-w-0 flex-1">
-            <span className={`block truncate text-[12.5px] leading-4 ${highlighted ? 'font-medium text-ink' : 'text-ink'} ${entry.type === 'skills' || entry.type === 'rules' ? 'font-mono' : ''}`}>{label}</span>
-            {description && <span className="mt-0.5 block truncate text-[11.5px] leading-4 text-ink-2">{description}</span>}
+      <div
+        key={`${pinKey}:${index}`}
+        data-skill-index={index}
+        onMouseEnter={() => onHover(index)}
+        className={`group flex h-[34px] min-w-0 items-center gap-1 rounded-[8px] pr-1 transition-colors ${
+          highlighted ? 'bg-(--as-active-bg)' : 'hover:bg-(--as-hover-bg)'
+        }`}
+      >
+        <button
+          type="button"
+          aria-pressed={highlighted}
+          onFocus={() => onHover(index)}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => onPick(entry)}
+          className="flex h-full min-w-0 flex-1 items-center gap-2 pl-2 text-left"
+        >
+          <CapabilityTypeIcon type={entry.type} active={highlighted} />
+          <span className={`shrink-0 max-w-[46%] truncate text-[13px] font-medium text-ink ${entry.type === 'skills' || entry.type === 'rules' ? 'font-mono' : ''}`}>
+            {label}
           </span>
-          {!simple && showTypeBadge && <span className={`shrink-0 rounded bg-fill px-1.5 py-0.5 text-[10px] leading-none text-ink-2`}>{t(TYPE_BADGE_KEY[entry.type])}</span>}
+          {description && (
+            <span className="min-w-0 flex-1 truncate text-[12px] text-ink-3">
+              {description}
+            </span>
+          )}
+          {!simple && badge && (
+            <span className="shrink-0 max-w-[104px] truncate rounded bg-(--as-hover-bg) px-1.5 py-0.5 text-[11px] leading-none text-ink-3">
+              {badge}
+            </span>
+          )}
         </button>
-        {kind && <CapabilityPin kind={kind} pinKey={pinKey} pinned={starred}
-          className={starred || highlighted ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'} />}
+        {kind && (
+          <CapabilityPin
+            kind={kind}
+            pinKey={pinKey}
+            pinned={starred}
+            className={starred || highlighted ? '' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}
+          />
+        )}
       </div>
     )
   }
 
+  const selectedDescription = selected ? (capabilitySubtitle(selected, original) || capabilityLabel(selected)) : ''
+
   return (
-    <div ref={root} data-quick-skills-popover onKeyDown={(event) => {
-      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-      if (!picker && event.key === 'Escape') {
-        event.preventDefault()
-        onCancel()
-        return
-      }
-      if (event.metaKey || event.ctrlKey || event.altKey) return
-      if (!simple && event.key === 'Tab') {
-        event.preventDefault()
-        onTab(cycleQuickCapabilityTab(effectiveTab, event.shiftKey ? -1 : 1))
-      } else if (!simple && picker && !query.trim() && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-        event.preventDefault()
-        const direction = event.key === 'ArrowLeft' ? -1 : 1
-        if (showPackBar) onPackFilter(packs[(filterIndex + direction + packs.length) % packs.length].id)
-        else onTab(cycleQuickCapabilityTab(effectiveTab, direction))
-      } else if (flat.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-        event.preventDefault()
-        const direction = event.key === 'ArrowDown' ? 1 : -1
-        onHover((active + direction + flat.length) % flat.length)
-      } else if (event.key === 'Enter' && selected && !(event.target instanceof HTMLButtonElement)) {
-        event.preventDefault()
-        onPick(selected)
-      }
-    }} className="@container/skills-panel flex as-skills-panel w-full flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]">
-      {(picker || !simple) && (
-        <div className={`flex shrink-0 flex-col border-b border-hairline bg-elevated ${
-          picker && !simple
-            ? '@min-[760px]/skills-panel:h-11 @min-[760px]/skills-panel:flex-row @min-[760px]/skills-panel:items-center @min-[760px]/skills-panel:justify-between @min-[760px]/skills-panel:gap-3 @min-[760px]/skills-panel:px-3.5'
-            : ''
-        }`}>
-          {picker && (
-            <div className={`flex h-10 min-w-0 flex-1 items-center gap-2 px-3.5 ${!simple ? '@min-[760px]/skills-panel:h-full @min-[760px]/skills-panel:px-0' : ''}`}>
-              <IconSearch size={14} className="shrink-0 text-ink-3" />
-              <input
-                autoFocus
-                value={query}
-                aria-label={t(simple ? 'mode.skillsSearch' : 'ext.quickSearchPlaceholder')}
-                placeholder={t(simple ? 'mode.skillsSearch' : 'ext.quickSearchPlaceholder')}
-                spellCheck={false}
-                onChange={(event) => onQuery(event.target.value)}
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
-              />
-            </div>
-          )}
-          {!simple && (
-            <div
-              ref={tabs}
-              role="group"
-              aria-label={t('set.extensions')}
-              className={`no-scrollbar flex shrink-0 items-stretch gap-0.5 overflow-x-auto ${
-                picker
-                  ? 'h-9 border-t border-hairline px-2.5 @min-[760px]/skills-panel:h-full @min-[760px]/skills-panel:border-t-0 @min-[760px]/skills-panel:px-0'
-                  : 'h-10 px-3'
-              }`}
-            >
-              {kind === 'kiro' && <span className="mr-1 flex shrink-0 items-center gap-1 text-[11px] font-medium text-engine-kiro"><BrandIcon kind="kiro" size={14} />Kiro</span>}
-              {QUICK_CAPABILITY_TABS.map((id) => {
-                const count = id === 'all' ? allCount : tabCounts[id]
-                const isActive = effectiveTab === id
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={isActive}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => onTab(id)}
-                    className={`flex shrink-0 items-center gap-1 border-b-2 px-2 text-[12px] whitespace-nowrap transition-colors ${
-                      isActive ? 'border-ink font-medium text-ink' : 'border-transparent text-ink-2 hover:text-ink'
-                    }`}
-                  >
-                    {t(`ext.tab.${id}`)}
-                    <span className={`text-[11px] tabular-nums ${isActive ? 'text-ink-2' : searching && id !== 'all' && count === 0 ? 'text-ink-3/50' : 'text-ink-3'}`}>{count}</span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
+    <div
+      ref={root}
+      data-quick-skills-popover
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        if (!picker && event.key === 'Escape') {
+          event.preventDefault()
+          onCancel()
+          return
+        }
+        if (event.metaKey || event.ctrlKey || event.altKey) return
+        if (flat.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+          event.preventDefault()
+          const direction = event.key === 'ArrowDown' ? 1 : -1
+          onHover((active + direction + flat.length) % flat.length)
+        } else if (event.key === 'Enter' && selected && !(event.target instanceof HTMLButtonElement)) {
+          event.preventDefault()
+          onPick(selected)
+        }
+      }}
+      className="as-skills-panel flex w-full flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]"
+    >
+      {picker && (
+        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3">
+          <IconSearch size={14} className="shrink-0 text-ink-3" />
+          <input
+            autoFocus
+            value={query}
+            aria-label={t(simple ? 'mode.skillsSearch' : 'ext.quickSearchPlaceholder')}
+            placeholder={t(simple ? 'mode.skillsSearch' : 'ext.quickSearchPlaceholder')}
+            spellCheck={false}
+            onChange={(event) => onQuery(event.target.value)}
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
+          />
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Column 1: Left Pack Directory Rail (>= 860px, hidden for single-source categories) */}
-        {!simple && showPackBar && (
-          <nav
-            ref={filters}
-            aria-label={t('ext.pack.filter')}
-            className="hidden min-h-0 w-[196px] shrink-0 flex-col border-r border-hairline bg-surface-2 @min-[860px]/skills-panel:flex"
-          >
-            <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain p-2">
-              {packs.map((pack, index) => {
-                const label = extensionPackLabel(pack, locale)
-                const isSelected = index === filterIndex
-                return (
-                  <button
-                    key={pack.id}
-                    type="button"
-                    title={label}
-                    aria-pressed={isSelected}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => onPackFilter(pack.id)}
-                    className={`flex h-[30px] w-full min-w-0 items-center justify-between gap-2 rounded-md px-2.5 text-left text-[12px] transition-colors ${
-                      isSelected
-                        ? 'bg-(--as-active-bg) font-semibold text-ink'
-                        : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
-                    }`}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{label}</span>
-                    <span className={`shrink-0 text-[11px] tabular-nums ${isSelected ? 'text-ink-2' : 'text-ink-3'}`}>{pack.count}</span>
-                  </button>
-                )
-              })}
-            </div>
-          </nav>
-        )}
-
-        {/* Column 2: Center Capability List */}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-editor-canvas">
-          {/* Compact pack selector for 2-col / 1-col (< 860px) when multiple packs exist */}
-          {!simple && showPackBar && (
-            <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-2 px-2.5 @min-[860px]/skills-panel:hidden">
-              <span className="shrink-0 text-[11px] text-ink-3">{t('ext.pack.filter')}</span>
-              <select
-                aria-label={t('ext.pack.filter')}
-                value={packs[filterIndex]?.id ?? ALL_PACKS_ID}
-                onChange={(event) => onPackFilter(event.target.value)}
-                className="min-w-0 flex-1 truncate bg-transparent text-right text-[12px] font-medium text-ink outline-none tabular-nums"
-              >
-                {packs.map((pack) => (
-                  <option key={pack.id} value={pack.id}>
-                    {extensionPackLabel(pack, locale)} ({pack.count})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          <div ref={list} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pt-2 px-2 py-2">
-            {fallbackAll && <p role="status" className="px-2 py-1.5 text-[11.5px] text-ink-2">{t('ext.quickFallbackHint')}</p>}
-            {simple
-              ? flat.filter(isEverydayCapability).map(renderResult)
-              : !showGroupedSections
-                ? flat.map(renderResult)
-                : sections.map(({ pack, items, expanded }) => (
-                  <div key={pack.id} className="pb-1.5 last:pb-0">
-                    <PackHeading pack={pack} expanded={expanded} locked={searching} onToggle={() => { if (!searching) onTogglePack(pack.id) }} />
-                    {expanded && <div className="mt-0.5 space-y-0.5">{items.map(renderResult)}</div>}
-                  </div>
-                ))}
-            {simple && advancedCount > 0 && (
+      <div ref={list} tabIndex={-1} className="min-h-0 max-h-[288px] flex-1 overflow-y-auto overscroll-contain scroll-pt-1.5 p-1.5">
+        {simple ? (
+          <>
+            {flat.filter(isEverydayCapability).map(renderRow)}
+            {advancedCount > 0 && (
               <div className="mt-1 border-t border-hairline pt-1">
-                <button type="button" aria-expanded={advancedOpen} onMouseDown={(event) => event.preventDefault()}
-                  onClick={onToggleAdvanced} className="flex w-full items-center gap-1 rounded-md px-2 py-1 text-left text-[12px] text-ink-2 hover:bg-fill">
+                <button
+                  type="button"
+                  aria-expanded={advancedOpen}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={onToggleAdvanced}
+                  className="flex w-full items-center gap-1 rounded-md px-2 py-1 text-left text-[12px] text-ink-2 hover:bg-(--as-hover-bg)"
+                >
                   <IconChevronDown size={12} className={`process-chevron ${advancedOpen ? 'rotate-180' : ''}`} />
                   {t('mode.advancedTools')}
                 </button>
-                {advancedOpen && flat.filter((entry) => !isEverydayCapability(entry)).map(renderResult)}
+                {advancedOpen && flat.filter((entry) => !isEverydayCapability(entry)).map(renderRow)}
               </div>
             )}
-            {!flat.length && !sections.length && !advancedCount && <div className="px-2.5 py-3 text-[12px] text-ink-2">{t(loading ? 'ext.quickLoading' : searching ? 'ext.quickNoMatch' : packFilter === PINNED_PACK_ID ? 'ext.noPinned' : 'ext.quickEmpty')}</div>}
-            {effectiveTab === 'skills' && !searching && !showPackBar && flat.length === 1 && packs.some((pack) => pack.id === 'builtin') && (
-              <p className="px-2.5 py-2 text-[12px] text-ink-2">{t(loading ? 'ext.quickLoading' : 'ext.quickEmpty')}</p>
-            )}
+          </>
+        ) : searching ? (
+          <div className="space-y-0.5">{flat.map(renderRow)}</div>
+        ) : (
+          groups.map((group, groupIndex) => (
+            <div key={group.id} className={groupIndex > 0 ? 'mt-1.5' : ''}>
+              {group.id !== 'results' && (
+                <div className="px-2 pt-1 pb-1 text-[11px] font-medium text-ink-3 select-none">
+                  {t(CMD_GROUP_LABEL_KEY[group.id])}
+                </div>
+              )}
+              <div className="space-y-0.5">{group.items.map(renderRow)}</div>
+            </div>
+          ))
+        )}
+        {!flat.length && !advancedCount && (
+          <div className="px-2.5 py-3 text-[12px] text-ink-2">
+            {t(loading ? 'ext.quickLoading' : searching ? 'ext.quickNoMatch' : 'ext.quickEmpty')}
           </div>
-        </div>
-
-        {/* Column 3: Right Live Detail Preview (fixed 330px on >= 860px, hidden on < 560px) */}
-        {!simple && selected && (
-          <aside className="hidden min-h-0 w-[clamp(240px,42%,330px)] shrink-0 flex-col border-l border-hairline bg-surface-2 @min-[560px]/skills-panel:flex @min-[860px]/skills-panel:w-[330px]">
-            <div key={`${effectiveTab}:${active}:${extensionPinKey(selected)}`} tabIndex={-1} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-4 py-3.5">
-              <div className="flex items-start justify-between gap-2">
-                <h2 className={`min-w-0 text-[15px] leading-snug font-semibold break-words [overflow-wrap:anywhere] text-ink ${selected.type === 'skills' || selected.type === 'rules' ? 'font-mono' : ''}`}>{capabilityLabel(selected)}</h2>
-                {kind && <CapabilityPin kind={kind} pinKey={extensionPinKey(selected)} pinned={pins.includes(extensionPinKey(selected))} onToggle={() => onHover(active)} />}
-              </div>
-              <CapabilityInfo entry={selected} original={original} quick />
-            </div>
-            <div className="flex shrink-0 items-center justify-end border-t border-hairline px-3.5 py-2">
-              <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => onPick(selected)}
-                className="rounded-md bg-(--as-primary-btn-bg) px-2.5 py-1 text-[11.5px] font-medium text-(--as-primary-btn-fg) transition-opacity hover:opacity-90">{t('ext.quickInsert')}</button>
-            </div>
-          </aside>
         )}
       </div>
-      {!simple && <div className="flex min-h-[25px] shrink-0 items-center justify-between gap-x-2 border-t border-hairline px-3 text-[11px] text-ink-2">
-        <span>{t('ext.quickNavHint')}</span>
-        <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={onManage}
-          className="rounded-md px-1 py-0.5 text-right hover:text-ink">{t('ext.manageAll')}</button>
-      </div>}
+
+      {!simple && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-hairline bg-surface-2 px-3 py-2">
+          <p className="min-w-0 flex-1 line-clamp-2 text-[12px] leading-[1.45] text-ink-2">
+            {selectedDescription || t('ext.quickNavHint')}
+          </p>
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onManage}
+            className="shrink-0 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-ink-2 tabular-nums transition-colors hover:bg-(--as-hover-bg) hover:text-ink"
+          >
+            {t('ext.browseAllCount', { n: totalCount })}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

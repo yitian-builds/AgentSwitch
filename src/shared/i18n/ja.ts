@@ -1885,5 +1885,10 @@ export const ja: Dict = {
   'turnNav.imageFallback': '[画像]',
   'turnNav.attachmentFallback': '[添付ファイル]',
   'turnNav.streamingFallback': '思考・生成中…',
-  'turnNav.emptyReplyFallback': '返信はまだありません'
+  'turnNav.emptyReplyFallback': '返信はまだありません',
+  'ext.cmdGroupFavorites': 'ピン留め・最近使用',
+  'ext.cmdGroupQuick': 'クイック操作',
+  'ext.cmdGroupSkills': 'プロジェクト・スキル',
+  'ext.browseAllCount': 'すべて見る ({n}) →',
+  'wb.compactRingTip': 'クリックして長い会話を圧縮'
 }

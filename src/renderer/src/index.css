@@ -776,13 +776,12 @@ label {
   .as-composer-expanded { height: clamp(260px, 50%, calc(100% - 3.5rem)); }
   .as-composer-completion > div { max-height: min(380px, calc(50dvh - 4.5rem)); }
   .as-composer-skills {
-    max-width: calc(100vw - 24px);
+    width: min(540px, calc(100vw - 24px));
     overflow: hidden;
   }
 
   .as-skills-panel {
-    height: min(392px, calc(100dvh - 12rem));
-    max-height: 100%;
+    max-height: min(380px, calc(100dvh - 12rem));
     width: 100%;
   }
 

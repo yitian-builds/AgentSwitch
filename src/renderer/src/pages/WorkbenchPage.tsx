@@ -8,7 +8,7 @@ import type { ModelOption, ProfileId, ProfileState } from '@shared/types'
 import { AnchoredPopover } from '../components/AnchoredPopover'
 import { QuickSkillsButton, QuickSkillsPopover } from '../components/Extensions'
 import { FileSearchMenu } from '../components/FileSearchMenu'
-import { useOverview, usePins } from '../state/extensions'
+import { recordRecentCapability, useOverview, usePins, useRecentCapabilities } from '../state/extensions'
 import { useFileSearch, type ComposerFileCandidate } from '../state/useFileSearch'
 import { UiModeControl } from '../components/UiModeControl'
 import { StarterScenes } from '../components/StarterScenes'
@@ -16,7 +16,7 @@ import { ZeroAccountWizard } from '../components/ZeroAccountWizard'
 import { fillStarterPrompt, shouldShowZeroAccountWizard } from '../lib/starterCards'
 import { getModeCopyKey, getSimpleEngineNameKey, getUiModeVisibility } from '../lib/uiMode'
 import { useAppActions, useAppData, useAppDrawer, useAppLayout, useSortedAccounts } from '../state/AppContext'
-import { applyCapabilityInsert, buildCapabilityInsert, buildQuickCapabilitiesView, cycleQuickCapabilityTab, extensionPinKey, hasFriendlyDescription, isEverydayCapability, matchSlashTrigger, scanCapabilityReferences, type ExtTabId, type QuickCapabilityItem, type QuickCapabilityTab, type SlashTrigger } from '../lib/slashTrigger'
+import { applyCapabilityInsert, buildCapabilityInsert, buildCommandMenuView, extensionPinKey, hasFriendlyDescription, isEverydayCapability, matchSlashTrigger, scanCapabilityReferences, type QuickCapabilityItem, type SlashTrigger } from '../lib/slashTrigger'
 import {
   clampFileTreeWidth, clampPanelHeight, clampPanelWidth, defaultPanelWidth, EDITOR_CHAT_MIN_W,
   EDITOR_PANEL_DEFAULT_H, EDITOR_PANEL_RESET_RATIO, EDITOR_TREE_DEFAULT_W, setEditorDockPosition,
@@ -1971,15 +1971,15 @@ function DriverPicker({ driver, model, onPick }: { driver: ProfileState | null; 
     <div className="relative min-w-0 shrink">
       <button ref={trigger}
         onClick={() => setOpen((o) => !o)}
-        className={`flex h-8 max-w-full min-w-0 items-center gap-1.5 rounded-full pr-2 pl-1 text-[13px] font-medium whitespace-nowrap text-ink transition-colors hover:bg-fill ${open ? 'bg-fill' : ''}`}
+        className={`flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md pr-1.5 pl-1 text-[12.5px] font-medium whitespace-nowrap transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] ${open ? 'bg-black/[0.05] text-ink dark:bg-white/[0.07]' : 'text-ink-2'}`}
         title={driver ? [driver.name, simple ? effectiveModel(model, driver) : t('wb.driverHint')].filter(Boolean).join(' · ') : t(simple ? 'mode.assistant' : 'wb.driverHint')}
         aria-expanded={open}
       >
         <span className="shrink-0">
-          {simple && driver ? <span aria-hidden className={`block size-2 rounded-full bg-current ${ENGINE_TONE[driver.kind].text}`} /> : driver ? <ProfileAvatar profile={driver} size={22} /> : <span className="block h-[22px] w-[22px] rounded-[6px] border border-dashed border-black/20 dark:border-white/25" />}
+          {simple && driver ? <span aria-hidden className={`block size-2 rounded-full bg-current ${ENGINE_TONE[driver.kind].text}`} /> : driver ? <ProfileAvatar profile={driver} size={18} /> : <span className="block h-[18px] w-[18px] rounded-[5px] border border-dashed border-black/20 dark:border-white/25" />}
         </span>
         <span className="min-w-0 max-w-[78px] truncate @min-[560px]/chat-pane:max-w-[120px] @min-[720px]/chat-pane:max-w-[150px]">{driver ? simple ? t(getSimpleEngineNameKey(driver.kind)) : driver.name : t(simple ? 'mode.assistant' : 'wb.pickModel')}</span>
-        <IconChevronDown size={13} className="shrink-0 text-ink-3" />
+        <IconChevronDown size={12} className="shrink-0 text-ink-3" />
       </button>
       {open && (
         <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="top-start"
@@ -2061,7 +2061,7 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
     <div className="relative min-w-0 shrink">
       <button ref={trigger} aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        className={`flex h-7 max-w-full min-w-0 items-center gap-1 rounded-full pr-2 pl-2.5 text-[12px] font-medium whitespace-nowrap transition-colors hover:text-ink ${ENGINE_TONE[account.kind].soft} ${ENGINE_TONE[account.kind].text} ${open ? 'ring-1 ring-current' : ''}`}
+        className={`flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md px-2 text-[12.5px] font-medium whitespace-nowrap transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] ${open ? 'bg-black/[0.05] text-ink dark:bg-white/[0.07]' : 'text-ink-2'}`}
         title={model || defaultModel || t('wb.subModelHint')}
       >
         <span className="min-w-0 max-w-[84px] truncate @min-[560px]/chat-pane:max-w-[160px] @min-[720px]/chat-pane:max-w-[260px]">{model ? modelLabel(model, account.id) : defaultModel ? t('wb.defaultResolved', { model: modelLabel(defaultModel, account.id) }) : t('common.default')}</span>
@@ -2343,11 +2343,10 @@ function Composer({
   const [slash, setSlash] = useState<(
     | ({ mode: 'inline' } & SlashTrigger)
     | { mode: 'picker'; query: string }
-  ) & { tab: QuickCapabilityTab; tabLocked: boolean; index: number; activePinKey?: string; packFilter?: string; collapsedPacks?: ReadonlySet<string> } | null>(null)
+  ) & { index: number; activePinKey?: string } | null>(null)
   const [file, setFile] = useState<{ trigger: FileTrigger; index: number } | null>(null)
   const fileMenuId = useId()
   const [capabilityReferences, setCapabilityReferences] = useState<ReadonlyMap<string, QuickCapabilityItem['type']>>(() => new Map())
-  const [lastPickerTab, setLastPickerTab] = useState<ExtTabId>('skills')
   const extensionsEnabled = !!driver && getProviderCapabilities(driver.kind).supportsExtensions
   const overview = useOverview(extensionsEnabled ? driver.id : null, projectDir, !!slash && extensionsEnabled)
   const [advancedSkills, setAdvancedSkills] = useState(false)
@@ -2361,33 +2360,30 @@ function Composer({
   const compactDesc = t(developer ? 'wb.compactSlashDesc' : 'mode.compact')
   const builtinSlash = useMemo(() => [makeCompactSlashItem(compactDesc)], [compactDesc])
   const pins = usePins(driver?.kind)
+  const recentIds = useRecentCapabilities(driver?.kind)
   const { locale: skillLocale } = useI18n()
   const slashQuery = slash?.query
-  const slashTab = slash?.tab
-  const tabLocked = slash?.tabLocked
-  const packFilter = slash?.packFilter
-  const collapsedPacks = slash?.collapsedPacks
-  const slashGroups = useMemo(
+  const slashMenu = useMemo(
     () => {
-      if (slashTab === undefined || slashQuery === undefined) return null
-      const view = buildQuickCapabilitiesView(overview.data, builtinSlash, {
-        tab: quickSkillsSimple ? 'all' : slashTab, tabLocked, query: slashQuery, pinned: pins, packFilter, collapsedPacks, locale: skillLocale
+      if (slashQuery === undefined) return null
+      const view = buildCommandMenuView(overview.data, builtinSlash, {
+        query: slashQuery, pinned: pins, recentIds, locale: skillLocale
       })
       if (!quickSkillsSimple) return view
       const basic = view.flat.filter(isEverydayCapability).sort((a, b) => Number(hasFriendlyDescription(b)) - Number(hasFriendlyDescription(a)))
       const advanced = view.flat.filter((entry) => !isEverydayCapability(entry))
       return { ...view, flat: advancedSkills ? [...basic, ...advanced] : basic, advancedCount: advanced.length }
     },
-    [overview.data, builtinSlash, slashTab, tabLocked, slashQuery, pins, packFilter, collapsedPacks, skillLocale, quickSkillsSimple, advancedSkills]
+    [overview.data, builtinSlash, slashQuery, pins, recentIds, skillLocale, quickSkillsSimple, advancedSkills]
   )
-  const slashIndex = Math.min(slash?.index ?? 0, Math.max(0, (slashGroups?.flat.length ?? 0) - 1))
-  const entryAtIndex = slashGroups?.flat[slashIndex]
+  const slashIndex = Math.min(slash?.index ?? 0, Math.max(0, (slashMenu?.flat.length ?? 0) - 1))
+  const entryAtIndex = slashMenu?.flat[slashIndex]
   const activeKey = slash?.activePinKey
   const movedIndex = activeKey && entryAtIndex && extensionPinKey(entryAtIndex) !== activeKey
-    ? slashGroups?.flat.findIndex((entry) => extensionPinKey(entry) === activeKey) ?? -1 : -1
+    ? slashMenu?.flat.findIndex((entry) => extensionPinKey(entry) === activeKey) ?? -1 : -1
   const slashActive = movedIndex >= 0 ? movedIndex : slashIndex
   const highlightCapability = (index: number) => {
-    const entry = slashGroups?.flat[index]
+    const entry = slashMenu?.flat[index]
     if (!entry) return
     setSlash((current) => current && { ...current, index, activePinKey: extensionPinKey(entry) })
   }
@@ -2636,25 +2632,16 @@ function Composer({
       const isSkillName = (name: string) => [...(overview.data?.skills ?? []), ...builtinSlash]
         .some((item) => item.name.toLowerCase() === name.toLowerCase())
       let trigger = matchSlashTrigger(value, caret)
-      if (!trigger && slash?.mode === 'inline' && slash.tabLocked) {
-        const query = value.slice(slash.start + 1, caret)
-        const queryEnd = caret - (/[ \t\u3000]+$/u.exec(query)?.[0].length ?? 0)
-        const prior = matchSlashTrigger(value, queryEnd, true) ?? matchSlashTrigger(value, queryEnd)
-        if (prior?.start === slash.start && query !== prior.query && query.length <= 48 &&
-            (slash.tab !== 'skills' || (prior.query && !isSkillName(prior.query)))) {
-          trigger = { ...prior, query }
-        }
-      }
       if (!trigger) {
         const phrase = matchSlashTrigger(value, caret, true)
         if (phrase) {
           const firstWord = phrase.query.split(/\s+/u)[0]
           // A completed command followed by prompt text still dismisses the inline menu.
           if (!isSkillName(firstWord)) {
-            const { allCount } = buildQuickCapabilitiesView(overview.data, builtinSlash, {
-              tab: 'all', query: phrase.query, pinned: [], locale: skillLocale
+            const { flat } = buildCommandMenuView(overview.data, builtinSlash, {
+              query: phrase.query, pinned: [], locale: skillLocale
             })
-            if (allCount) trigger = phrase
+            if (flat.length) trigger = phrase
           }
         }
       }
@@ -2663,7 +2650,7 @@ function Composer({
         if (current?.mode === 'inline' && current.start === trigger.start) {
           return current.query === trigger.query ? current : { ...current, ...trigger, index: 0, activePinKey: undefined }
         }
-        return { mode: 'inline', ...trigger, tab: 'skills', tabLocked: false, index: 0 }
+        return { mode: 'inline', ...trigger, index: 0 }
       })
     }
     setSlash(null)
@@ -2730,16 +2717,11 @@ function Composer({
     setSlash(null)
   }, [])
 
-  const selectCapabilityTab = (tab: QuickCapabilityTab) => {
-    if (!slash || (slash.tab === tab && slash.tabLocked)) return
-    if (slash.mode === 'picker' && tab !== 'all') setLastPickerTab(tab)
-    setSlash({ ...slash, tab, tabLocked: true, index: 0, activePinKey: undefined, packFilter: undefined, collapsedPacks: undefined })
-  }
-
   /** Inserts a CLI token or localized reference, or runs standalone /compact. */
   const insertCapability = (entry: QuickCapabilityItem) => {
     const el = ta.current
     if (!slash || !el) return
+    if (driver?.kind) recordRecentCapability(driver.kind, extensionPinKey(entry))
     const picker = slash.mode === 'picker'
     const start = picker ? el.selectionStart : slash.start
     const end = picker ? el.selectionEnd : el.selectionStart
@@ -2934,20 +2916,16 @@ function Composer({
         return insertMention(p, inSub ? opts[mention.subIndex] : null)
       }
     }
-    if (slash?.mode === 'inline' && slashGroups && !composing && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (developer && e.key === 'Tab') {
-        e.preventDefault()
-        return selectCapabilityTab(cycleQuickCapabilityTab(slashGroups.effectiveTab, e.shiftKey ? -1 : 1))
-      }
-      const n = slashGroups.flat.length
+    if (slash?.mode === 'inline' && slashMenu && !composing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const n = slashMenu.flat.length
       if (n && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
         e.preventDefault()
         const d = e.key === 'ArrowDown' ? 1 : -1
         return highlightCapability((slashActive + d + n) % n)
       }
-      if (n && e.key === 'Enter') {
+      if (n && (e.key === 'Enter' || e.key === 'Tab')) {
         e.preventDefault()
-        return insertCapability(slashGroups.flat[slashActive])
+        return insertCapability(slashMenu.flat[slashActive])
       }
     }
     if (fileOpen && !composing && fileSearch.items.length && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -3021,25 +2999,17 @@ function Composer({
       <div className="@container pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[var(--chat-content-max-width)] flex-1 flex-col">
         {notice}
         {queue}
-        {slash && slashGroups && (
-          <AnchoredPopover anchor={composerSurface} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false} matchAnchorWidth
+        {slash && slashMenu && (
+          <AnchoredPopover anchor={composerSurface} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false} constrainToAnchorWidth gap={8}
             className={'as-composer-skills ' + completionSize}>
             <QuickSkillsPopover
               uiMode={uiMode}
               advancedOpen={advancedSkills}
-              advancedCount={slashGroups && 'advancedCount' in slashGroups ? slashGroups.advancedCount : 0}
+              advancedCount={slashMenu && 'advancedCount' in slashMenu ? slashMenu.advancedCount : 0}
               onToggleAdvanced={toggleAdvancedSkills}
               mode={slash.mode}
               query={slash.query}
-              groups={slashGroups}
-              onTab={selectCapabilityTab}
-              onPackFilter={(id) => setSlash((current) => current && { ...current, packFilter: id, index: 0, activePinKey: undefined })}
-              onTogglePack={(id) => setSlash((current) => {
-                if (!current) return current
-                const next = new Set(current.collapsedPacks)
-                if (!next.delete(id)) next.add(id)
-                return { ...current, collapsedPacks: next, index: 0, activePinKey: undefined }
-              })}
+              menu={slashMenu}
               kind={extensionsEnabled ? driver?.kind : undefined}
               pins={pins}
               loading={overview.loading}
@@ -3285,16 +3255,16 @@ function Composer({
                 }
                 setMention(null)
                 setFile(null)
-                setSlash({ mode: 'picker', query: '', tab: lastPickerTab, tabLocked: false, index: 0 })
+                setSlash({ mode: 'picker', query: '', index: 0 })
               }}
             />
-            {developer && <div className="mx-0.5 h-4 w-px shrink-0 bg-black/[0.08] dark:bg-white/[0.10] @min-[560px]/chat-pane:mx-1.5" />}
             <button
               onClick={() => fileInput.current?.click()}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap text-ink-2 transition-colors hover:bg-fill hover:text-ink"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md whitespace-nowrap text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]"
               title={t('wb.attachHint')}
+              aria-label={t('wb.attachHint')}
             >
-              <IconPlus size={17} />
+              <IconPlus size={16} />
             </button>
             <input
               ref={fileInput}
@@ -3307,29 +3277,50 @@ function Composer({
               }}
             />
             <div className="min-w-0 flex-1" />
-            {developer && <button
-              type="button"
-              onClick={runCompact}
-              disabled={!canCompact || compacting}
-              aria-label={t('wb.compactBtn')}
-              className="flex h-7 shrink-0 items-center justify-center gap-1 rounded-full bg-black/[0.045] px-2 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors enabled:hover:bg-black/[0.07] enabled:hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 dark:bg-white/[0.06] dark:enabled:hover:bg-white/[0.10] @min-[560px]/chat-pane:px-2.5"
-              title={
-                busy
-                  ? t('wb.compactBusy')
-                  : canCompact
-                    ? `${t('wb.compactBtn')} · ${t('wb.ctxCompactHint')}${contextTokens > 0 && contextWindow > 0 ? `\n${fmtTokens(contextTokens)} / ${fmtTokens(contextWindow)} (${Math.round((contextTokens / contextWindow) * 100)}%)` : ''}`
-                    : `${t('wb.compactBtn')} · ${t('wb.compactBtnEmpty')}`
-              }
-            >
-              <IconCompact size={13} className="shrink-0 text-ink-3" />
-              <span className="hidden @min-[560px]/chat-pane:inline">{t('wb.compactBtn')}</span>
-              {canCompact && contextTokens > 0 && (
-                <span className="text-ink-3 tabular-nums">
-                  <span className="hidden @min-[560px]/chat-pane:inline">· </span>
-                  {fmtTokens(contextTokens)}
-                </span>
-              )}
-            </button>}
+            {developer && (() => {
+              const pct = contextTokens > 0 && contextWindow > 0 ? Math.min(100, Math.round((contextTokens / contextWindow) * 100)) : 0
+              const circumference = 2 * Math.PI * 5.5
+              const dashOffset = circumference * (1 - pct / 100)
+              const ringColor = pct >= 85 ? 'text-danger' : pct >= 65 ? 'text-warn' : 'text-ink-2'
+              const tooltip = busy
+                ? t('wb.compactBusy')
+                : canCompact
+                  ? contextTokens > 0 && contextWindow > 0
+                    ? t('wb.compactRingTip', { tokens: fmtTokens(contextTokens), window: fmtTokens(contextWindow), pct })
+                    : `${t('wb.compactBtn')} · ${t('wb.ctxCompactHint')}`
+                  : `${t('wb.compactBtn')} · ${t('wb.compactBtnEmpty')}`
+              return (
+                <button
+                  type="button"
+                  onClick={runCompact}
+                  disabled={!canCompact || compacting}
+                  aria-label={t('wb.compactBtn')}
+                  className="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-md px-1.5 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors enabled:hover:bg-black/[0.05] enabled:hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 dark:enabled:hover:bg-white/[0.07]"
+                  title={tooltip}
+                >
+                  <svg width={14} height={14} viewBox="0 0 14 14" className="shrink-0 -rotate-90" aria-hidden="true">
+                    <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-black/[0.12] dark:text-white/[0.16]" />
+                    {canCompact && pct > 0 && (
+                      <circle
+                        cx="7"
+                        cy="7"
+                        r="5.5"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeDasharray={circumference}
+                        strokeDashoffset={dashOffset}
+                        className={ringColor}
+                      />
+                    )}
+                  </svg>
+                  {canCompact && contextTokens > 0 && (
+                    <span className="text-ink-2 tabular-nums">{fmtTokens(contextTokens)}</span>
+                  )}
+                </button>
+              )
+            })()}
             {busy && (
               <button type="button" onClick={onStop} className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full whitespace-nowrap bg-(--as-primary-btn-bg) text-(--as-primary-btn-fg) transition-transform motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" title={t('common.stop')} aria-label={t('common.stop')}>
                 <IconStop size={14} />

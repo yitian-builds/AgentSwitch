@@ -1907,5 +1907,10 @@ export const zhTW: Dict = {
   'turnNav.imageFallback': '[圖片]',
   'turnNav.attachmentFallback': '[附件]',
   'turnNav.streamingFallback': '正在思考與生成…',
-  'turnNav.emptyReplyFallback': '尚無回覆內容'
+  'turnNav.emptyReplyFallback': '尚無回覆內容',
+  'ext.cmdGroupFavorites': '常用與釘選',
+  'ext.cmdGroupQuick': '快捷操作',
+  'ext.cmdGroupSkills': '目前專案與技能',
+  'ext.browseAllCount': '瀏覽全部 ({n}) →',
+  'wb.compactRingTip': '點擊壓縮整理長對話'
 }

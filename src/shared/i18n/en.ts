@@ -1885,5 +1885,10 @@ export const en: Dict = {
   'turnNav.imageFallback': '[Image]',
   'turnNav.attachmentFallback': '[Attachment]',
   'turnNav.streamingFallback': 'Thinking and generating…',
-  'turnNav.emptyReplyFallback': 'No reply yet'
+  'turnNav.emptyReplyFallback': 'No reply yet',
+  'ext.cmdGroupFavorites': 'Pinned & recent',
+  'ext.cmdGroupQuick': 'Quick actions',
+  'ext.cmdGroupSkills': 'Project & skills',
+  'ext.browseAllCount': 'Browse all ({n}) →',
+  'wb.compactRingTip': 'Click to compact long conversation'
 }

@@ -32,7 +32,8 @@ export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | n
   if (!driver) return null
   const u = snap?.accounts[driver.id]
   const { level, reason } = quotaLevel(driver, u, model)
-  // always shown: green = fine, gray = no quota data (e.g. API key), orange / red = running low
+  // Stay invisible when quota is healthy so the composer toolbar stays calm and free of stray colored dots.
+  if (level === 'ok' && !open) return null
   const alt = level === 'ok' ? null : recommendSwitch(driver, profiles, snap, model)
   const eff = effectiveQuota(u, model ?? driver.defaultModel)
   const five = liveWindow(eff.fiveHour, undefined, u?.quota?.fetchedAt)
@@ -46,24 +47,17 @@ export function QuotaDot({ driver, model, onSwitch }: { driver: ProfileState | n
   const detail = [line(uiMode === 'simple' ? t('mode.quotaFiveHours') : '5h', five), weekly].filter(Boolean) as string[]
   const known = !!(five || seven) || level !== 'ok'
   const status = reason ?? (known ? t('usage.okShort') : t('usage.noQuotaShort'))
-  const dot =
-    level === 'danger'
-      ? 'bg-red shadow-[0_0_0_3px_rgba(255,59,48,0.18)]'
-      : level === 'warn'
-        ? 'bg-orange shadow-[0_0_0_3px_rgba(255,159,10,0.18)]'
-        : known
-          ? 'bg-green shadow-[0_0_0_3px_rgba(52,199,89,0.16)]'
-          : 'bg-ink-3/45'
+  const dot = level === 'danger' ? 'bg-red' : level === 'warn' ? 'bg-orange' : 'bg-ink-3/50'
   return (
     <div className="relative shrink-0">
       <button ref={trigger} type="button" aria-expanded={open}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => setOpen((o) => !o)}
-        className="flex h-8 w-6 shrink-0 items-center justify-center rounded-full whitespace-nowrap hover:bg-fill"
+        className="flex h-7 w-6 shrink-0 items-center justify-center rounded-md whitespace-nowrap transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.07]"
         title={[`${driver.name}: ${status}`, ...detail, ...(uiMode === 'simple' && seven ? [line('7d', seven)] : []), alt ? t('usage.canSwitch', { name: alt.name }) : ''].filter(Boolean).join('\n')}
         aria-label={`${driver.name}: ${status}`}
       >
-        <span className={`h-2 w-2 rounded-full ${dot}`} />
+        <span className={`h-1.5 w-1.5 rounded-full ${dot}`} />
       </button>
       {open && (
         <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} keepFocus

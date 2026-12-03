@@ -140,3 +140,50 @@ export function pinnedFirst<T>(items: T[], pinned: string[], key: (item: T) => s
   const rank = new Map(pinned.map((n, i) => [n, i]))
   return [...items].sort((a, b) => (rank.get(key(a)) ?? 1e9) - (rank.get(key(b)) ?? 1e9))
 }
+
+// ---- recently used capabilities (per CLI kind, stored in localStorage) -------------------------------
+
+const RECENT_KEY = 'agentswitch.extensions.recentIds'
+const RECENT_LIMIT = 5
+
+export function pushRecentCapability(list: readonly string[], key: string, limit = RECENT_LIMIT): string[] {
+  if (!key || key.length >= 240) return [...list].slice(0, limit)
+  return [key, ...list.filter((item) => item !== key)].slice(0, limit)
+}
+
+function readRecentMap(): Partial<Record<ProfileKind, string[]>> {
+  try {
+    const raw = window.localStorage.getItem(RECENT_KEY)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Partial<Record<ProfileKind, string[]>> = {}
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v)) {
+        out[k as ProfileKind] = v.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(0, RECENT_LIMIT)
+      }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+let recentMap: Partial<Record<ProfileKind, string[]>> = readRecentMap()
+const recentSubs = new Set<() => void>()
+const subscribeRecent = (cb: () => void) => (recentSubs.add(cb), () => void recentSubs.delete(cb))
+
+export const useRecentCapabilities = (kind: ProfileKind | null | undefined): string[] =>
+  useSyncExternalStore(subscribeRecent, () => (kind ? (recentMap[kind] ?? EMPTY) : EMPTY))
+
+export function recordRecentCapability(kind: ProfileKind | null | undefined, key: string): void {
+  if (!kind || !key) return
+  const next = pushRecentCapability(recentMap[kind] ?? EMPTY, key)
+  recentMap = { ...recentMap, [kind]: next }
+  try {
+    window.localStorage.setItem(RECENT_KEY, JSON.stringify(recentMap))
+  } catch {
+    // Ignore storage quota errors.
+  }
+  for (const cb of recentSubs) cb()
+}

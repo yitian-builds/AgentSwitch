@@ -1909,5 +1909,10 @@ export const zhCN = {
   'turnNav.imageFallback': '[图片]',
   'turnNav.attachmentFallback': '[附件]',
   'turnNav.streamingFallback': '正在思考与生成…',
-  'turnNav.emptyReplyFallback': '暂无回复内容'
+  'turnNav.emptyReplyFallback': '暂无回复内容',
+  'ext.cmdGroupFavorites': '常用与置顶',
+  'ext.cmdGroupQuick': '快捷操作',
+  'ext.cmdGroupSkills': '当前项目与技能',
+  'ext.browseAllCount': '浏览全部 ({n}) →',
+  'wb.compactRingTip': '点击压缩整理长对话'
 } as const

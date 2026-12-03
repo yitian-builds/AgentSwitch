@@ -3,9 +3,9 @@ import { createPortal } from 'react-dom'
 import { useEscape } from '../lib/escStack'
 import { clampAnchoredPopoverPosition, computeComposerPopoverGeometry, type PopoverPlacement } from '../lib/floatingPosition'
 import { popover } from '../lib/ui'
-import { MODAL_OPEN_EVENT, usePopoverLayer } from './common'
+import { usePopoverLayer } from './common'
 
-export function AnchoredPopover({ anchor, onClose, placement = 'top-start', className = '', children, bare = false, keepFocus = false, manageDismissal = true, matchAnchorWidth = false, constrainToAnchorWidth = false, label }: {
+export function AnchoredPopover({ anchor, onClose, placement = 'top-start', className = '', children, bare = false, keepFocus = false, manageDismissal = true, matchAnchorWidth = false, constrainToAnchorWidth = false, gap = 6, label }: {
   anchor: RefObject<HTMLElement | null>
   onClose: () => void
   placement?: PopoverPlacement
@@ -18,6 +18,8 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
   matchAnchorWidth?: boolean
   /** Caps popover max-width to the anchor element width so it never overflows into adjacent split panes. */
   constrainToAnchorWidth?: boolean
+  /** Vertical gap in pixels between anchor and popover. */
+  gap?: number
   label?: string
 }) {
   const layer = usePopoverLayer()
@@ -76,7 +78,7 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         placement,
-        gap: 6,
+        gap,
         margin
       })
       Object.assign(panel.style, {
@@ -99,14 +101,7 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
       ancestor = ancestor.parentElement
     }
     window.addEventListener('resize', fit)
-    const onModalOpen = (event: Event) => {
-      const modal = (event as CustomEvent<HTMLElement>).detail
-      if (!modal.contains(trigger)) closeRef.current()
-    }
-    if (manageDismissal) {
-      window.addEventListener('mousedown', outside)
-      window.addEventListener(MODAL_OPEN_EVENT, onModalOpen)
-    }
+    if (manageDismissal) window.addEventListener('mousedown', outside)
     if (!keepFocus && !panel.contains(document.activeElement)) {
       const initial = panel.querySelector<HTMLElement>('[data-popover-autofocus]') ?? panel
       initial.focus({ preventScroll: true })
@@ -115,9 +110,8 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
       observer.disconnect()
       window.removeEventListener('resize', fit)
       window.removeEventListener('mousedown', outside)
-      window.removeEventListener(MODAL_OPEN_EVENT, onModalOpen)
     }
-  }, [anchor, placement, keepFocus, manageDismissal, matchAnchorWidth, constrainToAnchorWidth])
+  }, [anchor, placement, keepFocus, manageDismissal, matchAnchorWidth, constrainToAnchorWidth, gap])
 
   return createPortal(
     <div ref={ref} tabIndex={-1} aria-label={label} data-anchored-popover
