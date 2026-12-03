@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useEscape } from '../lib/escStack'
-import { clampAnchoredPopoverPosition, type PopoverPlacement } from '../lib/floatingPosition'
+import { clampAnchoredPopoverPosition, computeComposerPopoverGeometry, type PopoverPlacement } from '../lib/floatingPosition'
 import { popover } from '../lib/ui'
-import { usePopoverLayer } from './common'
+import { MODAL_OPEN_EVENT, usePopoverLayer } from './common'
 
-export function AnchoredPopover({ anchor, onClose, placement = 'top-start', className = '', children, bare = false, keepFocus = false, manageDismissal = true, label }: {
+export function AnchoredPopover({ anchor, onClose, placement = 'top-start', className = '', children, bare = false, keepFocus = false, manageDismissal = true, matchAnchorWidth = false, constrainToAnchorWidth = false, label }: {
   anchor: RefObject<HTMLElement | null>
   onClose: () => void
   placement?: PopoverPlacement
@@ -14,6 +14,10 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
   bare?: boolean
   keepFocus?: boolean
   manageDismissal?: boolean
+  /** Syncs popover width and horizontal edges 1:1 with the anchor element. */
+  matchAnchorWidth?: boolean
+  /** Caps popover max-width to the anchor element width so it never overflows into adjacent split panes. */
+  constrainToAnchorWidth?: boolean
   label?: string
 }) {
   const layer = usePopoverLayer()
@@ -30,18 +34,53 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
     const trigger = anchor.current
     if (!panel || !trigger) return
     const fit = () => {
+      const anchorRect = trigger.getBoundingClientRect()
+      const margin = 12
+      let popoverWidth = panel.offsetWidth
+      let forcedLeft: number | null = null
+
+      if (matchAnchorWidth) {
+        const geom = computeComposerPopoverGeometry({
+          anchor: anchorRect,
+          viewportWidth: window.innerWidth,
+          mode: 'match',
+          margin
+        })
+        panel.style.width = `${geom.width}px`
+        panel.style.maxWidth = `${geom.maxWidth}px`
+        popoverWidth = geom.width
+        forcedLeft = geom.left
+      } else if (constrainToAnchorWidth) {
+        const geom = computeComposerPopoverGeometry({
+          anchor: anchorRect,
+          viewportWidth: window.innerWidth,
+          mode: 'constrain',
+          naturalWidth: panel.offsetWidth,
+          margin
+        })
+        panel.style.maxWidth = `${geom.maxWidth}px`
+        popoverWidth = Math.min(panel.offsetWidth, geom.maxWidth)
+        forcedLeft = computeComposerPopoverGeometry({
+          anchor: anchorRect,
+          viewportWidth: window.innerWidth,
+          mode: 'constrain',
+          naturalWidth: popoverWidth,
+          margin
+        }).left
+      }
+
       const pos = clampAnchoredPopoverPosition({
-        anchor: trigger.getBoundingClientRect(),
-        popoverWidth: panel.offsetWidth,
+        anchor: anchorRect,
+        popoverWidth,
         popoverHeight: panel.scrollHeight + panel.offsetHeight - panel.clientHeight,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         placement,
         gap: 6,
-        margin: 12
+        margin
       })
       Object.assign(panel.style, {
-        left: `${pos.left}px`,
+        left: `${forcedLeft ?? pos.left}px`,
         top: `${pos.top}px`,
         maxHeight: `${pos.maxHeight}px`,
         visibility: 'visible'
@@ -54,9 +93,20 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
     const observer = new ResizeObserver(fit)
     observer.observe(panel)
     observer.observe(trigger)
-    if (trigger.parentElement) observer.observe(trigger.parentElement)
+    let ancestor: HTMLElement | null = trigger.parentElement
+    for (let depth = 0; ancestor && depth < 4; depth++) {
+      observer.observe(ancestor)
+      ancestor = ancestor.parentElement
+    }
     window.addEventListener('resize', fit)
-    if (manageDismissal) window.addEventListener('mousedown', outside)
+    const onModalOpen = (event: Event) => {
+      const modal = (event as CustomEvent<HTMLElement>).detail
+      if (!modal.contains(trigger)) closeRef.current()
+    }
+    if (manageDismissal) {
+      window.addEventListener('mousedown', outside)
+      window.addEventListener(MODAL_OPEN_EVENT, onModalOpen)
+    }
     if (!keepFocus && !panel.contains(document.activeElement)) {
       const initial = panel.querySelector<HTMLElement>('[data-popover-autofocus]') ?? panel
       initial.focus({ preventScroll: true })
@@ -65,8 +115,9 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
       observer.disconnect()
       window.removeEventListener('resize', fit)
       window.removeEventListener('mousedown', outside)
+      window.removeEventListener(MODAL_OPEN_EVENT, onModalOpen)
     }
-  }, [anchor, placement, keepFocus, manageDismissal])
+  }, [anchor, placement, keepFocus, manageDismissal, matchAnchorWidth, constrainToAnchorWidth])
 
   return createPortal(
     <div ref={ref} tabIndex={-1} aria-label={label} data-anchored-popover

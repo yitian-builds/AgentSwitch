@@ -122,3 +122,121 @@ export function clampAnchoredPopoverPosition({
     placedAbove
   }
 }
+
+export const QUICK_SKILLS_TRIPLE_MIN_WIDTH = 860
+export const QUICK_SKILLS_DOUBLE_MIN_WIDTH = 560
+export const QUICK_SKILLS_PACK_RAIL_WIDTH = 196
+export const QUICK_SKILLS_DETAIL_WIDTH = 330
+
+export interface ComposerPopoverGeometryInput {
+  anchor: AnchorRectLike
+  viewportWidth: number
+  mode: 'match' | 'constrain'
+  naturalWidth?: number
+  margin?: number
+}
+
+export interface ComposerPopoverGeometry {
+  left: number
+  width: number
+  maxWidth: number
+}
+
+/**
+ * Computes horizontal bounds for popovers anchored to the composer surface.
+ * - `match`: 1:1 width & horizontal edge alignment with the anchor (clamped to viewport).
+ * - `constrain`: caps maxWidth to the anchor width and keeps the popover inside the anchor's edges.
+ */
+export function computeComposerPopoverGeometry({
+  anchor,
+  viewportWidth,
+  mode,
+  naturalWidth = 0,
+  margin = 12
+}: ComposerPopoverGeometryInput): ComposerPopoverGeometry {
+  const anchorWidth = Math.max(0, anchor.right - anchor.left)
+  const viewportLimit = Math.max(0, viewportWidth - 2 * margin)
+  const maxWidth = Math.min(anchorWidth, viewportLimit)
+
+  if (mode === 'match') {
+    const maxLeft = Math.max(margin, viewportWidth - maxWidth - margin)
+    const left = Math.min(Math.max(margin, anchor.left), maxLeft)
+    return { left, width: maxWidth, maxWidth }
+  }
+
+  const width = Math.min(Math.max(0, naturalWidth), maxWidth)
+  const anchorMaxLeft = Math.max(anchor.left, anchor.right - width)
+  const viewportMaxLeft = Math.max(margin, viewportWidth - width - margin)
+  const left = Math.min(Math.max(margin, anchor.left), Math.min(anchorMaxLeft, viewportMaxLeft))
+  return { left, width, maxWidth }
+}
+
+export type QuickSkillsLayoutMode = 'triple' | 'double' | 'single'
+
+export interface QuickSkillsLayoutOptions {
+  hasMultiplePacks?: boolean
+  hasSelection?: boolean
+}
+
+export interface QuickSkillsLayout {
+  mode: QuickSkillsLayoutMode
+  showPackRail: boolean
+  showPackSelect: boolean
+  showDetailPane: boolean
+  packRailWidth: number
+  listWidth: number
+  detailWidth: number
+}
+
+/**
+ * Computes the responsive column layout for the quick-capabilities popover:
+ * - >= 860px with multiple packs: 3-column master-detail (196px pack rail + flex list + 330px detail)
+ * - >= 860px with single source: 2-column (auto-hides pack rail, returns space to list + 330px detail)
+ * - 560px–859px: 2-column (list + detail) with compact pack dropdown when multiple packs exist
+ * - < 560px: 1-column compact list (with compact pack dropdown when multiple packs exist)
+ */
+export function computeQuickSkillsLayout(
+  panelWidth: number,
+  options: QuickSkillsLayoutOptions = {}
+): QuickSkillsLayout {
+  const safeWidth = Math.max(0, Math.round(panelWidth))
+  const hasMultiplePacks = options.hasMultiplePacks ?? true
+  const hasSelection = options.hasSelection ?? true
+
+  if (safeWidth < QUICK_SKILLS_DOUBLE_MIN_WIDTH) {
+    return {
+      mode: 'single',
+      showPackRail: false,
+      showPackSelect: hasMultiplePacks,
+      showDetailPane: false,
+      packRailWidth: 0,
+      listWidth: safeWidth,
+      detailWidth: 0
+    }
+  }
+
+  if (safeWidth < QUICK_SKILLS_TRIPLE_MIN_WIDTH) {
+    const detailWidth = hasSelection ? Math.min(QUICK_SKILLS_DETAIL_WIDTH, Math.round(safeWidth * 0.42)) : 0
+    return {
+      mode: 'double',
+      showPackRail: false,
+      showPackSelect: hasMultiplePacks,
+      showDetailPane: hasSelection,
+      packRailWidth: 0,
+      listWidth: Math.max(0, safeWidth - detailWidth),
+      detailWidth
+    }
+  }
+
+  const packRailWidth = hasMultiplePacks ? QUICK_SKILLS_PACK_RAIL_WIDTH : 0
+  const detailWidth = hasSelection ? QUICK_SKILLS_DETAIL_WIDTH : 0
+  return {
+    mode: hasMultiplePacks ? 'triple' : 'double',
+    showPackRail: hasMultiplePacks,
+    showPackSelect: false,
+    showDetailPane: hasSelection,
+    packRailWidth,
+    listWidth: Math.max(0, safeWidth - packRailWidth - detailWidth),
+    detailWidth
+  }
+}

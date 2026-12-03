@@ -3022,7 +3022,7 @@ function Composer({
         {notice}
         {queue}
         {slash && slashGroups && (
-          <AnchoredPopover anchor={composerSurface} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false}
+          <AnchoredPopover anchor={composerSurface} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false} matchAnchorWidth
             className={'as-composer-skills ' + completionSize}>
             <QuickSkillsPopover
               uiMode={uiMode}
@@ -3060,7 +3060,7 @@ function Composer({
           </AnchoredPopover>
         )}
         {fileOpen && (
-          <AnchoredPopover anchor={composerSurface} onClose={() => setFile(null)} bare keepFocus manageDismissal={false}
+          <AnchoredPopover anchor={composerSurface} onClose={() => setFile(null)} bare keepFocus manageDismissal={false} constrainToAnchorWidth
             className={completionSize}>
             <FileSearchMenu
               id={fileMenuId}
@@ -3074,7 +3074,7 @@ function Composer({
           </AnchoredPopover>
         )}
         {mention && (
-          <AnchoredPopover anchor={composerSurface} onClose={() => setMention(null)} bare keepFocus manageDismissal={false}
+          <AnchoredPopover anchor={composerSurface} onClose={() => setMention(null)} bare keepFocus manageDismissal={false} constrainToAnchorWidth
             className={'flex flex-wrap items-end gap-2 ' + completionSize}>
             <div className={popover + ' as-mention-results w-fit as-mention-picker overflow-y-auto overscroll-contain'}>
               <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-1.5 text-[12px] text-ink-3">

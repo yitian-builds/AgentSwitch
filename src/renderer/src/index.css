@@ -711,7 +711,7 @@ label {
   .as-modal-sm {
     width: fit-content;
     min-width: min(440px, calc(100vw - 48px));
-    max-width: min(620px, calc(100vw - 48px));
+    max-width: min(520px, calc(100vw - 48px));
     max-height: calc(100vh - 80px);
   }
 
@@ -759,8 +759,8 @@ label {
   }
 
   .as-file-search-picker {
-    min-width: min(320px, calc(100vw - 24px));
-    max-width: min(560px, calc(100vw - 24px));
+    min-width: min(320px, 100%);
+    max-width: min(560px, 100%);
   }
 
   .as-turn-rail { max-height: min(66%, calc(100% - 24px)); }
@@ -775,16 +775,20 @@ label {
 
   .as-composer-expanded { height: clamp(260px, 50%, calc(100% - 3.5rem)); }
   .as-composer-completion > div { max-height: min(380px, calc(50dvh - 4.5rem)); }
-  .as-composer-skills { width: min(660px, calc(100vw - 24px)); }
+  .as-composer-skills {
+    max-width: calc(100vw - 24px);
+    overflow: hidden;
+  }
 
   .as-skills-panel {
-    height: min(410px, calc(100dvh - 12rem));
-    width: min(660px, 100%, calc(100vw - 32px));
+    height: min(392px, calc(100dvh - 12rem));
+    max-height: 100%;
+    width: 100%;
   }
 
   .as-mention-picker {
-    min-width: min(280px, calc(100vw - 32px));
-    max-width: min(560px, calc(100vw - 32px));
+    min-width: min(280px, 100%);
+    max-width: min(560px, 100%);
   }
 
   .as-mention-results { max-height: min(400px, calc(100dvh - 12rem)); }

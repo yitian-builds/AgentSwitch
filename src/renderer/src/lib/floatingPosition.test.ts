@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { clampAnchoredPopoverPosition, clampMenuPosition } from './floatingPosition'
+import {
+  clampAnchoredPopoverPosition,
+  clampMenuPosition,
+  computeComposerPopoverGeometry,
+  computeQuickSkillsLayout
+} from './floatingPosition'
 
 describe('clampMenuPosition', () => {
   it('keeps menu at cursor when there is sufficient room', () => {
@@ -139,5 +144,104 @@ describe('clampAnchoredPopoverPosition', () => {
     })
     expect(pos).toEqual({ left: 48, top: 12, maxHeight: 376, placedAbove: true })
   })
+})
 
+describe('computeComposerPopoverGeometry & computeQuickSkillsLayout', () => {
+  it('renders 3-column master-detail layout on 1040px wide screen when multiple packs exist', () => {
+    const geom = computeComposerPopoverGeometry({
+      anchor: { left: 260, right: 1300, top: 680, bottom: 780 },
+      viewportWidth: 1560,
+      mode: 'match'
+    })
+    expect(geom).toEqual({ left: 260, width: 1040, maxWidth: 1040 })
+
+    const layout = computeQuickSkillsLayout(geom.width, { hasMultiplePacks: true, hasSelection: true })
+    expect(layout).toEqual({
+      mode: 'triple',
+      showPackRail: true,
+      showPackSelect: false,
+      showDetailPane: true,
+      packRailWidth: 196,
+      listWidth: 514,
+      detailWidth: 330
+    })
+  })
+
+  it('auto-hides left pack rail on wide screen for single-source categories (e.g. MCP / rules)', () => {
+    const layout = computeQuickSkillsLayout(1040, { hasMultiplePacks: false, hasSelection: true })
+    expect(layout).toEqual({
+      mode: 'double',
+      showPackRail: false,
+      showPackSelect: false,
+      showDetailPane: true,
+      packRailWidth: 0,
+      listWidth: 710,
+      detailWidth: 330
+    })
+  })
+
+  it('degrades to 2-column layout with pack dropdown on 720px medium split pane', () => {
+    const geom = computeComposerPopoverGeometry({
+      anchor: { left: 24, right: 744, top: 680, bottom: 780 },
+      viewportWidth: 1440,
+      mode: 'match'
+    })
+    expect(geom).toEqual({ left: 24, width: 720, maxWidth: 720 })
+
+    const layout = computeQuickSkillsLayout(geom.width, { hasMultiplePacks: true, hasSelection: true })
+    expect(layout).toEqual({
+      mode: 'double',
+      showPackRail: false,
+      showPackSelect: true,
+      showDetailPane: true,
+      packRailWidth: 0,
+      listWidth: 418,
+      detailWidth: 302
+    })
+  })
+
+  it('switches to single-column compact mode on 460px narrow split pane without overflowing composer', () => {
+    const geom = computeComposerPopoverGeometry({
+      anchor: { left: 20, right: 480, top: 680, bottom: 780 },
+      viewportWidth: 1440,
+      mode: 'match'
+    })
+    expect(geom).toEqual({ left: 20, width: 460, maxWidth: 460 })
+
+    const layout = computeQuickSkillsLayout(geom.width, { hasMultiplePacks: true, hasSelection: true })
+    expect(layout).toEqual({
+      mode: 'single',
+      showPackRail: false,
+      showPackSelect: true,
+      showDetailPane: false,
+      packRailWidth: 0,
+      listWidth: 460,
+      detailWidth: 0
+    })
+  })
+
+  it('enforces exact 560px (1->2 col) and 860px (2->3 col) breakpoints', () => {
+    expect(computeQuickSkillsLayout(559).mode).toBe('single')
+    expect(computeQuickSkillsLayout(560).mode).toBe('double')
+    expect(computeQuickSkillsLayout(859).mode).toBe('double')
+    expect(computeQuickSkillsLayout(860).mode).toBe('triple')
+  })
+
+  it('constrains @ and # inline popovers within composer width when split pane narrows', () => {
+    const narrow = computeComposerPopoverGeometry({
+      anchor: { left: 16, right: 476, top: 680, bottom: 780 },
+      viewportWidth: 1440,
+      mode: 'constrain',
+      naturalWidth: 560
+    })
+    expect(narrow).toEqual({ left: 16, width: 460, maxWidth: 460 })
+
+    const wide = computeComposerPopoverGeometry({
+      anchor: { left: 260, right: 1300, top: 680, bottom: 780 },
+      viewportWidth: 1560,
+      mode: 'constrain',
+      naturalWidth: 560
+    })
+    expect(wide).toEqual({ left: 260, width: 560, maxWidth: 1040 })
+  })
 })
