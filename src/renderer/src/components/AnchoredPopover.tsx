@@ -5,8 +5,10 @@ import { clampAnchoredPopoverPosition, computeComposerPopoverGeometry, type Popo
 import { popover } from '../lib/ui'
 import { usePopoverLayer } from './common'
 
-export function AnchoredPopover({ anchor, onClose, placement = 'top-start', className = '', children, bare = false, keepFocus = false, manageDismissal = true, matchAnchorWidth = false, constrainToAnchorWidth = false, gap = 6, label }: {
+export function AnchoredPopover({ anchor, triggerRef = anchor, onClose, placement = 'top-start', className = '', children, bare = false, keepFocus = false, manageDismissal = true, matchAnchorWidth = false, constrainToAnchorWidth = false, gap = 6, allowFlip = true, label }: {
   anchor: RefObject<HTMLElement | null>
+  /** Interaction trigger when the panel aligns to a different element. */
+  triggerRef?: RefObject<HTMLElement | null>
   onClose: () => void
   placement?: PopoverPlacement
   className?: string
@@ -20,6 +22,8 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
   constrainToAnchorWidth?: boolean
   /** Vertical gap in pixels between anchor and popover. */
   gap?: number
+  /** Keep the requested side and cap panel height to the space available there. */
+  allowFlip?: boolean
   label?: string
 }) {
   const layer = usePopoverLayer()
@@ -28,7 +32,7 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
   closeRef.current = onClose
   useEscape(() => {
     closeRef.current()
-    anchor.current?.focus({ preventScroll: true })
+    triggerRef.current?.focus({ preventScroll: true })
   }, manageDismissal)
 
   useLayoutEffect(() => {
@@ -74,22 +78,23 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
       const pos = clampAnchoredPopoverPosition({
         anchor: anchorRect,
         popoverWidth,
-        popoverHeight: panel.scrollHeight + panel.offsetHeight - panel.clientHeight,
+        popoverHeight: panel.getBoundingClientRect().height + Math.max(0, panel.scrollHeight - panel.clientHeight),
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         placement,
         gap,
-        margin
+        margin,
+        allowFlip
       })
       Object.assign(panel.style, {
         left: `${forcedLeft ?? pos.left}px`,
         top: `${pos.top}px`,
         maxHeight: `${pos.maxHeight}px`,
-        visibility: 'visible'
+        visibility: pos.maxHeight > 0 ? 'visible' : 'hidden'
       })
     }
     const outside = (event: MouseEvent) => {
-      if (event.target instanceof Node && !trigger.contains(event.target) && !panel.contains(event.target)) closeRef.current()
+      if (event.target instanceof Node && !triggerRef.current?.contains(event.target) && !panel.contains(event.target)) closeRef.current()
     }
     fit()
     const observer = new ResizeObserver(fit)
@@ -111,7 +116,7 @@ export function AnchoredPopover({ anchor, onClose, placement = 'top-start', clas
       window.removeEventListener('resize', fit)
       window.removeEventListener('mousedown', outside)
     }
-  }, [anchor, placement, keepFocus, manageDismissal, matchAnchorWidth, constrainToAnchorWidth, gap])
+  }, [anchor, triggerRef, placement, keepFocus, manageDismissal, matchAnchorWidth, constrainToAnchorWidth, gap, allowFlip])
 
   return createPortal(
     <div ref={ref} tabIndex={-1} aria-label={label} data-anchored-popover

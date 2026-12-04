@@ -5,7 +5,8 @@ import {
   collectBranchFolderIds,
   filterBranches,
   getBranchCapabilities,
-  isInvalidBranchName
+  isInvalidBranchName,
+  splitBranchName
 } from './gitBranches'
 
 const sample: GitBranch[] = [
@@ -15,6 +16,16 @@ const sample: GitBranch[] = [
   { name: 'origin/release/v1', remote: 'origin' },
   { name: 'fix/git-ui', remote: null }
 ]
+
+describe('splitBranchName', () => {
+  it.each([
+    ['main', null, 'main'],
+    ['feat/detector-caches-only', 'feat/', 'detector-caches-only'],
+    ['origin/release/v1', 'origin/release/', 'v1']
+  ])('splits %s at its last slash', (name, prefix, leaf) => {
+    expect(splitBranchName(name)).toEqual({ prefix, leaf })
+  })
+})
 
 describe('isInvalidBranchName', () => {
   it('accepts valid branch names and rejects invalid git ref names', () => {

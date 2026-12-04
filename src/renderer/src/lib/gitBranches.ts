@@ -3,6 +3,11 @@ import type { GitBranch } from '@shared/types'
 export type BranchFilterScope = 'all' | 'local' | 'remote'
 export type BranchViewMode = 'tree' | 'flat'
 
+export function splitBranchName(name: string): { prefix: string | null; leaf: string } {
+  const start = name.lastIndexOf('/') + 1
+  return { prefix: start ? name.slice(0, start) : null, leaf: name.slice(start) }
+}
+
 export function isInvalidBranchName(name: string): boolean {
   return (
     name === 'HEAD' ||

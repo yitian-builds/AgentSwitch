@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type SetStateAction } from 'react'
 import { readCodeEditorSelection } from '../lib/editorSelectionBridge'
 import type { CheckpointStatus, RewindPlan } from '@shared/checkpoints'
 import type { OutputFileRef } from '@shared/chat'
@@ -18,7 +18,8 @@ import { ZeroAccountWizard } from '../components/ZeroAccountWizard'
 import { fillStarterPrompt, shouldShowZeroAccountWizard } from '../lib/starterCards'
 import { getModeCopyKey, getSimpleEngineNameKey, getUiModeVisibility } from '../lib/uiMode'
 import { useAppActions, useAppData, useAppDrawer, useAppLayout, useSortedAccounts } from '../state/AppContext'
-import { applyCapabilityInsert, buildCapabilityInsert, buildCommandMenuView, extensionPinKey, hasFriendlyDescription, isEverydayCapability, matchSlashTrigger, scanCapabilityReferences, type QuickCapabilityItem, type SlashTrigger } from '../lib/slashTrigger'
+import { applyCapabilityInsert, buildCapabilityInsert, buildCommandMenuView, extensionPinKey, hasFriendlyDescription, isEverydayCapability, matchSlashTrigger, scanCapabilityReferences, type QuickCapabilityItem } from '../lib/slashTrigger'
+import { closedComposerPopovers, ComposerPopoverAnchorContext, composerPopoverPosition, updateComposerPopovers } from '../lib/composerPopover'
 import {
   clampFileTreeWidth, clampPanelHeight, clampPanelWidth, defaultPanelWidth, EDITOR_CHAT_MIN_W,
   EDITOR_PANEL_DEFAULT_H, EDITOR_PANEL_RESET_RATIO, EDITOR_TREE_DEFAULT_W, setEditorDockPosition,
@@ -1210,7 +1211,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           seed={composerSeed}
           fileRefSeed={fileRefSeed}
           quoteSeed={quoteSeed}
-          footer={developer && (
+          gitMenuAvailable={visibility.gitStatus && !!git.status && !editorMaximized}
+          footer={developer ? (gitMenu) => (
             <ProjectBar
               dir={ctx.projectDir}
               locked={projectLocked}
@@ -1221,10 +1223,10 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
               onNewHere={startThread}
               gitBranch={visibility.gitStatus && git.status && (
                 <GitBranchMenu key={ctx.projectDir} dir={ctx.projectDir!} status={git.status} disabled={git.disabled} pending={git.pending}
-                  run={git.run} onViewChanges={() => setChangesVisible(true)} onViewHistory={openHistory} />
+                  {...gitMenu} run={git.run} onViewChanges={() => setChangesVisible(true)} onViewHistory={openHistory} />
               )}
             />
-          )}
+          ) : undefined}
         />}
 
       </div>
@@ -2279,6 +2281,7 @@ function Composer({
   seed,
   fileRefSeed,
   quoteSeed,
+  gitMenuAvailable,
   footer
 }: {
   driver: ProfileState | null
@@ -2312,8 +2315,9 @@ function Composer({
   fileRefSeed?: FileRefSeed | null
   /** Attaches a quoted message snippet to the composer. */
   quoteSeed?: { seq: number; quote: MessageQuote } | null
+  gitMenuAvailable: boolean
   /** Context line under the input card (project folder). */
-  footer?: ReactNode
+  footer?: (gitMenu: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode
 }) {
   const { toast, navigate, openSettings } = useAppActions()
   const settings = useSettings()
@@ -2332,13 +2336,20 @@ function Composer({
   const [drag, setDrag] = useState(false)
   /** @ menu: `sub` = index of the account whose sub-model list is open. */
   const [mention, setMention] = useState<{ start: number; query: string; index: number; sub: number | null; subIndex: number } | null>(null)
-  /** / menu: AgentSwitch built-in commands and the lead account’s capabilities in this project. */
-  const [addMenuOpen, setAddMenuOpen] = useState(false)
-  const [slash, setSlash] = useState<(
-    | ({ mode: 'inline' } & SlashTrigger)
-    | { mode: 'picker'; query: string; category?: 'skills' | 'mcp' }
-  ) & { index: number; activePinKey?: string } | null>(null)
+  const [{ slash, gitOpen, addMenuOpen }, dispatchPopover] = useReducer(updateComposerPopovers, closedComposerPopovers)
+  const setSlash = useCallback((next: SetStateAction<typeof slash>) => dispatchPopover({ kind: 'slash', next }), [])
+  const setAddMenuOpen = (open: boolean) => dispatchPopover({ kind: 'add', open })
   const [file, setFile] = useState<{ trigger: FileTrigger; index: number } | null>(null)
+  const setGitOpen = (open: boolean) => {
+    dispatchPopover({ kind: 'git', open })
+    if (open) {
+      setMention(null)
+      setFile(null)
+    }
+  }
+  useLayoutEffect(() => {
+    dispatchPopover({ kind: 'git', open: false })
+  }, [projectDir, gitMenuAvailable])
   const fileMenuId = useId()
   const [capabilityReferences, setCapabilityReferences] = useState<ReadonlyMap<string, QuickCapabilityItem['type']>>(() => new Map())
   const extensionsEnabled = !!driver && getProviderCapabilities(driver.kind).supportsExtensions
@@ -2387,7 +2398,6 @@ function Composer({
   const fileActive = Math.min(file?.index ?? 0, Math.max(0, fileSearch.items.length - 1))
   const ta = useRef<HTMLTextAreaElement>(null)
   const composerComposite = useRef<HTMLDivElement>(null)
-  const composerSurface = useRef<HTMLDivElement>(null)
   const mirror = useRef<HTMLDivElement>(null)
   const editor = useRef<HTMLDivElement>(null)
   const composingRef = useRef(false)
@@ -2412,9 +2422,8 @@ function Composer({
     setText(d?.text ?? '')
     setAtts(d?.atts ?? [])
     setQuote(d?.quote ?? null)
-    setAddMenuOpen(false)
+    dispatchPopover({ kind: 'reset' })
     setMention(null)
-    setSlash(null)
     setFile(null)
     setViewing(null)
     dismissed.current = null
@@ -3053,11 +3062,11 @@ function Composer({
     <div ref={wrap} className={`pointer-events-none relative z-20 flex shrink-0 flex-col px-3.5 pt-2 pb-4 [interpolate-size:allow-keywords] transition-[height] duration-[var(--motion-base)] ease-[var(--ease-out-quint)] motion-reduce:transition-none @min-[640px]/chat-pane:px-5 @min-[1040px]/chat-pane:px-6 ${
       expanded ? 'as-composer-expanded' : 'h-auto'
     }`}>
-      <div ref={composerComposite} className="@container pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[var(--chat-content-max-width)] flex-1 flex-col">
+      <div className="@container pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[var(--chat-content-max-width)] flex-1 flex-col">
         {notice}
         {queue}
         {slash && slashMenu && (
-          <AnchoredPopover anchor={composerComposite} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false} matchAnchorWidth gap={8}
+          <AnchoredPopover anchor={composerComposite} {...composerPopoverPosition} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false}
             className={'as-composer-skills ' + completionSize}>
             <QuickSkillsPopover
               uiMode={uiMode}
@@ -3087,7 +3096,7 @@ function Composer({
           </AnchoredPopover>
         )}
         {fileOpen && (
-          <AnchoredPopover anchor={composerSurface} onClose={() => setFile(null)} bare keepFocus manageDismissal={false} constrainToAnchorWidth
+          <AnchoredPopover anchor={composerComposite} onClose={() => setFile(null)} bare keepFocus manageDismissal={false} constrainToAnchorWidth
             className={completionSize}>
             <FileSearchMenu
               id={fileMenuId}
@@ -3101,7 +3110,7 @@ function Composer({
           </AnchoredPopover>
         )}
         {mention && (
-          <AnchoredPopover anchor={composerSurface} onClose={() => setMention(null)} bare keepFocus manageDismissal={false} constrainToAnchorWidth
+          <AnchoredPopover anchor={composerComposite} onClose={() => setMention(null)} bare keepFocus manageDismissal={false} constrainToAnchorWidth
             className={'flex flex-nowrap items-end gap-2 ' + completionSize}>
             <div className={popover + ` as-mention-results w-fit ${mention.sub !== null && matches[mention.sub] ? 'as-mention-picker-split' : 'as-mention-picker'} overflow-y-auto overscroll-contain`}>
               <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-1.5 text-[12px] whitespace-nowrap text-ink-3">
@@ -3166,7 +3175,7 @@ function Composer({
           </AnchoredPopover>
         )}
 
-        <div ref={composerSurface}
+        <div ref={composerComposite}
           className={`relative flex min-h-0 flex-1 flex-col rounded-[16px] border border-(--as-border-strong) bg-elevated transition-shadow duration-[var(--motion-base)] ease-[var(--ease-desktop)] ${
             drag ? 'ring-2 ring-accent shadow-[var(--as-composer-shadow)]' : 'shadow-[var(--as-composer-shadow)]'
           }`}
@@ -3424,7 +3433,9 @@ function Composer({
             </button>
           </ComposerToolbar>
         </div>
-        {footer}
+        <ComposerPopoverAnchorContext.Provider value={composerComposite}>
+          {footer?.({ open: gitMenuAvailable && gitOpen, onOpenChange: setGitOpen })}
+        </ComposerPopoverAnchorContext.Provider>
       </div>
     </div>
   )

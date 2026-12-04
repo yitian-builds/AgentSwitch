@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import type { GitBranch, GitMutation, GitPullStrategy, GitStatus } from '@shared/types'
-import { filterBranches } from '../lib/gitBranches'
+import { ComposerPopoverAnchorContext, composerPopoverPosition } from '../lib/composerPopover'
+import { filterBranches, getBranchCapabilities, isInvalidBranchName, splitBranchName } from '../lib/gitBranches'
 import { POPOVER_WIDTH_CLASSES, desktopToolbarButton, inputCls, menuItemCls, menuSepCls } from '../lib/ui'
 import { useAppActions } from '../state/AppContext'
 import { t } from '../state/i18n'
@@ -8,21 +9,16 @@ import { setSetting, useSettings } from '../state/settings'
 import type { RunGit } from '../state/useProjectGit'
 import { AnchoredPopover } from './AnchoredPopover'
 import { gitOperationReason } from './GitConflicts'
-import { useProjectBarAnchor } from './ProjectBar'
-import { IconArrowRight, IconArrowUp, IconBranch, IconCheck, IconChevronDown, IconDownload, IconFile, IconGear, IconRefresh, IconSearch, IconX, Spinner } from './icons'
+import { IconArrowRight, IconArrowUp, IconBranch, IconCheck, IconChevronDown, IconDownload, IconFile, IconGear, IconPlus, IconRefresh, IconSearch, IconX, Spinner } from './icons'
 
 const item = menuItemCls()
 const itemBase = item.replace('w-full', '')
+const groupHeading = 'px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-ink-3'
+const branchRow = 'flex h-[36px] w-full min-w-0 items-center justify-between gap-3 rounded-lg px-2.5 text-left transition-colors disabled:cursor-default'
+const activeRow = ' bg-black/[0.05] dark:bg-white/[0.07]'
 export const gitInput = inputCls.replace('h-9', 'h-8').replace('text-[14px]', 'text-[12px]')
 
-export const GIT_POPOVER_GRID_MIN_WIDTH = 680
-export const GIT_POPOVER_SYNC_LABEL_MIN_WIDTH = 620
-
 export type GitBranchMenuTab = 'local' | 'remote'
-
-export function computeGitBranchPopoverColumns(width: number): 1 | 2 {
-  return width >= GIT_POPOVER_GRID_MIN_WIDTH ? 2 : 1
-}
 
 /**
  * Selects branches for the quick Git popover:
@@ -152,6 +148,8 @@ export interface GitBranchMenuProps extends GitSyncProps {
   dir?: string
   anchorRef?: RefObject<HTMLElement | null>
   initialOpen?: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   onViewChanges: () => void
   onViewHistory: () => void
 }
@@ -163,33 +161,35 @@ export function GitBranchMenu({
   run,
   anchorRef,
   initialOpen = false,
+  open: controlledOpen,
+  onOpenChange,
   onViewChanges,
   onViewHistory
 }: GitBranchMenuProps) {
   const { confirm } = useAppActions()
   const { gitPullStrategy, gitFetchPrune } = useSettings()
-  const barAnchor = useProjectBarAnchor()
+  const composerAnchor = useContext(ComposerPopoverAnchorContext)
   const operationReason = gitOperationReason(status.inProgress)
   const branchDisabled = disabled || !!operationReason
-  const [open, setOpen] = useState(initialOpen)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(initialOpen)
+  const open = controlledOpen ?? uncontrolledOpen
   const [query, setQuery] = useState('')
   const [tab, setTab] = useState<GitBranchMenuTab>('local')
   const [activeIndex, setActiveIndex] = useState(0)
-  const [switchingName, setSwitchingName] = useState<string | null>(null)
+  const [switchingBranch, setSwitchingBranch] = useState<GitBranch | null>(null)
   const search = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
 
-  const close = () => {
-    setOpen(false)
-    setQuery('')
-    setTab('local')
-    setActiveIndex(0)
-    setSwitchingName(null)
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setUncontrolledOpen(next)
+    onOpenChange?.(next)
   }
+  const close = () => setOpen(false)
 
   const branchLabel = gitBranchLabel(status)
-  const searching = !!query.trim()
+  const trimmed = query.trim()
+  const searching = !!trimmed
   const localNames = useMemo(
     () => new Set(status.branches.filter((b) => b.remote === null).map((b) => b.name)),
     [status.branches]
@@ -200,15 +200,24 @@ export function GitBranchMenu({
     () => selectGitMenuBranches(status.branches, query, tab, status.branch),
     [status.branches, query, tab, status.branch]
   )
+  const createName = searching && !visibleBranches.length && !branchDisabled &&
+    !localNames.has(trimmed) && !isInvalidBranchName(trimmed) ? trimmed : null
 
-  const clampedActiveIndex = visibleBranches.length
-    ? Math.min(Math.max(0, activeIndex), visibleBranches.length - 1)
-    : -1
+  const rowCount = visibleBranches.length + Number(!!createName)
+  const clampedActiveIndex = Math.min(activeIndex, rowCount - 1)
 
   useEffect(() => {
+    if (open) return
+    setQuery('')
+    setTab('local')
+    setActiveIndex(0)
+  }, [open])
+
+  const changeQuery = (next: string) => {
+    setQuery(next)
     setActiveIndex(0)
     if (listRef.current) listRef.current.scrollTop = 0
-  }, [query, tab, open])
+  }
 
   useEffect(() => {
     const el = listRef.current
@@ -227,18 +236,15 @@ export function GitBranchMenu({
   }
 
   const switchTo = async (branch: GitBranch) => {
-    const remote = branch.remote
-    const localName = remote ? branch.name.slice(remote.length + 1) : branch.name
-    const alreadyLocal = Boolean(remote) && localNames.has(localName)
-    const isCurrent = !remote && branch.name === status.branch
-    if (branchDisabled || isCurrent) return
+    const { alreadyLocal, localName, canSwitch } = getBranchCapabilities(branch, status.branch, localNames)
+    if (branchDisabled || !canSwitch) return
 
     const op: Extract<GitMutation, { kind: 'switch' }> = {
       kind: 'switch',
       name: alreadyLocal ? localName : branch.name,
-      remote: alreadyLocal ? null : remote || null
+      remote: alreadyLocal ? null : branch.remote
     }
-    setSwitchingName(branch.name)
+    setSwitchingBranch(branch)
     try {
       const result = await run(op)
       if (result.ok) return close()
@@ -252,8 +258,14 @@ export function GitBranchMenu({
         await run({ ...op, autoStash: true })
       }
     } finally {
-      setSwitchingName(null)
+      setSwitchingBranch(null)
     }
+  }
+
+  const createBranch = async () => {
+    if (!createName) return
+    const result = await run({ kind: 'createBranch', name: createName, checkout: true })
+    if (result.ok) close()
   }
 
   const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -266,26 +278,85 @@ export function GitBranchMenu({
       return
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return
-    if (visibleBranches.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    if (rowCount && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault()
       const delta = event.key === 'ArrowDown' ? 1 : -1
-      const base = clampedActiveIndex < 0 ? 0 : clampedActiveIndex
-      setActiveIndex((base + delta + visibleBranches.length) % visibleBranches.length)
+      setActiveIndex((clampedActiveIndex + delta + rowCount) % rowCount)
+      search.current?.focus({ preventScroll: true })
       return
     }
     if (event.key === 'Enter' && clampedActiveIndex >= 0 && !(event.target instanceof HTMLButtonElement)) {
+      event.preventDefault()
       const target = visibleBranches[clampedActiveIndex]
-      if (target) {
-        event.preventDefault()
-        void switchTo(target)
-      }
+      if (target) void switchTo(target)
+      else void createBranch()
     }
   }
 
   const uncommittedCount = status.staged + status.unstaged + status.untracked
   const networkAction = syncActions.find((action) => action.kind === pending)
   const progressLabel = networkAction && t(networkAction.progress)
-  const popoverAnchor = anchorRef ?? barAnchor ?? trigger
+  const popoverAnchor = anchorRef ?? composerAnchor ?? trigger
+
+  const firstBranch = visibleBranches[0]
+  const currentBranch = !searching && tab === 'local' && firstBranch?.name === status.branch ? firstBranch : null
+  const otherBranches = currentBranch ? visibleBranches.slice(1) : visibleBranches
+
+  const renderBranch = (branch: GitBranch, index: number) => {
+    const { alreadyLocal, isCurrent, isLocal } = getBranchCapabilities(branch, status.branch, localNames)
+    const switching = switchingBranch?.name === branch.name && switchingBranch.remote === branch.remote
+    const highlighted = index === clampedActiveIndex
+    const { prefix, leaf } = splitBranchName(branch.name)
+    const title = [branch.name, alreadyLocal && t('git.alreadyLocal'), operationReason].filter(Boolean).join(' · ')
+    return (
+      <button
+        key={`${branch.remote ?? ''}:${branch.name}`}
+        type="button"
+        data-branch-index={index}
+        data-branch-name={branch.name}
+        data-active={highlighted ? 'true' : 'false'}
+        disabled={branchDisabled && !isCurrent}
+        aria-disabled={isCurrent || undefined}
+        tabIndex={isCurrent ? -1 : undefined}
+        title={title}
+        onMouseDown={(e) => e.preventDefault()}
+        onMouseMove={() => setActiveIndex(index)}
+        onFocus={() => setActiveIndex(index)}
+        onClick={() => void switchTo(branch)}
+        className={branchRow + (highlighted ? activeRow : '') + (branchDisabled && !isCurrent ? ' opacity-45' : '')}
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2.5">
+          {switching ? (
+            <Spinner size={13} className="shrink-0 text-accent" />
+          ) : (
+            <IconBranch size={13} className={`shrink-0 ${isCurrent ? 'text-accent' : 'text-ink-3'}`} aria-hidden="true" />
+          )}
+          <span className="min-w-0 truncate font-mono text-[13px]">
+            {prefix && <span className="text-ink-3">{prefix}</span>}<span className="font-medium text-ink">{leaf}</span>
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2 text-[11px]">
+          {isCurrent ? (
+            <>
+              {status.upstream && !!(status.ahead || status.behind) && (
+                <span className="tabular-nums text-ink-3">
+                  {status.ahead > 0 && `↑${status.ahead}`}{status.ahead > 0 && status.behind > 0 && ' '}{status.behind > 0 && `↓${status.behind}`}
+                </span>
+              )}
+              <span className="inline-flex items-center gap-0.5 font-medium text-accent">
+                {t('git.currentBadge')}
+                <IconCheck size={12} aria-hidden="true" />
+              </span>
+            </>
+          ) : highlighted && !branchDisabled ? (
+            <span className="text-ink-2" aria-hidden="true">↵ {t(isLocal || alreadyLocal ? 'git.switchAction' : 'git.quickCheckout')}</span>
+          ) : alreadyLocal ? (
+            <span className="text-ink-3">{t('git.alreadyLocal')}</span>
+          ) : null}
+        </span>
+      </button>
+    )
+  }
 
   return (
     <div className="ml-1 flex min-w-0 max-w-[45%] shrink-0">
@@ -313,21 +384,20 @@ export function GitBranchMenu({
       {open && (
         <AnchoredPopover
           anchor={popoverAnchor}
-          placement="top-start"
-          gap={8}
-          matchAnchorWidth
+          triggerRef={trigger}
+          {...composerPopoverPosition}
           bare
           onClose={close}
-          className="as-git-branch-popover"
+          className="as-git-branch-popover rounded-[12px] border border-black/[0.11] bg-elevated shadow-[0_10px_30px_-8px_rgba(0,0,0,0.12),0_2px_8px_-2px_rgba(0,0,0,0.06)] dark:border-white/[0.10] dark:shadow-[0_14px_34px_-8px_rgba(0,0,0,0.55),0_2px_10px_-2px_rgba(0,0,0,0.35)]"
           label={t('git.branch')}
         >
           <div
             data-git-branch-popover
             onKeyDown={handlePanelKeyDown}
-            className="@container/git-popover flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]"
+            className="@container/git-popover flex min-h-0 w-full flex-1 flex-col overflow-hidden"
           >
             {/* Section 1: 1-row minimal top bar (44px) */}
-            <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-hairline px-3.5">
+            <div className="flex h-[44px] shrink-0 items-center justify-between gap-3 border-b border-hairline px-3.5">
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <IconSearch size={14} className="shrink-0 text-ink-3" aria-hidden="true" />
                 <input
@@ -336,8 +406,8 @@ export function GitBranchMenu({
                   data-git-branch-search
                   className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={`${t('git.search')}...`}
+                  onChange={(e) => changeQuery(e.target.value)}
+                  placeholder={t('git.quickSearch')}
                   aria-label={t('git.search')}
                 />
                 {query && (
@@ -349,7 +419,7 @@ export function GitBranchMenu({
                     title={t('common.clear')}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
-                      setQuery('')
+                      changeQuery('')
                       search.current?.focus()
                     }}
                   >
@@ -358,7 +428,7 @@ export function GitBranchMenu({
                 )}
               </div>
 
-              <div role="tablist" aria-label={t('git.branch')} className="flex shrink-0 items-center gap-1">
+              <div role="tablist" aria-label={t('git.branch')} className="flex shrink-0 items-center rounded-lg bg-black/[0.045] p-0.5 dark:bg-white/[0.06]">
                 {(['local', 'remote'] as const).map((scope) => {
                   const selected = !searching && tab === scope
                   const count = scope === 'local' ? localCount : remoteCount
@@ -372,18 +442,16 @@ export function GitBranchMenu({
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
                         setTab(scope)
-                        if (query) setQuery('')
+                        changeQuery('')
                       }}
                       className={`flex h-7 items-center gap-1 rounded-md px-2 text-[12px] whitespace-nowrap tabular-nums transition-colors ${
                         selected
-                          ? 'bg-(--as-hover-bg) font-medium text-ink'
+                          ? 'bg-white font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)] dark:bg-[#2c2f36] dark:shadow-[0_1px_2px_rgba(0,0,0,0.35)]'
                           : 'text-ink-3 hover:bg-(--as-hover-bg) hover:text-ink'
                       }`}
                     >
                       <span>{t(scope === 'local' ? 'git.filterLocal' : 'git.filterRemote')}</span>
-                      {(scope === 'local' || count > 0) && (
-                        <span className="text-[11px] text-ink-3">({count})</span>
-                      )}
+                      <span className="text-[11px] text-ink-3">{count}</span>
                     </button>
                   )
                 })}
@@ -420,70 +488,41 @@ export function GitBranchMenu({
               </div>
             </div>
 
-            {/* Section 2: Minimal branch grid (2 cols >= 680px, 1 col < 680px) */}
-            <div ref={listRef} className="as-git-branch-list min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+            <div ref={listRef} className="as-git-branch-list min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1.5">
               {operationReason && (
                 <p className="mb-1.5 px-2.5 text-[11.5px] text-warn">{operationReason}</p>
               )}
               {visibleBranches.length > 0 ? (
-                <div
-                  data-git-branch-grid
-                  className="grid grid-cols-1 gap-1 @min-[680px]/git-popover:grid-cols-2 @min-[680px]/git-popover:gap-1.5"
+                <>
+                  {currentBranch && (
+                    <div>
+                      <h3 className={groupHeading}>{t('git.quickCurrent')}</h3>
+                      {renderBranch(currentBranch, 0)}
+                    </div>
+                  )}
+                  {otherBranches.length > 0 && (
+                    <div>
+                      {!searching && <h3 className={groupHeading}>{t(tab === 'local' ? 'git.quickLocal' : 'git.quickRemote')}</h3>}
+                      {otherBranches.map((branch, index) => renderBranch(branch, index + Number(!!currentBranch)))}
+                    </div>
+                  )}
+                </>
+              ) : createName ? (
+                <button
+                  type="button"
+                  data-git-create-branch
+                  data-branch-index={0}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => void createBranch()}
+                  className={branchRow + activeRow}
+                  title={t('git.quickCreate', { name: createName })}
                 >
-                  {visibleBranches.map((branch, index) => {
-                    const remote = branch.remote
-                    const localName = remote ? branch.name.slice(remote.length + 1) : branch.name
-                    const alreadyLocal = Boolean(remote) && localNames.has(localName)
-                    const isCurrent = !remote && branch.name === status.branch
-                    const isSwitching = switchingName === branch.name
-                    const highlighted = index === clampedActiveIndex
-                    const label = alreadyLocal ? `${branch.name} · ${t('git.alreadyLocal')}` : branch.name
-                    return (
-                      <button
-                        key={branch.name}
-                        type="button"
-                        data-branch-index={index}
-                        data-branch-name={branch.name}
-                        data-active={highlighted ? 'true' : 'false'}
-                        disabled={branchDisabled || isCurrent}
-                        title={operationReason ?? label}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onMouseMove={() => {
-                          if (index !== activeIndex) setActiveIndex(index)
-                        }}
-                        onClick={() => void switchTo(branch)}
-                        className={`flex h-[34px] w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left transition-colors disabled:cursor-default ${
-                          highlighted ? 'bg-(--as-active-bg)' : ''
-                        } ${branchDisabled && !isCurrent ? 'opacity-45' : ''}`}
-                      >
-                        {isSwitching ? (
-                          <Spinner size={13} className="shrink-0 text-accent" />
-                        ) : (
-                          <IconBranch size={13} className={`shrink-0 ${isCurrent ? 'text-accent' : 'text-ink-3'}`} aria-hidden="true" />
-                        )}
-                        <span className={`min-w-0 flex-1 truncate font-mono text-[13px] ${isCurrent ? 'font-medium text-ink' : 'text-ink'}`}>
-                          {branch.name}
-                        </span>
-                        {alreadyLocal && (
-                          <span className="shrink-0 text-[10.5px] text-ink-3">{t('git.alreadyLocal')}</span>
-                        )}
-                        {isCurrent && (
-                          <span className="inline-flex shrink-0 items-center gap-1.5">
-                            {status.upstream && !!(status.ahead || status.behind) && (
-                              <span className="text-[11px] tabular-nums text-ink-3">
-                                {status.ahead > 0 && `↑${status.ahead}`}{status.ahead > 0 && status.behind > 0 && ' '}{status.behind > 0 && `↓${status.behind}`}
-                              </span>
-                            )}
-                            <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-accent">
-                              <span>{t('git.currentBadge')}</span>
-                              <IconCheck size={12} aria-hidden="true" />
-                            </span>
-                          </span>
-                        )}
-                      </button>
-                    )
-                  })}
-                </div>
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <IconPlus size={14} className="shrink-0 text-accent" aria-hidden="true" />
+                    <span className="truncate text-[13px] font-medium text-ink">{t('git.quickCreate', { name: createName })}</span>
+                  </span>
+                  <span className="shrink-0 text-[11px] text-ink-3" aria-hidden="true">↵</span>
+                </button>
               ) : (
                 <div className="py-5 text-center text-[12px] text-ink-3">
                   {!searching && tab === 'remote' ? t('git.noRemoteBranches') : t('git.noBranches')}
@@ -494,29 +533,32 @@ export function GitBranchMenu({
             {/* Section 3: 1-row slim footer (38px) */}
             <div
               data-git-branch-footer
-              className="flex h-[38px] shrink-0 items-center justify-between gap-3 border-t border-hairline bg-surface-2 px-3.5"
+              className="flex h-[38px] shrink-0 items-center justify-between gap-3 border-t border-hairline bg-[#F7F7F8] px-3.5 dark:bg-[#16171A]"
             >
-              <button
-                type="button"
-                data-git-changes-btn
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  close()
-                  onViewChanges()
-                }}
-                className="flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 -ml-1.5 text-[12px] text-ink-2 transition-colors hover:bg-(--as-hover-bg) hover:text-ink"
-              >
-                <IconFile size={13.5} className="shrink-0 text-ink-2" aria-hidden="true" />
-                <span className="truncate font-medium text-ink">{t('git.uncommittedChanges')}</span>
-                {status.dirty ? (
-                  <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] tabular-nums text-ink-2">
-                    {uncommittedCount > 0 && <span>{uncommittedCount}</span>}
-                    <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
-                  </span>
-                ) : (
-                  <span className="shrink-0 text-[11.5px] text-ink-3">{t('git.workingTreeClean')}</span>
-                )}
-              </button>
+              <div className="flex min-w-0 items-center gap-3">
+                <button
+                  type="button"
+                  data-git-changes-btn
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    close()
+                    onViewChanges()
+                  }}
+                  className="flex h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 -ml-1.5 text-[12px] text-ink-2 transition-colors hover:bg-(--as-hover-bg) hover:text-ink"
+                >
+                  <IconFile size={13.5} className="shrink-0 text-ink-2" aria-hidden="true" />
+                  <span className="truncate">{t(status.dirty ? 'git.uncommittedChanges' : 'git.workingTreeClean')}</span>
+                  {status.dirty && (
+                    <span className="inline-flex shrink-0 items-center gap-1.5 text-[11.5px] tabular-nums text-ink-2">
+                      {uncommittedCount > 0 && <span>{uncommittedCount}</span>}
+                      <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
+                    </span>
+                  )}
+                </button>
+                <span className="hidden min-w-0 whitespace-nowrap text-[11px] text-ink-3 @min-[680px]/git-popover:inline-flex">
+                  <span className="truncate">{t('git.quickKeys')}</span>
+                </span>
+              </div>
               <button
                 type="button"
                 data-git-history-btn

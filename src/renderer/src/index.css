@@ -804,7 +804,7 @@ label {
   }
 
   .as-git-branch-list {
-    max-height: min(260px, calc(100vh - 280px));
+    max-height: min(280px, calc(100vh - 300px));
   }
 
   .as-mention-picker {

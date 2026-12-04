@@ -68,6 +68,7 @@ export interface AnchoredPopoverInput {
   placement?: PopoverPlacement
   gap?: number
   margin?: number
+  allowFlip?: boolean
 }
 
 export interface ClampedPopoverPosition {
@@ -89,7 +90,8 @@ export function clampAnchoredPopoverPosition({
   viewportHeight,
   placement = 'top-end',
   gap = 6,
-  margin = 12
+  margin = 12,
+  allowFlip = true
 }: AnchoredPopoverInput): ClampedPopoverPosition {
   const preferTop = placement.startsWith('top')
   const alignEnd = placement.endsWith('end')
@@ -103,13 +105,14 @@ export function clampAnchoredPopoverPosition({
   const spaceBelow = Math.min(viewportSpace, Math.max(0, viewportHeight - anchor.bottom - gap - margin))
 
   let placedAbove = preferTop
-  if (preferTop && popoverHeight > spaceAbove && spaceBelow > spaceAbove) {
+  if (allowFlip && preferTop && popoverHeight > spaceAbove && spaceBelow > spaceAbove) {
     placedAbove = false
-  } else if (!preferTop && popoverHeight > spaceBelow && spaceAbove > spaceBelow) {
+  } else if (allowFlip && !preferTop && popoverHeight > spaceBelow && spaceAbove > spaceBelow) {
     placedAbove = true
   }
 
-  const availableHeight = (placedAbove ? spaceAbove : spaceBelow) || viewportSpace
+  const placementSpace = placedAbove ? spaceAbove : spaceBelow
+  const availableHeight = allowFlip ? placementSpace || viewportSpace : placementSpace
   const effectiveHeight = Math.min(popoverHeight, availableHeight)
   const rawTop = placedAbove ? anchor.top - gap - effectiveHeight : anchor.bottom + gap
   const maxTop = Math.max(margin, viewportHeight - effectiveHeight - margin)
