@@ -133,6 +133,7 @@
   --term-err-bg: #6b2a27;
   --term-err-ink: #ffc2bc;
   --term-stderr: #ff9c93;
+  --as-scrollbar-size: 6px;
   --scrollbar-thumb: rgba(0, 0, 0, 0.22);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.36);
   --workbench-header-height: 48px;
@@ -397,8 +398,8 @@ label {
 
 /* Slim, auto-hiding scrollbars: invisible at rest (even with an external mouse), shown on scroll/hover/drag with zero layout shift */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: var(--as-scrollbar-size);
+  height: var(--as-scrollbar-size);
 }
 ::-webkit-scrollbar-track,
 ::-webkit-scrollbar-corner {
@@ -422,6 +423,14 @@ label {
 .dark-scroll ::-webkit-scrollbar-thumb:hover,
 .dark-scroll ::-webkit-scrollbar-thumb:active {
   background-color: rgba(255, 255, 255, 0.38);
+}
+
+/* Reserve the scrollbar gutter inside the settings inset so cards align with the close button. */
+.as-settings-scroll {
+  scrollbar-gutter: stable;
+}
+.as-settings-scroll > .as-settings-content {
+  padding-inline-end: calc(var(--spacing) * 7 - var(--as-scrollbar-size));
 }
 
 /* ---- markdown (assistant replies) ----------------------------------------------- */

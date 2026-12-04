@@ -1,8 +1,9 @@
+import { SettingsCard, SettingsKbd, SettingsRow, SettingsSection } from './SettingsPrimitives'
 import { UiModeControl } from './UiModeControl'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
-import { KINDS, type HistoryEntry, type ProfileKind, type ThemeMode } from '@shared/types'
+import { KINDS, type HistoryEntry, type NodeRuntimeInfo, type ProfileKind, type ThemeMode } from '@shared/types'
 import { LOCALES, LOCALE_NAMES, translate, type LanguagePref, type MsgKey } from '@shared/i18n'
-import { useAppActions, useAppData, useAppDrawer, useAppOverlays, type SettingsSection } from '../state/AppContext'
+import { useAppActions, useAppData, useAppDrawer, useAppOverlays, type SettingsSection as SettingsTab } from '../state/AppContext'
 import { setLanguage, t, useI18n } from '../state/i18n'
 import { setThemeMode, useTheme } from '../state/theme'
 import { openOnboarding } from '../state/onboarding'
@@ -47,7 +48,7 @@ const WEBSITE = 'https://agentswitch.app'
 const GITHUB_REPO = 'https://github.com/yitian-builds/AgentSwitch'
 const LICENSE_URL = `${GITHUB_REPO}/blob/main/LICENSE`
 
-const SECTIONS: { id: SettingsSection; Icon: (p: { size?: number }) => ReactElement; tone: string }[] = [
+const SECTIONS: { id: SettingsTab; Icon: (p: { size?: number }) => ReactElement; tone: string }[] = [
   { id: 'general', Icon: IconSliders, tone: 'bg-slate-500/12 text-slate-700 dark:text-slate-300' },
   { id: 'appearance', Icon: IconSun, tone: 'bg-cap-plugins-soft text-cap-plugins' },
   { id: 'usage', Icon: IconGauge, tone: 'bg-engine-codex-soft text-engine-codex' },
@@ -67,7 +68,7 @@ const SECTIONS: { id: SettingsSection; Icon: (p: { size?: number }) => ReactElem
  */
 interface Item {
   id: string
-  section: SettingsSection
+  section: SettingsTab
   title: MsgKey
   hint?: MsgKey
   /** More text to search (option labels, row labels). */
@@ -99,7 +100,7 @@ const ITEMS: Item[] = [
     section: 'general',
     title: 'set.language',
     hint: 'set.languageHint',
-    keys: ['set.langSystem'],
+    keys: ['set.langSystem', 'set.preferences'],
     words: 'language locale lang 语言 語言 言語 english chinese japanese 中文 英文 日文 日本語 繁體 简体 i18n',
     Body: LanguageRow
   },
@@ -107,7 +108,7 @@ const ITEMS: Item[] = [
     id: 'sendKey',
     section: 'general',
     title: 'set.sendKey',
-    keys: ['set.sendEnter', 'set.sendMod'],
+    keys: ['set.sendEnter', 'set.sendMod', 'set.chatBehavior'],
     words: 'send enter return newline 回车 换行 发送 送信 改行 cmd ⌘ shift keyboard',
     Body: SendKeyRow
   },
@@ -116,7 +117,7 @@ const ITEMS: Item[] = [
     section: 'general',
     title: 'set.defaultDriver',
     hint: 'set.defaultDriverHint',
-    keys: ['set.followCurrent'],
+    keys: ['set.followCurrent', 'set.chatBehavior'],
     words: 'default account model driver 默认 账号 模型 主控 アカウント モデル new chat 新对话',
     Body: DefaultDriverRow
   },
@@ -144,7 +145,7 @@ const ITEMS: Item[] = [
     title: 'mode.label',
     keys: ['mode.simple', 'mode.developer', 'mode.simpleHint', 'mode.developerHint'],
     words: 'simple developer workbench 简洁 开发者 簡潔 開發者 シンプル 開発者',
-    Body: ({ title }) => <Row label={title}><UiModeControl /></Row>
+    Body: UiModeRow
   },
   {
     id: 'theme',
@@ -185,7 +186,7 @@ const ITEMS: Item[] = [
     section: 'data',
     title: 'set.dataDir',
     hint: 'set.dataDirHint',
-    keys: ['common.showInFinder'],
+    keys: ['common.showInFinder', 'set.copyDataPath'],
     words: 'finder folder directory data storage userdata path 数据 目录 文件夹 存储 路径 フォルダ データ',
     Body: DataDirBlock
   },
@@ -215,11 +216,20 @@ const ITEMS: Item[] = [
     Body: GitToolsRow
   },
   {
+    id: 'diagnostics',
+    section: 'developer',
+    title: 'set.diagnostics',
+    keys: ['about.cliNode', 'about.cliVersions'],
+    words: 'cli path binary node environment diagnostics 路径 環境 診断',
+    heading: true,
+    Body: Diagnostics
+  },
+  {
     id: 'scApp',
     section: 'shortcuts',
     title: 'set.scGroupApp',
-    keys: ['set.scNewChat', 'set.scSearch', 'set.scSettings', 'set.scQuit'],
-    words: 'shortcut shortcuts keyboard hotkey keys 快捷键 热键 ショートカット キー cmd ⌘',
+    keys: ['set.scNewChat', 'set.scSearch', 'set.scToggleSidebar', 'editor.quickOpenTitle', 'editor.searchShortcutHint', 'set.scSettings', 'set.scQuit'],
+    words: 'shortcut shortcuts keyboard hotkey keys 快捷键 热键 ショートカット キー cmd ⌘ ⌘p ⌘⇧f ⌘\\',
     heading: true,
     Body: AppShortcuts
   },
@@ -227,8 +237,8 @@ const ITEMS: Item[] = [
     id: 'scCompose',
     section: 'shortcuts',
     title: 'set.scGroupCompose',
-    keys: ['set.scSend', 'set.scNewline', 'set.scMention', 'set.scMentionNav', 'set.scMentionSub', 'set.scMentionPick', 'set.scEsc'],
-    words: 'shortcut shortcuts keyboard hotkey keys mention 快捷键 热键 ショートカット キー enter esc @',
+    keys: ['set.scSend', 'set.scNewline', 'set.scQuickSkills', 'wb.fileSearch', 'set.scMention', 'set.scMentionNav', 'set.scMentionSub', 'set.scMentionPick', 'set.scEsc'],
+    words: 'shortcut shortcuts keyboard hotkey keys mention 快捷键 热键 ショートカット キー enter esc @ / #',
     heading: true,
     Body: ComposeShortcuts
   },
@@ -237,19 +247,19 @@ const ITEMS: Item[] = [
     section: 'about',
     title: 'set.about',
     hint: 'about.tagline',
-    keys: ['about.env', 'about.copyEnv', 'about.website', 'about.source', 'about.license', 'update.title', 'update.checkBtn'],
+    keys: ['about.env', 'about.cliVersions', 'about.copyEnv', 'about.website', 'about.source', 'about.license', 'update.title', 'update.checkBtn'],
     words: 'about version update upgrade release website electron chromium node macos environment license agpl gpl github source copyright 关于 版本 更新 升级 检查更新 官网 环境 协议 许可 开源 授權 原始碼 バージョン 情報 アップデート ライセンス ソース',
     Body: AboutRow
   }
 ]
 
 /** Cards per section: ids that share one card. */
-const LAYOUT: Record<Exclude<SettingsSection, 'about' | 'extensions'>, string[][]> = {
+const LAYOUT: Record<Exclude<SettingsTab, 'about' | 'extensions'>, string[][]> = {
   general: [['language'], ['sendKey', 'defaultDriver'], ['networkProxy'], ['onboarding']],
-  appearance: [['uiMode'], ['theme']],
+  appearance: [['theme'], ['uiMode']],
   usage: [['probe', 'threshold']],
   data: [['transfer'], ['dataDir'], ['history']],
-  developer: [['debugTerminal', 'gitTools']],
+  developer: [['debugTerminal', 'gitTools'], ['diagnostics']],
   shortcuts: [['scApp'], ['scCompose']]
 }
 
@@ -342,8 +352,8 @@ export function SettingsDialog() {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [settingsOpen, confirmState])
 
-  const count = (id: SettingsSection) => hits.filter((h) => h.section === id).length
-  const go = (id: SettingsSection) => {
+  const count = (id: SettingsTab) => hits.filter((h) => h.section === id).length
+  const go = (id: SettingsTab) => {
     setQ('')
     openSettings(id)
   }
@@ -360,15 +370,16 @@ export function SettingsDialog() {
       ariaLabel={t('set.title')}
       bodyClassName="overflow-hidden"
     >
-      <aside className="flex w-[min(224px,30%)] shrink-0 flex-col border-r border-hairline bg-surface-2">
+      <aside className="flex w-[min(224px,30%)] shrink-0 flex-col border-r border-hairline bg-[#F2F3F5] dark:bg-[#141518]">
         <div className="shrink-0 px-3 pt-3.5 pb-2.5">
-          <div className="flex h-8 items-center gap-1.5 rounded-lg bg-surface px-2.5 shadow-[0_0_0_1px_var(--ring)] focus-within:shadow-[0_0_0_1px_var(--accent),0_0_0_3px_color-mix(in_srgb,var(--accent)_22%,transparent)]">
+          <div className="flex h-8 items-center gap-1.5 rounded-lg bg-black/[0.04] px-2.5 focus-within:bg-white focus-within:shadow-[0_0_0_1px_var(--accent)] dark:bg-white/[0.06] dark:focus-within:bg-[#202227]">
             <IconSearch size={14} className="shrink-0 text-ink-3" />
             <input
               ref={input}
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder={t('set.searchPlaceholder')}
+              aria-label={t('set.searchPlaceholder')}
               spellCheck={false}
               className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
             />
@@ -379,7 +390,7 @@ export function SettingsDialog() {
             )}
           </div>
         </div>
-        <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2.5 pb-3">
+        <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain px-2.5 pb-3">
           {SECTIONS.map(({ id, Icon, tone }) => {
             const n = searching ? count(id) : 0
             const active = !searching && section === id
@@ -389,10 +400,10 @@ export function SettingsDialog() {
                 onClick={() => go(id)}
                 aria-current={active ? 'true' : undefined}
                 className={`flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors ${
-                  active ? 'bg-info-soft font-semibold text-info' : searching && !n ? 'text-ink-3 hover:bg-black/[0.04]' : 'text-ink hover:bg-black/[0.04]'
+                  active ? 'bg-[#E6E8EB] font-medium text-ink dark:bg-[#25262B]' : `${searching && !n ? 'text-ink-3' : 'text-ink'} hover:bg-fill`
                 }`}
               >
-                <span aria-hidden className={`grid size-5 shrink-0 place-items-center rounded-[6px] ${active ? 'bg-info text-surface' : tone}`}>
+                <span aria-hidden className={`grid size-5 shrink-0 place-items-center rounded-[6px] ${tone}`}>
                   <Icon size={14} />
                 </span>
                 <span className="min-w-0 flex-1 truncate">{t(SECTION_KEY[id])}</span>
@@ -403,16 +414,16 @@ export function SettingsDialog() {
         </nav>
       </aside>
 
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <section className={`flex min-h-0 min-w-0 flex-1 flex-col ${fillSection ? '' : 'bg-[#F7F7F8] dark:bg-[#18191C]'}`}>
         <header className="flex h-14 shrink-0 items-center gap-3 border-b border-hairline pr-3 pl-7">
           <h1 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-tight text-ink">
             {searching ? t('set.searchResults') : t(SECTION_KEY[section])}
-            {searching && hits.length > 0 && <span className="ml-2 text-[13px] font-normal text-ink-3">{t('set.searchCount', { n: hits.length })}</span>}
+            {searching && hits.length > 0 && <span className="ml-2 text-[13px] font-normal text-ink-3 tabular-nums">{t('set.searchCount', { n: hits.length })}</span>}
           </h1>
           <SheetCloseButton onClick={closeSettings} label={t('set.close')} />
         </header>
-        <div className={fillSection ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden' : 'min-h-0 min-w-0 flex-1 overflow-y-auto'}>
-          <div className={fillSection ? 'flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden' : 'w-full max-w-[720px] px-8 py-6'}>
+        <div className={fillSection ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden' : 'as-settings-scroll min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain'}>
+          <div className={fillSection ? 'flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden' : 'as-settings-content @container/settings w-full px-7 py-5'}>
             {searching ? <Results hits={hits} query={query} onClear={clearSearch} onOpen={go} /> : <Section id={section} />}
           </div>
         </div>
@@ -422,32 +433,41 @@ export function SettingsDialog() {
   )
 }
 
-function Section({ id }: { id: SettingsSection }) {
+function Section({ id }: { id: SettingsTab }) {
   if (id === 'about') return <About />
   if (id === 'extensions') return <ExtensionsSettingsView />
   return (
-    <>
-      {LAYOUT[id].map((ids) => {
-        const items = ids.map((x) => byId.get(x)!)
-        const heading = items[0].heading ? <div className="mb-2 px-1 text-[12px] font-medium text-ink-3">{t(items[0].title)}</div> : null
-        return (
-          <div key={ids.join()}>
-            {heading}
-            <Group>
-              {items.map((it) => (
-                <it.Body key={it.id} title={t(it.title)} />
-              ))}
-            </Group>
-          </div>
-        )
-      })}
-      {id === 'shortcuts' && <p className="px-1 text-[12px] text-ink-3">{t('set.scHint')}</p>}
-    </>
+    <div className="space-y-4">
+      {id === 'usage' && <UsageSummary />}
+      <div className={id === 'shortcuts' ? settingsTwoColumns : 'space-y-4'}>
+        {LAYOUT[id].map((ids) => {
+          const items = ids.map((x) => byId.get(x)!)
+          const first = items[0]
+          const heading = first.heading ? first.title
+            : first.id === 'language' ? 'set.preferences'
+              : first.id === 'sendKey' ? 'set.chatBehavior'
+                : undefined
+          if (first.id === 'theme') return <ThemeBlock key={first.id} title={t(first.title)} />
+          return (
+            <SettingsSection key={first.id} title={heading && t(heading)}>
+              <SettingsCard>
+                {items.map((it) => <it.Body key={it.id} title={t(it.title)} />)}
+              </SettingsCard>
+            </SettingsSection>
+          )
+        })}
+      </div>
+      {id === 'shortcuts' && (
+        <p className="px-1 text-[12px] text-ink-3">{t('set.scHint')} {t('set.scDeveloperHint')}</p>
+      )}
+    </div>
   )
 }
 
+const settingsTwoColumns = 'grid grid-cols-1 items-start gap-4 @min-[640px]/settings:grid-cols-2'
+
 /** Hits grouped by section; every control works right here. */
-function Results({ hits, query, onClear, onOpen }: { hits: Item[]; query: string; onClear: () => void; onOpen: (s: SettingsSection) => void }) {
+function Results({ hits, query, onClear, onOpen }: { hits: Item[]; query: string; onClear: () => void; onOpen: (s: SettingsTab) => void }) {
   if (!hits.length)
     return (
       <div className="flex flex-col items-center pt-20 text-center">
@@ -460,53 +480,39 @@ function Results({ hits, query, onClear, onOpen }: { hits: Item[]; query: string
       </div>
     )
   return (
-    <>
+    <div className="space-y-4">
       {SECTIONS.filter(({ id }) => hits.some((h) => h.section === id)).map(({ id, Icon }) => (
-        <div key={id} className="mb-1">
-          <button onClick={() => onOpen(id)} className="mb-2 flex items-center gap-1.5 px-1 text-[12px] font-medium text-ink-3 hover:text-ink" title={t(SECTION_KEY[id])}>
+        <SettingsSection key={id} title={
+          <button type="button" onClick={() => onOpen(id)} className="flex items-center gap-1.5 hover:text-ink">
             <Icon size={13} /> {t(SECTION_KEY[id])}
           </button>
-          {hits
-            .filter((h) => h.section === id)
-            .map((it) => (
-              <div key={it.id}>
-                {it.heading && <div className="mb-1.5 px-1 text-[12px] text-ink-2">{highlight(t(it.title), query)}</div>}
-                <Group>
-                  <it.Body title={highlight(t(it.title), query)} onOpen={() => onOpen(id)} />
-                </Group>
-              </div>
-            ))}
-        </div>
+        } className="space-y-2">
+          {hits.filter((h) => h.section === id).map((it) => {
+            const title = highlight(t(it.title), query)
+            if (it.id === 'theme') return <ThemeBlock key={it.id} title={title} />
+            return (
+              <SettingsSection key={it.id} title={it.heading ? title : undefined}>
+                <SettingsCard>
+                  <it.Body title={title} onOpen={() => onOpen(id)} />
+                </SettingsCard>
+              </SettingsSection>
+            )
+          })}
+        </SettingsSection>
       ))}
-    </>
+    </div>
   )
 }
 
 // ---- building blocks ------------------------------------------------------------------------
 
-const Group = ({ children }: { children: ReactNode }) => (
-  <div className="mb-5 divide-y divide-black/[0.06] overflow-hidden rounded-xl border border-hairline bg-surface-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">{children}</div>
-)
-
-function Row({ label, hint, children }: { label: ReactNode; hint?: ReactNode; children?: ReactNode }) {
-  return (
-    <div className="flex min-h-[52px] items-center gap-6 px-4 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="text-[13.5px] text-ink">{label}</div>
-        {hint && <div className="mt-0.5 text-[12px] leading-relaxed text-ink-3">{hint}</div>}
-      </div>
-      {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
-    </div>
-  )
-}
-
 const selectCls =
-  'h-7 max-w-[300px] shrink-0 rounded-md bg-fill pr-7 pl-2.5 text-[13px] text-ink outline-none focus:ring-2 focus:ring-accent/30 appearance-none bg-[length:10px] bg-[right_9px_center] bg-no-repeat'
+  'h-7 min-w-0 max-w-[min(300px,100%)] rounded-md bg-fill pr-7 pl-2.5 text-[13px] text-ink outline-none focus:ring-2 focus:ring-accent/30 appearance-none bg-[length:10px] bg-[right_9px_center] bg-no-repeat'
 const chevron = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%238e8e93' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m1 1 4 4 4-4'/%3E%3C/svg%3E")`
 
-function Select<T extends string>({ value, options, onChange }: { value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
+function Select<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { value: T; label: string }[]; onChange: (v: T) => void }) {
   return (
-    <select className={selectCls} style={{ backgroundImage: chevron }} value={value} onChange={(e) => onChange(e.target.value as T)}>
+    <select aria-label={label} className={selectCls} style={{ backgroundImage: chevron }} value={value} onChange={(e) => onChange(e.target.value as T)}>
       {options.map((o) => (
         <option key={o.value} value={o.value}>
           {o.label}
@@ -524,7 +530,7 @@ function Toggle({ on, onChange, label, disabled = false }: { on: boolean; onChan
       aria-checked={on}
       disabled={disabled}
       onClick={() => onChange(!on)}
-      className={`relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors duration-200 disabled:opacity-50 ${on ? 'bg-accent' : 'bg-black/[0.12]'}`}
+      className={`relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors duration-200 disabled:opacity-50 ${on ? 'bg-accent' : 'bg-black/[0.12] dark:bg-white/[0.16]'}`}
     >
       <span className={`absolute top-[2px] left-[2px] h-[18px] w-[18px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.25)] transition-transform duration-200 ${on ? 'translate-x-4' : ''}`} />
     </button>
@@ -534,35 +540,33 @@ function Toggle({ on, onChange, label, disabled = false }: { on: boolean; onChan
 const btn =
   'inline-flex h-7 items-center gap-1.5 rounded-md bg-fill px-2.5 text-[12.5px] font-medium text-ink transition-colors hover:bg-fill-hover disabled:opacity-60'
 
-const Kbd = ({ children }: { children: string }) => (
-  <kbd className="inline-flex h-6 min-w-6 items-center justify-center rounded-md bg-fill px-1.5 font-sans text-[12px] font-medium text-ink-2 shadow-[inset_0_-1px_0_var(--ring)]">{children}</kbd>
-)
-
 // ---- items ------------------------------------------------------------------------------------
 
 function LanguageRow({ title }: { title: ReactNode }) {
   const { pref } = useI18n()
   return (
-    <Row label={title} hint={t('set.languageHint')}>
+    <SettingsRow label={title} hint={t('set.languageHint')}>
       <Select<LanguagePref>
+        label={t('set.language')}
         value={pref}
         onChange={(v) => void setLanguage(v)}
         options={[{ value: 'system', label: t('set.langSystem') }, ...LOCALES.map((l) => ({ value: l, label: LOCALE_NAMES[l] }))]}
       />
-    </Row>
+    </SettingsRow>
   )
 }
 
 function SendKeyRow({ title }: { title: ReactNode }) {
   const { sendKey } = useSettings()
   return (
-    <Row label={title}>
+    <SettingsRow label={title}>
       <Select<SendKey>
+        label={t('set.sendKey')}
         value={sendKey}
         onChange={(v) => setSetting('sendKey', v)}
         options={(['enter', 'mod-enter'] as SendKey[]).map((k) => ({ value: k, label: k === 'enter' ? t('set.sendEnter') : t('set.sendMod') }))}
       />
-    </Row>
+    </SettingsRow>
   )
 }
 
@@ -570,13 +574,14 @@ function DefaultDriverRow({ title }: { title: ReactNode }) {
   const { defaultDriver } = useSettings()
   const { profiles } = useAppData()
   return (
-    <Row label={title} hint={t('set.defaultDriverHint')}>
+    <SettingsRow label={title} hint={t('set.defaultDriverHint')}>
       <Select<string>
+        label={t('set.defaultDriver')}
         value={defaultDriver && profiles.some((p) => p.id === defaultDriver) ? defaultDriver : ''}
         onChange={(v) => setSetting('defaultDriver', v || null)}
         options={[{ value: '', label: t('set.followCurrent') }, ...profiles.map((p) => ({ value: p.id, label: isReady(p) ? p.name : `${p.name} (${accountBadge(p).label})` }))]}
       />
-    </Row>
+    </SettingsRow>
   )
 }
 
@@ -609,9 +614,9 @@ function NetworkProxyRow({ title }: { title: ReactNode }) {
 
   return (
     <div className="px-4 py-3">
-      <div className="text-[13.5px] text-ink">{title}</div>
+      <div className="text-[13px] font-medium text-ink">{title}</div>
       <div className="mt-0.5 text-[12px] leading-relaxed text-ink-3">{t('set.networkProxyHint')}</div>
-      <div className="mt-2.5 flex items-center gap-2">
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <input
           type="text"
           value={value}
@@ -620,8 +625,9 @@ function NetworkProxyRow({ title }: { title: ReactNode }) {
             if (e.key === 'Enter' && dirty && !saving) void save(value)
           }}
           placeholder={t('set.networkProxyPlaceholder')}
+          aria-label={t('set.networkProxy')}
           spellCheck={false}
-          className="h-8 min-w-0 flex-1 rounded-md border border-hairline bg-surface px-2.5 font-mono text-[12.5px] text-ink outline-none placeholder:text-ink-3 focus:border-accent"
+          className="h-8 min-w-0 flex-[1_1_12rem] rounded-md border border-hairline bg-surface px-2.5 font-mono text-[12.5px] text-ink outline-none placeholder:text-ink-3 focus:border-accent"
         />
         {saved && (
           <button type="button" className={btn + ' h-8'} disabled={saving} onClick={() => void save('')}>
@@ -644,7 +650,7 @@ function NetworkProxyRow({ title }: { title: ReactNode }) {
 function OnboardingRow({ title }: { title: ReactNode }) {
   const { closeSettings } = useAppActions()
   return (
-    <Row label={title} hint={t('set.onboardingHint')}>
+    <SettingsRow label={title} hint={t('set.onboardingHint')}>
       <button
         className={btn}
         onClick={() => {
@@ -654,7 +660,7 @@ function OnboardingRow({ title }: { title: ReactNode }) {
       >
         {t('set.onboardingOpen')}
       </button>
-    </Row>
+    </SettingsRow>
   )
 }
 
@@ -664,49 +670,95 @@ const THEMES: { mode: ThemeMode; key: 'set.themeSystem' | 'set.themeLight' | 'se
   { mode: 'dark', key: 'set.themeDark', Icon: IconMoon }
 ]
 
-/** Miniature window used as a theme card thumbnail. */
+/** Miniature windows use their own palette so each option is readable in either theme. */
 function ThemeThumb({ mode }: { mode: ThemeMode }) {
   const pane = (dark: boolean) => (
-    <div className={`flex h-full flex-1 ${dark ? 'bg-[#1c1c1e]' : 'bg-[#f5f5f7]'}`}>
-      <div className={`w-[30%] ${dark ? 'bg-[#161618]' : 'bg-[#e8e8ed]'}`} />
-      <div className="flex-1 p-1.5">
-        <div className={`h-1.5 w-3/4 rounded-full ${dark ? 'bg-white/25' : 'bg-black/15'}`} />
-        <div className={`mt-1 h-1.5 w-1/2 rounded-full ${dark ? 'bg-white/15' : 'bg-black/10'}`} />
-        <div className="mt-2 ml-auto h-2.5 w-1/2 rounded-full bg-[#0a84ff]" />
+    <div className={`flex min-w-0 flex-1 flex-col ${dark ? 'bg-[#18191C]' : 'bg-[#F7F7F8]'}`}>
+      <div className={`flex gap-1 px-2 py-2 ${dark ? 'bg-[#202227]' : 'bg-[#EAECF0]'}`}>
+        <span className="size-1.5 rounded-full bg-[#EB6A60]" />
+        <span className="size-1.5 rounded-full bg-[#E9BC4E]" />
+        <span className="size-1.5 rounded-full bg-[#62C554]" />
+      </div>
+      <div className="flex min-h-0 flex-1">
+        <div className={`w-[28%] ${dark ? 'bg-[#141518]' : 'bg-[#EAECF0]'}`} />
+        <div className="min-w-0 flex-1 space-y-1.5 p-2">
+          <div className={`h-1.5 w-3/4 rounded-full ${dark ? 'bg-[#494D57]' : 'bg-[#C9CED6]'}`} />
+          <div className={`h-1 w-1/2 rounded-full ${dark ? 'bg-[#383C45]' : 'bg-[#DCE0E5]'}`} />
+          <div className={`ml-auto h-2.5 w-1/2 rounded-full ${dark ? 'bg-[#CED5E0]' : 'bg-[#4E596C]'}`} />
+        </div>
       </div>
     </div>
   )
-  return <div className="flex aspect-[2.3] min-h-14 w-full overflow-hidden rounded-lg shadow-[0_0_0_1px_var(--ring)]">{mode === 'system' ? [pane(false), pane(true)] : pane(mode === 'dark')}</div>
+  return (
+    <div aria-hidden="true" className="flex aspect-[2.5] min-h-[66px] max-h-[112px] w-full overflow-hidden rounded-md">
+      {mode === 'system' ? <>{pane(false)}{pane(true)}</> : pane(mode === 'dark')}
+    </div>
+  )
 }
 
 function ThemeBlock({ title }: { title: ReactNode }) {
   const { mode } = useTheme()
   return (
-    <div className="px-4 py-4">
-      <div className="text-[13.5px] text-ink">{title}</div>
-      <div className="mt-0.5 text-[12px] text-ink-3">{t('set.themeHint')}</div>
-      <div className="mt-4 grid grid-cols-3 gap-4" role="radiogroup" aria-label={t('set.theme')}>
+    <SettingsSection title={title} hint={t('set.themeHint')}>
+      <div className="grid grid-cols-3 gap-2 @min-[440px]/settings:gap-3.5" role="radiogroup" aria-label={t('set.theme')}>
         {THEMES.map(({ mode: m, key, Icon }) => (
-          <button key={m} role="radio" aria-checked={mode === m} title={t(key)} onClick={() => void setThemeMode(m)} className="group flex flex-col items-center gap-2">
-            <div className={`w-full rounded-[11px] p-[3px] transition-shadow ${mode === m ? 'shadow-[0_0_0_2.5px_var(--accent)]' : 'group-hover:shadow-[0_0_0_2px_var(--ring)]'}`}>
-              <ThemeThumb mode={m} />
-            </div>
-            <span className={`flex items-center gap-1 text-[12.5px] ${mode === m ? 'font-medium text-ink' : 'text-ink-2'}`}>
-              <Icon size={13} /> {t(key)}
+          <button key={m} type="button" role="radio" aria-checked={mode === m} onClick={() => void setThemeMode(m)}
+            className={`relative flex min-w-0 flex-col items-center gap-2 rounded-xl border bg-white p-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent dark:bg-[#202227] @min-[440px]/settings:p-2.5 ${
+              mode === m ? 'border-accent ring-1 ring-accent/30' : 'border-black/[0.08] hover:border-accent/50 dark:border-white/[0.08]'
+            }`}>
+            <ThemeThumb mode={m} />
+            {mode === m && (
+              <span aria-hidden="true" className="absolute top-2 right-2 grid size-4 place-items-center rounded-full bg-elevated text-accent">
+                <IconCheck size={12} />
+              </span>
+            )}
+            <span className={`flex min-h-8 items-center justify-center gap-1 text-[12px] leading-4 @min-[440px]/settings:min-h-6 ${mode === m ? 'font-medium text-ink' : 'text-ink-2'}`}>
+              <span aria-hidden="true" className="hidden shrink-0 @min-[440px]/settings:block"><Icon size={13} /></span> {t(key)}
             </span>
           </button>
         ))}
       </div>
-    </div>
+    </SettingsSection>
+  )
+}
+
+function UiModeRow({ title }: { title: ReactNode }) {
+  const { uiMode } = useSettings()
+  return (
+    <SettingsRow label={title} hint={t(uiMode === 'simple' ? 'mode.simpleHint' : 'mode.developerHint')}>
+      <UiModeControl />
+    </SettingsRow>
+  )
+}
+
+function UsageSummary() {
+  const { profiles } = useAppData()
+  const { probeClaude, quotaWarn } = useSettings()
+  const metrics = [
+    [t('set.readyAccounts'), profiles.filter(isReady).length],
+    [t('set.probe'), t(probeClaude ? 'set.probeOn' : 'set.probeOff')],
+    [t('set.threshold'), `${quotaWarn}%`]
+  ] as const
+  return (
+    <SettingsCard>
+      <dl className="grid grid-cols-3 divide-x divide-black/[0.06] dark:divide-white/[0.06]">
+        {metrics.map(([label, value]) => (
+          <div key={label} className="min-w-0 px-3 py-3 @min-[440px]/settings:px-4">
+            <dt className="text-[12px] leading-4 text-ink-3 [overflow-wrap:anywhere]">{label}</dt>
+            <dd className="mt-1 text-[15px] font-semibold text-ink tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </SettingsCard>
   )
 }
 
 function ProbeRow({ title }: { title: ReactNode }) {
   const { probeClaude } = useSettings()
   return (
-    <Row label={title} hint={t('set.probeHint')}>
-      <Toggle on={probeClaude} onChange={(v) => setSetting('probeClaude', v)} />
-    </Row>
+    <SettingsRow label={title} hint={t('set.probeHint')}>
+      <Toggle label={t('set.probe')} on={probeClaude} onChange={(v) => setSetting('probeClaude', v)} />
+    </SettingsRow>
   )
 }
 
@@ -715,33 +767,36 @@ function DebugTerminalRow({ title }: { title: ReactNode }) {
   const { drawer } = useAppDrawer()
   const { closeDrawer } = useAppActions()
   return (
-    <Row label={title} hint={t('set.debugTerminalHint')}>
+    <SettingsRow label={title} hint={t('set.debugTerminalHint')}>
       <Toggle
+        label={t('set.debugTerminal')}
         on={showDebugTerminal}
         onChange={(v) => {
           setSetting('showDebugTerminal', v)
           if (!v && drawer.open) closeDrawer()
         }}
       />
-    </Row>
+    </SettingsRow>
   )
 }
 
 function GitToolsRow({ title }: { title: ReactNode }) {
   const { showGitTools } = useSettings()
   return (
-    <Row label={title} hint={t('set.gitToolsHint')}>
+    <SettingsRow label={title} hint={t('set.gitToolsHint')}>
       <Toggle on={showGitTools} onChange={(v) => setSetting('showGitTools', v)} label={t('set.gitTools')} />
-    </Row>
+    </SettingsRow>
   )
 }
 
 function ThresholdRow({ title }: { title: ReactNode }) {
   const { quotaWarn } = useSettings()
   return (
-    <Row label={title} hint={t('set.thresholdHint')}>
-      <Segmented value={String(quotaWarn)} onChange={(v) => setSetting('quotaWarn', Number(v) as 70 | 80 | 90)} options={['70', '80', '90'].map((v) => ({ value: v, label: `${v}%` }))} />
-    </Row>
+    <SettingsRow label={title} hint={t('set.thresholdHint')}>
+      <div className="tabular-nums" role="group" aria-label={t('set.threshold')}>
+        <Segmented size="sm" value={String(quotaWarn)} onChange={(v) => setSetting('quotaWarn', Number(v) as 70 | 80 | 90)} options={['70', '80', '90'].map((v) => ({ value: v, label: `${v}%` }))} />
+      </div>
+    </SettingsRow>
   )
 }
 
@@ -752,8 +807,8 @@ function TransferBlock({ title }: { title: ReactNode }) {
   const chatStatus = useChatStatus()
   const disabled = !actions || actions.busy || chatStatus === 'loading' || chatStatus === 'loadFailed'
   return (
-    <Row label={title} hint={t('set.transferHint')}>
-      <div className="flex items-center gap-2">
+    <SettingsRow label={title} hint={t('set.transferHint')}>
+      <div className="flex flex-wrap justify-end gap-2">
         <button className={btn} disabled={disabled} onClick={actions?.openExport}>
           {t('set.exportChats')}
         </button>
@@ -761,7 +816,7 @@ function TransferBlock({ title }: { title: ReactNode }) {
           {t('set.importChats')}
         </button>
       </div>
-    </Row>
+    </SettingsRow>
   )
 }
 
@@ -887,17 +942,29 @@ function SettingsTransfer({ children }: { children: ReactNode }) {
 
 function DataDirBlock({ title }: { title: ReactNode }) {
   const { info } = useAppData()
+  const { toast } = useAppActions()
+  const path = info?.userData
+  const copy = async () => {
+    if (!path) return
+    await window.agentswitch.sys.copy(path)
+    toast({ kind: 'success', title: t('set.dataPathCopied') })
+  }
   return (
-    <>
-      <Row label={title} hint={t('set.dataDirHint')}>
-        <button className={btn} disabled={!info} onClick={() => void window.agentswitch.sys.showDataDir()}>
+    <SettingsRow label={title} hint={
+      <>
+        {t('set.dataDirHint')}
+        <code className="mt-1 block truncate font-mono text-[12.5px] text-ink-2 tabular-nums select-text" title={path}>{path ?? '…'}</code>
+      </>
+    }>
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" className={btn} disabled={!path} onClick={() => void copy()} title={t('set.copyDataPath')} aria-label={t('set.copyDataPath')}>
+          <IconCopy size={14} />
+        </button>
+        <button type="button" className={btn} disabled={!info} onClick={() => void window.agentswitch.sys.showDataDir()}>
           <IconFolder size={14} /> {t('common.showInFinder')}
         </button>
-      </Row>
-      <div className="truncate px-4 py-2.5 font-mono text-[12px] text-ink-2 select-text" title={info?.userData}>
-        {info?.userData ?? '…'}
       </div>
-    </>
+    </SettingsRow>
   )
 }
 
@@ -921,12 +988,12 @@ function HistoryBlock({ title }: { title: ReactNode }) {
   const count = (k: ProfileKind) => items?.filter((e) => e.kind === k).length ?? 0
   return (
     <>
-        <Row label={title} hint={t('set.historyHint')}>
+        <SettingsRow label={title} hint={t('set.historyHint')}>
           <button className={btn} disabled={scanning} onClick={() => void rescan()}>
             {scanning ? <Spinner size={12} /> : <IconRefresh size={13} />} {scanning ? t('set.scanning') : t('set.rescan')}
           </button>
-        </Row>
-        <div className="grid grid-cols-3 divide-x divide-black/[0.06]">
+        </SettingsRow>
+        <div className="grid grid-cols-2 @min-[420px]/settings:grid-cols-3 @min-[650px]/settings:grid-cols-5">
           {KINDS.map((k) => (
             <div key={k} className="flex items-center gap-2.5 px-4 py-3">
               <KindAvatar kind={k} size={22} />
@@ -944,11 +1011,11 @@ function HistoryBlock({ title }: { title: ReactNode }) {
 
 function ShortcutRow({ label, keys }: { label: string; keys: string[] }) {
   return (
-    <Row label={label}>
+    <SettingsRow label={label} compact>
       {keys.map((x) => (
-        <Kbd key={x}>{x}</Kbd>
+        <SettingsKbd key={x}>{x}</SettingsKbd>
       ))}
-    </Row>
+    </SettingsRow>
   )
 }
 
@@ -958,6 +1025,8 @@ function AppShortcuts() {
       <ShortcutRow label={t('set.scNewChat')} keys={['⌘', 'N']} />
       <ShortcutRow label={t('set.scSearch')} keys={['⌘', 'K']} />
       <ShortcutRow label={t('set.scToggleSidebar')} keys={['⌘', '\\']} />
+      <ShortcutRow label={t('editor.quickOpenTitle')} keys={['⌘', 'P']} />
+      <ShortcutRow label={t('editor.searchShortcutHint')} keys={['⌘', '⇧', 'F']} />
       <ShortcutRow label={t('set.scSettings')} keys={['⌘', ',']} />
       <ShortcutRow label={t('set.scQuit')} keys={['⌘', 'Q']} />
     </>
@@ -971,7 +1040,9 @@ function ComposeShortcuts() {
     <>
       <ShortcutRow label={t('set.scSend')} keys={k.send === '⌘↩' ? ['⌘', '↩'] : ['↩']} />
       <ShortcutRow label={t('set.scNewline')} keys={k.newline === '⇧↩' ? ['⇧', '↩'] : ['↩']} />
+      <ShortcutRow label={t('set.scQuickSkills')} keys={['/']} />
       <ShortcutRow label={t('set.scMention')} keys={['@']} />
+      <ShortcutRow label={t('wb.fileSearch')} keys={['#']} />
       <ShortcutRow label={t('set.scMentionNav')} keys={['↑', '↓']} />
       <ShortcutRow label={t('set.scMentionSub')} keys={['→', '←']} />
       <ShortcutRow label={t('set.scMentionPick')} keys={['↩', 'Tab']} />
@@ -981,22 +1052,21 @@ function ComposeShortcuts() {
 }
 
 /** Search hit for the About page: version, and a way there. */
-function AboutRow({ title }: { title: ReactNode }) {
+function AboutRow({ title, onOpen }: { title: ReactNode; onOpen?: () => void }) {
   const { info } = useAppData()
-  const { openSettings } = useAppActions()
   return (
-    <Row label={title} hint={info ? `AgentSwitch · ${t('about.version', { v: info.version })}` : undefined}>
-      <button className={btn} onClick={() => openSettings('about')}>
+    <SettingsRow label={title} hint={info ? `AgentSwitch · ${t('about.version', { v: info.version })}` : undefined}>
+      <button className={btn} onClick={onOpen}>
         {t('set.aboutOpen')}
       </button>
-    </Row>
+    </SettingsRow>
   )
 }
 
 const primaryUpdateBtn =
   'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-(--as-primary-btn-bg) px-3 text-[12.5px] font-medium text-(--as-primary-btn-fg) transition-opacity duration-[var(--motion-fast)] ease-[var(--ease-desktop)] enabled:hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60'
 
-function AppUpdateCard() {
+function AboutProductCard() {
   const { info } = useAppData()
   const { settingsOpen, settingsSection, settingsAutoDownloadSeq } = useAppOverlays()
   const { consumeSettingsAutoDownload, toast } = useAppActions()
@@ -1018,6 +1088,7 @@ function AppUpdateCard() {
   const currentVer = info?.version ? info.version.replace(/^v/i, '') : update.currentVersion
   const release = update.release
   const releaseUrl = release?.htmlUrl || GITHUB_RELEASES_PAGE_URL
+  const canCheck = update.status === 'idle' || update.status === 'up-to-date'
 
   const handleInstall = async () => {
     if (installing) return
@@ -1057,28 +1128,46 @@ function AppUpdateCard() {
           : t('update.errNetwork')
 
   return (
-    <div className="mt-6 overflow-hidden rounded-xl border border-hairline bg-surface-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-      <div className="flex h-10 items-center border-b border-hairline pr-3 pl-4">
-        <span className="flex-1 text-[12.5px] font-medium text-ink-2">{t('update.title')}</span>
-        {update.checkedAt && (update.status === 'up-to-date' || update.status === 'idle') && (
-          <span className="text-[11.5px] text-ink-3 tabular-nums">{t('update.lastChecked', { ago: fmtAgo(update.checkedAt) })}</span>
+    <SettingsCard>
+      <div className="flex flex-wrap items-start gap-4 px-4 py-4 @min-[440px]/settings:px-5">
+        <BrandMark size={52} />
+        <div className="min-w-0 flex-[1_1_12rem]">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[21px] leading-7 font-semibold tracking-tight text-ink">AgentSwitch</h2>
+            {currentVer && <span className="rounded-full bg-fill px-2 py-0.5 font-mono text-[11.5px] text-ink-2 tabular-nums">v{currentVer}</span>}
+          </div>
+          <p className="mt-0.5 text-[13px] leading-relaxed text-ink-2">{t('about.tagline')}</p>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5">
+            {([
+              ['about.website', WEBSITE], ['about.source', GITHUB_REPO], ['about.license', LICENSE_URL]
+            ] as const).map(([label, url]) => (
+              <button key={label} type="button" className="inline-flex items-center gap-1 text-[12px] font-medium text-accent hover:text-accent-hover" onClick={() => void window.agentswitch.sys.openExternal(url)}>
+                {t(label)} <IconExternal size={12} />
+              </button>
+            ))}
+          </div>
+        </div>
+        {canCheck && (
+          <button type="button" className={btn + ' ml-auto'} onClick={() => void checkForAppUpdate(true)}>
+            <IconRefresh size={13} /> {t('update.checkBtn')}
+          </button>
         )}
       </div>
 
-      <div className="px-4 py-3.5">
-        {(update.status === 'idle' || update.status === 'up-to-date') && (
-          <div className="flex items-center gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
-                {update.status === 'up-to-date' && <IconCheck size={14} className="shrink-0 text-ok" />}
-                <span>{t('update.upToDate')}</span>
-                <span className="font-mono text-[12px] font-normal text-ink-3 tabular-nums">v{currentVer}</span>
-              </div>
-              <div className="mt-0.5 text-[12px] text-ink-3">{t('update.upToDateHint')}</div>
+      <div className="px-4 py-3.5 @min-[440px]/settings:px-5">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+          <h3 className="text-[12px] font-medium text-ink-3">{t('update.title')}</h3>
+          {update.checkedAt && canCheck && (
+            <span className="text-[11.5px] text-ink-3 tabular-nums">{t('update.lastChecked', { ago: fmtAgo(update.checkedAt) })}</span>
+          )}
+        </div>
+        {canCheck && (
+          <div>
+            <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+              {update.status === 'up-to-date' && <IconCheck size={14} className="shrink-0 text-ok" />}
+              <span>{t('update.upToDate')}</span>
             </div>
-            <button type="button" className={btn} onClick={() => void checkForAppUpdate(true)}>
-              <IconRefresh size={13} /> {t('update.checkBtn')}
-            </button>
+            <p className="mt-0.5 text-[12px] text-ink-3">{t('update.upToDateHint')}</p>
           </div>
         )}
 
@@ -1091,8 +1180,8 @@ function AppUpdateCard() {
 
         {update.status === 'available' && release && (
           <div className="space-y-3">
-            <div className="flex items-center gap-3">
-              <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]">
                 <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium text-ink">
                   <span>{t('update.availableTitle')}</span>
                   <span className="inline-flex items-center gap-1 rounded-full border border-accent/25 bg-info-soft px-2 py-0.5 font-mono text-[11.5px] font-medium text-info tabular-nums">
@@ -1108,18 +1197,18 @@ function AppUpdateCard() {
               </button>
             </div>
             {release.releaseNotes && (
-              <div className="rounded-lg border border-hairline bg-surface">
+              <div className="border-t border-hairline">
                 <button
                   type="button"
                   onClick={() => setNotesOpen((v) => !v)}
                   aria-expanded={notesOpen}
-                  className="flex h-8 w-full items-center justify-between px-3 text-[12px] font-medium text-ink-2 transition-colors hover:text-ink"
+                  className="flex h-8 w-full items-center justify-between text-[12px] font-medium text-ink-2 transition-colors hover:text-ink"
                 >
                   <span>{t('update.releaseNotes')}</span>
                   <IconChevronDown size={13} className={`transition-transform duration-150 ${notesOpen ? '' : '-rotate-90'}`} />
                 </button>
                 {notesOpen && (
-                  <div className="max-h-40 overflow-y-auto border-t border-hairline px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap text-ink-2 select-text">
+                  <div className="max-h-40 overflow-y-auto overscroll-contain pb-2 text-[12px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] text-ink-2 select-text">
                     {release.releaseNotes}
                   </div>
                 )}
@@ -1130,8 +1219,8 @@ function AppUpdateCard() {
 
         {update.status === 'downloading' && (
           <div className="space-y-2.5">
-            <div className="flex items-center gap-3">
-              <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]">
                 <div className="text-[13px] font-medium text-ink">
                   {t('update.downloading', { v: release?.version ?? '' })}
                 </div>
@@ -1163,8 +1252,8 @@ function AppUpdateCard() {
 
         {update.status === 'ready' && release && (
           <div className="space-y-2.5">
-            <div className="flex items-center gap-3">
-              <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]">
                 <div className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
                   <IconCheck size={14} className="shrink-0 text-ok" />
                   <span>{t('update.readyTitle', { v: release.version })}</span>
@@ -1219,86 +1308,100 @@ function AppUpdateCard() {
           </div>
         )}
       </div>
-    </div>
+    </SettingsCard>
+  )
+}
+
+function cliVersionText(version: string | null | undefined): string {
+  return version === undefined ? t('about.checking') : version ? `v${version.replace(/^v/i, '')}` : t('about.notInstalled')
+}
+
+function nodeRuntimeText(runtime: NodeRuntimeInfo): string {
+  if (runtime.source === 'system') return t('about.nodeSystem', { path: runtime.path ?? '' })
+  if (runtime.source === 'bundled') {
+    return runtime.version ? t('about.nodeBundledVer', { v: runtime.version }) : t('about.nodeBundled')
+  }
+  return t('about.notInstalled')
+}
+
+const diagnosticValue = 'font-mono text-[12.5px] text-ink-2 tabular-nums select-text [overflow-wrap:anywhere]'
+
+function Diagnostics() {
+  const { info, profiles, cliVersions } = useAppData()
+  return (
+    <>
+      <SettingsRow label={t('about.cliNode')} hint={info?.nodeRuntime.path && info.nodeRuntime.source === 'bundled' ? (
+        <code className={diagnosticValue}>{info.nodeRuntime.path}</code>
+      ) : undefined}>
+        <code className={diagnosticValue + ' text-right'}>{info ? nodeRuntimeText(info.nodeRuntime) : '—'}</code>
+      </SettingsRow>
+      {KINDS.map((kind) => {
+        const paths = [...new Set(profiles.filter((profile) => profile.kind === kind).map((profile) => profile.binaryPath).filter(Boolean))]
+        return (
+          <SettingsRow key={kind} label={<span className="flex items-center gap-2"><KindAvatar kind={kind} size={18} />{KIND_META[kind].cli}</span>}
+            hint={paths.length > 0 ? <code className={diagnosticValue + ' whitespace-pre-line'}>{paths.join('\n')}</code> : undefined}>
+            <code className={diagnosticValue + ' text-right'}>{cliVersionText(cliVersions[kind])}</code>
+          </SettingsRow>
+        )
+      })}
+    </>
   )
 }
 
 function About() {
-  const { info, cliVersions: versions } = useAppData()
+  const { info, cliVersions } = useAppData()
   const { toast } = useAppActions()
   const [copied, setCopied] = useState(false)
-  const cliText = (k: ProfileKind) => (versions[k] === undefined ? t('about.checking') : versions[k] ? `v${versions[k]!.replace(/^v/, '')}` : t('about.notInstalled'))
-  const nodeRuntimeText = info
-    ? info.nodeRuntime.source === 'bundled'
-      ? info.nodeRuntime.version
-        ? t('about.nodeBundledVer', { v: info.nodeRuntime.version })
-        : t('about.nodeBundled')
-      : info.nodeRuntime.source === 'system'
-        ? t('about.nodeSystem', { path: info.nodeRuntime.path ?? '' })
-        : t('about.notInstalled')
-    : ''
-  const rows: [string, string][] = info
+  const environment = info
     ? [
-        ['AgentSwitch', info.version],
         ['macOS', `${info.osVersion} (${info.arch})`],
         ['Electron', info.electron],
         ['Chromium', info.chrome],
         ['Node.js', info.node],
-        [t('about.cliNode'), nodeRuntimeText],
-        ...KINDS.map((k): [string, string] => [KIND_META[k].cli, cliText(k)])
+        [t('about.cliNode'), nodeRuntimeText(info.nodeRuntime)]
       ]
     : []
   const copy = async () => {
-    await window.agentswitch.sys.copy(rows.map(([a, b]) => `${a}: ${b}`).join('\n'))
+    if (!info) return
+    const rows = [
+      ['AgentSwitch', info.version],
+      ...environment,
+      ...KINDS.map((kind) => [KIND_META[kind].cli, cliVersionText(cliVersions[kind])])
+    ]
+    await window.agentswitch.sys.copy(rows.map(([name, value]) => `${name}: ${value}`).join('\n'))
     setCopied(true)
     toast({ kind: 'success', title: t('about.envCopied') })
     setTimeout(() => setCopied(false), 1500)
   }
   return (
-    <div className="pt-2">
-      <div className="flex flex-col items-center text-center">
-        <BrandMark size={72} />
-        <div className="mt-4 text-[22px] font-semibold tracking-tight text-ink">AgentSwitch</div>
-        <div className="mt-1 text-[13px] text-ink-3 tabular-nums">{info ? t('about.version', { v: info.version }) : ''}</div>
-        <div className="mt-2 max-w-[420px] text-[13px] leading-relaxed text-ink-2">{t('about.tagline')}</div>
-        <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5">
-          <button className="inline-flex items-center gap-1 text-[13px] font-medium text-accent hover:text-accent-hover" onClick={() => void window.agentswitch.sys.openExternal(WEBSITE)}>
-            {t('about.website')} agentswitch.app <IconExternal size={13} />
-          </button>
-          <button className="inline-flex items-center gap-1 text-[13px] font-medium text-accent hover:text-accent-hover" onClick={() => void window.agentswitch.sys.openExternal(GITHUB_REPO)}>
-            {t('about.source')} <IconExternal size={13} />
-          </button>
-        </div>
-      </div>
-      <AppUpdateCard />
-      <div className="mt-5 overflow-hidden rounded-xl border border-hairline bg-surface-2 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        <div className="flex h-10 items-center border-b border-hairline pr-2 pl-4">
-          <span className="flex-1 text-[12.5px] font-medium text-ink-2">{t('about.env')}</span>
-          <button className={btn + ' h-6 bg-transparent px-2 text-ink-2 hover:bg-fill'} onClick={() => void copy()} disabled={!info}>
-            {copied ? <IconCheck size={13} className="text-ok" /> : <IconCopy size={13} />} {t('about.copyEnv')}
-          </button>
-        </div>
-        <div className="divide-y divide-black/[0.05]">
-          {rows.map(([a, b], i) => (
-            <div key={a} className="flex h-9 items-center px-4 text-[12.5px]">
-              <span className="flex flex-1 items-center gap-2 text-ink-3">
-                {i >= rows.length - KINDS.length && <KindAvatar kind={KINDS[i - (rows.length - KINDS.length)]} size={16} />}
-                {a}
-              </span>
-              <span className="font-mono text-[12px] text-ink select-text">{b}</span>
+    <div className="space-y-4">
+      <AboutProductCard />
+      <div className={settingsTwoColumns}>
+        <SettingsSection title={t('about.env')}>
+          <SettingsCard>
+            {environment.map(([name, value]) => (
+              <SettingsRow key={name} label={name} compact>
+                <span className={diagnosticValue + ' text-right'}>{value}</span>
+              </SettingsRow>
+            ))}
+            <div className="flex justify-end px-3.5 py-2">
+              <button type="button" className={btn} onClick={() => void copy()} disabled={!info}>
+                {copied ? <IconCheck size={13} className="text-ok" /> : <IconCopy size={13} />} {t('about.copyEnv')}
+              </button>
             </div>
-          ))}
-        </div>
+          </SettingsCard>
+        </SettingsSection>
+        <SettingsSection title={t('about.cliVersions')}>
+          <SettingsCard>
+            {KINDS.map((kind) => (
+              <SettingsRow key={kind} label={<span className="flex items-center gap-2"><KindAvatar kind={kind} size={16} />{KIND_META[kind].cli}</span>} compact>
+                <span className={diagnosticValue + ' text-right'}>{cliVersionText(cliVersions[kind])}</span>
+              </SettingsRow>
+            ))}
+          </SettingsCard>
+        </SettingsSection>
       </div>
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-2 px-1 text-[12px] text-ink-3">
-        <span>© 2026 yitian_builds</span>
-        <button
-          className="inline-flex items-center gap-1 text-ink-2 underline-offset-2 hover:text-ink hover:underline"
-          onClick={() => void window.agentswitch.sys.openExternal(LICENSE_URL)}
-        >
-          {t('about.license')} <IconExternal size={12} />
-        </button>
-      </div>
+      <p className="px-1 text-[12px] text-ink-3 tabular-nums">© 2026 yitian_builds</p>
     </div>
   )
 }
