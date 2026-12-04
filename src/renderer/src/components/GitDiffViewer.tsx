@@ -15,7 +15,7 @@ export interface GitDiffViewerProps {
 }
 
 const hunkBtn =
-  'rounded border border-hairline bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-40'
+  'rounded border border-hairline bg-(--git-tier-1) px-2 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-(--git-tier-0) hover:text-ink disabled:opacity-40'
 
 export function GitDiffViewer({
   path,
@@ -36,7 +36,7 @@ export function GitDiffViewer({
 
   if (!path) {
     return (
-      <div className="flex h-full items-center justify-center px-6 text-[12px] text-ink-3 select-none">
+      <div className="flex h-full items-center justify-center bg-(--git-tier-1) px-6 text-[12px] text-ink-3 select-none">
         {t('git.selectFileToDiff')}
       </div>
     )
@@ -49,13 +49,13 @@ export function GitDiffViewer({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-editor-canvas">
-      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-2 px-3 text-[12px]">
+    <div className="flex h-full min-h-0 flex-col bg-(--git-tier-1)">
+      <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-(--git-tier-2) px-3 text-[12px]">
         <span className="min-w-0 truncate font-mono font-medium text-ink" title={oldPath ? `${oldPath} → ${path}` : path}>
           {oldPath ? `${oldPath} → ${path}` : path}
         </span>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto font-mono text-[12px] leading-[1.55] select-text">
+      <div className="min-h-0 flex-1 overflow-auto pb-2 font-mono text-[12px] leading-[1.55] select-text">
         {binary ? (
           <p className="px-4 py-6 text-center font-sans text-[12px] text-ink-3">{t('chg.binary')}</p>
         ) : parsed.hunks.length === 0 ? (
@@ -66,7 +66,7 @@ export function GitDiffViewer({
           <div className="divide-y divide-hairline">
             {parsed.hunks.map((hunk) => (
               <section key={hunk.index} className="min-w-fit">
-                <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-hairline bg-surface-2/95 px-3 py-1 font-mono text-[11px] text-ink-3">
+                <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-hairline bg-(--git-tier-2) px-3 py-1 font-mono text-[11px] tabular-nums text-ink-3">
                   <span className="min-w-0 truncate">{hunk.header}</span>
                   {canApplyHunk && (
                     <div className="flex shrink-0 items-center gap-1 font-sans">
@@ -114,10 +114,10 @@ export function GitDiffViewer({
                             : ''
                       }`}
                     >
-                      <span className="w-10 shrink-0 border-r border-hairline/60 px-1.5 text-right text-[11px] text-ink-3 tabular-nums select-none">
+                      <span className="w-10 shrink-0 border-r border-(--git-row-divider) px-1.5 text-right text-[11px] text-ink-3 tabular-nums select-none">
                         {line.oldLine ?? ''}
                       </span>
-                      <span className="w-10 shrink-0 border-r border-hairline/60 px-1.5 text-right text-[11px] text-ink-3 tabular-nums select-none">
+                      <span className="w-10 shrink-0 border-r border-(--git-row-divider) px-1.5 text-right text-[11px] text-ink-3 tabular-nums select-none">
                         {line.newLine ?? ''}
                       </span>
                       <span

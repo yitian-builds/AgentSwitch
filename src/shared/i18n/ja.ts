@@ -1400,6 +1400,8 @@ export const ja: Dict = {
   'git.viewTree': 'ツリー',
   'git.viewFlat': 'フラット',
   'git.viewList': 'リスト',
+  'git.viewTreeTooltip': '現在：/ 区切りツリー表示（クリックでフラット表示に切替）',
+  'git.viewFlatTooltip': '現在：フラット一覧表示（クリックで / 区切りツリー表示に切替）',
   'git.stageDir': 'このフォルダをステージ',
   'git.unstageDir': 'このフォルダを解除',
   'git.sidebarWorkspace': 'ワークスペース',

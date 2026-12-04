@@ -113,7 +113,7 @@ describe('shared modal shell', () => {
     ]],
     ['md', 'as-modal-md', ['width: min(680px, calc(100vw - 48px));', 'max-height: min(640px, calc(100vh - 80px));']],
     ['lg', 'as-modal-lg', ['width: min(1120px, calc(100vw - 64px));', 'height: min(760px, calc(100vh - 72px));']],
-    ['workbench', 'as-modal-workbench', ['width: min(1840px, calc(100vw - 40px));', 'height: calc(100vh - 48px);']]
+    ['workbench', 'as-modal-workbench', ['width: 100vw;', 'height: 100vh;']]
   ])('renders the %s preset with a labelled header and a distinct scroll region', (size, className, declarations) => {
     expect(MODAL_SIZE_CLASSES[size]).toBe(className)
     const rule = css.split(`.${className} {`)[1]?.split('}')[0]

@@ -191,11 +191,11 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
         title={file.path}
         className={`group flex h-[27px] min-w-0 cursor-default items-center gap-1.5 rounded-md px-2 text-[12px] transition-colors ${
           isSelected
-            ? 'bg-accent/14 text-ink'
+            ? 'bg-(--git-row-selected) font-medium text-ink shadow-[inset_0_0_0_1px_var(--as-border-hairline)]'
             : 'text-ink-2 hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
         }`}
       >
-        <span className={`w-3.5 shrink-0 text-center font-mono text-[11px] font-semibold ${gitFileStatusTone[file.status]}`}>
+        <span className={`w-3.5 shrink-0 text-center font-mono text-[11px] font-semibold tabular-nums ${gitFileStatusTone[file.status]}`}>
           {file.status}
         </span>
         <FileTypeIcon meta={resolveFileTypeMeta(name)} />
@@ -259,8 +259,8 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
             >
               <IconChevronDown size={11} className={`shrink-0 text-ink-3 transition-transform ${open ? '' : '-rotate-90'}`} />
               <FolderIcon expanded={open} />
-              <span className="min-w-0 truncate font-medium">{node.name}</span>
-              <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3">{node.fileCount}</span>
+              <span className="min-w-0 flex-1 truncate font-medium">{node.name}</span>
+              <span className="ml-auto shrink-0 text-[10.5px] tabular-nums text-ink-3">{node.fileCount}</span>
             </button>
             <button
               type="button"
@@ -288,26 +288,26 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
         : 'stage'
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-editor-canvas">
+    <div className="flex h-full min-h-0 flex-col bg-(--git-tier-1)">
       {/* Top horizontal split: Left (Staged + Unstaged) | Right (Wide Unified Diff) */}
       <div ref={splitHostRef} className="flex min-h-0 flex-1 overflow-hidden">
         <div
           style={{ width: effectiveListWidth }}
-          className="relative flex h-full shrink-0 flex-col border-r border-hairline bg-surface"
+          className="relative flex h-full shrink-0 flex-col border-r border-hairline bg-(--git-tier-1)"
         >
           <EditorResizeHandle edge="right" size={effectiveListWidth} onResize={resizeList} onReset={() => resizeList(GIT_WORKING_LIST_DEFAULT_W)} />
 
           {/* Compact view mode header */}
-          <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-2 px-2.5 text-[11.5px]">
+          <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-(--git-tier-0) px-2.5 text-[11.5px]">
             <span className="font-medium text-ink-2 tabular-nums">
               {t('git.fileStatus')} ({staged.length + unstaged.length})
             </span>
-            <div className="flex items-center rounded bg-black/[0.05] p-0.5 text-[11px] dark:bg-white/[0.07]">
+            <div className="flex items-center rounded border border-hairline bg-(--git-tier-2) p-0.5 text-[11px]">
               <button
                 type="button"
                 aria-pressed={viewMode === 'tree'}
                 onClick={() => setViewModePersisted('tree')}
-                className={`rounded px-1.5 py-px transition-colors ${viewMode === 'tree' ? 'bg-surface font-medium text-ink shadow-xs' : 'text-ink-3 hover:text-ink'}`}
+                className={`rounded px-1.5 py-px transition-colors ${viewMode === 'tree' ? 'bg-(--git-tier-1) font-medium text-ink shadow-xs' : 'text-ink-3 hover:text-ink'}`}
               >
                 {t('git.viewTree')}
               </button>
@@ -315,7 +315,7 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
                 type="button"
                 aria-pressed={viewMode === 'list'}
                 onClick={() => setViewModePersisted('list')}
-                className={`rounded px-1.5 py-px transition-colors ${viewMode === 'list' ? 'bg-surface font-medium text-ink shadow-xs' : 'text-ink-3 hover:text-ink'}`}
+                className={`rounded px-1.5 py-px transition-colors ${viewMode === 'list' ? 'bg-(--git-tier-1) font-medium text-ink shadow-xs' : 'text-ink-3 hover:text-ink'}`}
               >
                 {t('git.viewList')}
               </button>
@@ -330,7 +330,7 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
             <div className="flex min-h-0 flex-1 flex-col divide-y divide-hairline">
               {/* Top-left: Staged files */}
               <div className="flex min-h-0 flex-1 flex-col">
-                <div className="flex h-7 shrink-0 items-center justify-between gap-1 bg-surface-2/70 px-2.5 text-[11.5px]">
+                <div className="flex h-7 shrink-0 items-center justify-between gap-1 border-b border-hairline bg-(--git-tier-0) px-2.5 text-[11.5px]">
                   <span className="truncate font-semibold text-ink tabular-nums">
                     {t('git.stagedGroup', { n: staged.length })}
                   </span>
@@ -356,7 +356,7 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
 
               {/* Bottom-left: Unstaged files */}
               <div className="flex min-h-0 flex-1 flex-col">
-                <div className="flex h-7 shrink-0 items-center justify-between gap-1 bg-surface-2/70 px-2.5 text-[11.5px]">
+                <div className="flex h-7 shrink-0 items-center justify-between gap-1 border-b border-hairline bg-(--git-tier-0) px-2.5 text-[11.5px]">
                   <span className="truncate font-semibold text-ink tabular-nums">
                     {t('git.unstagedGroup', { n: unstaged.length })}
                   </span>
@@ -384,7 +384,7 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
         </div>
 
         {/* Right wide Unified Diff viewer */}
-        <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div className="min-h-0 min-w-0 flex-1 overflow-hidden bg-(--git-tier-1)">
           <GitDiffViewer
             path={activeFile?.path ?? null}
             diff={activeFile?.diff ?? ''}
@@ -398,7 +398,7 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
       </div>
 
       {/* Bottom fixed commit bar */}
-      <div className="shrink-0 border-t border-hairline bg-surface-2 px-3 py-2.5">
+      <div className="shrink-0 border-t border-hairline bg-(--git-tier-0) px-3 py-2.5">
         <textarea
           ref={commitInputRef}
           rows={2}
@@ -412,7 +412,7 @@ export function GitWorkingCopyView({ dir, tools, gitRevision, focusCommitSeq = 0
           }}
           placeholder={t('git.enterMessage')}
           aria-label={t('git.enterMessage')}
-          className="w-full resize-none rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[12px] text-ink outline-none placeholder:text-ink-3 focus:border-accent"
+          className="w-full resize-none rounded-lg border border-hairline bg-(--git-tier-2) px-2.5 py-1.5 text-[12px] text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-(--as-border-strong)"
         />
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12px]">
           <span className="text-[11.5px] text-ink-3 tabular-nums">

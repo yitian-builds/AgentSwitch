@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
 import { normalizeGitCommitQuery } from '@shared/gitCommitMatch'
 import type { GitBranch, GitCommitDetail, GitGraphCommit, GitGraphData, GitMutation, GitMutationResult, GitStatus } from '@shared/types'
+import { TRAFFIC_LIGHT_SAFE_LEFT_PX } from '../lib/editorLayout'
 import {
   appendGraphPage, getGraphNodes, graphCommits, graphLinePath, layoutGitGraph,
+  resolveDefaultSelectedCommitHash, summarizeCommitRefs,
   GRAPH_LANE_GAP, GRAPH_LEFT_PAD, GRAPH_ROW_HEIGHT, WORKTREE_NODE, type GraphRow
 } from '../lib/gitGraph'
 import {
@@ -13,7 +15,7 @@ import {
   GIT_INSPECTOR_FILES_WIDTH_KEY
 } from '../lib/gitWorkbenchLayout'
 import { gitFileStatusTone } from '../lib/ui'
-import { useAppActions, useAppOverlays } from '../state/AppContext'
+import { useAppActions, useAppLayout, useAppOverlays } from '../state/AppContext'
 import { currentLocale, fmtAgo, t } from '../state/i18n'
 import { useWindowActive } from '../state/workspaceIoGate'
 import { gitErrorDetail, gitErrorTitle, type ProjectGitTools, type RunGit } from '../state/useProjectGit'
@@ -41,7 +43,7 @@ type RemoteFailure = Extract<GitMutationResult, { ok: false }>
 const PAGE_SIZE = 100
 const allBranches = '__ALL__'
 const columnKey = 'agentswitch.gitGraph.columns'
-const defaultWidths = { author: 96, time: 78, hash: 80 }
+const defaultWidths = { author: 108, time: 92, hash: 84 }
 const minWidths = { author: 70, time: 70, hash: 68 }
 type Column = keyof typeof defaultWidths
 const columnLabels = { author: 'git.graphAuthor', time: 'git.graphDate', hash: 'git.graphHash' } as const
@@ -49,18 +51,18 @@ const adjustableColumns = ['author', 'time', 'hash'] as const
 const maxWidth = 400
 const clampWidth = (column: Column, width: number) => Math.min(maxWidth, Math.max(minWidths[column], width))
 const splitKey = 'agentswitch.gitGraph.inspectorHeightRatio'
-const defaultRatio = 0.42
-const minRatio = 0.20
-const maxRatio = 0.75
+const defaultRatio = 0.52
+const minRatio = 0.22
+const maxRatio = 0.78
 const clampRatio = (ratio: number) => Math.min(maxRatio, Math.max(minRatio, ratio))
-const iconButton = 'grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-black/[0.06] hover:text-ink disabled:opacity-40 dark:hover:bg-white/[0.08]'
-const textButton = 'rounded-md px-2.5 py-1 text-[12px] font-medium text-ink-2 hover:bg-black/[0.06] hover:text-ink disabled:opacity-45 dark:hover:bg-white/[0.08]'
-const toolbarButton = 'flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] text-ink-2 hover:bg-black/[0.06] hover:text-ink disabled:opacity-40 dark:hover:bg-white/[0.08]'
+const iconButton = 'no-drag grid size-7 shrink-0 place-items-center rounded-md text-ink-2 transition-colors hover:bg-(--git-tier-2) hover:text-ink disabled:opacity-40'
+const textButton = 'no-drag rounded-md px-2.5 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:bg-(--git-tier-2) hover:text-ink disabled:opacity-45'
+const toolbarButton = 'no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors hover:bg-(--git-tier-2) hover:text-ink disabled:opacity-40'
 const laneColor = (color: number) => `var(--git-lane-${color % 6})`
 const syncActions = [
+  { kind: 'fetch', Icon: IconRefresh, progress: 'git.fetching' },
   { kind: 'pull', Icon: IconDownload, progress: 'git.pulling' },
-  { kind: 'push', Icon: IconArrowUp, progress: 'git.pushing' },
-  { kind: 'fetch', Icon: IconRefresh, progress: 'git.fetching' }
+  { kind: 'push', Icon: IconArrowUp, progress: 'git.pushing' }
 ] as const
 type RemoteAction = typeof syncActions[number]['kind']
 
@@ -86,9 +88,11 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   gitRevision: number
 }) {
   const { toast } = useAppActions()
+  const { platform, isFullScreen } = useAppLayout()
   const { confirmState } = useAppOverlays()
   const windowActive = useWindowActive()
   const graphActive = open && windowActive
+  const needsTrafficLightSafeArea = platform === 'darwin' && !isFullScreen
   const list = useRef<HTMLDivElement>(null)
   const sentinel = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLDivElement>(null)
@@ -145,6 +149,18 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
     if (searchTimer.current !== null) clearTimeout(searchTimer.current)
     searchTimer.current = null
   }, [])
+
+  const openCommit = useCallback(async (hash: string) => {
+    const request = ++detailRequest.current
+    setDetail({ hash })
+    try {
+      const result = await window.agentswitch.git.commitDetail(dir, hash)
+      if (request !== detailRequest.current) return
+      setDetail(result.ok ? { hash, commit: result.commit } : { hash, error: result.error })
+    } catch (error) {
+      if (request === detailRequest.current) setDetail({ hash, error: String(error) })
+    }
+  }, [dir])
 
   const loadPage = useCallback(async (skip: number, ref: string, query: string) => {
     const request = ++graphRequest.current
@@ -215,18 +231,6 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
     if (graphActive) refreshStatus?.()
   }, [graphActive, refreshStatus])
 
-  const openCommit = async (hash: string) => {
-    const request = ++detailRequest.current
-    setDetail({ hash })
-    try {
-      const result = await window.agentswitch.git.commitDetail(dir, hash)
-      if (request !== detailRequest.current) return
-      setDetail(result.ok ? { hash, commit: result.commit } : { hash, error: result.error })
-    } catch (error) {
-      if (request === detailRequest.current) setDetail({ hash, error: String(error) })
-    }
-  }
-
   const currentQuery = () => composing.current ? filters.current.query : normalizeGitCommitQuery(searchValue.current)
 
   const scheduleSearch = () => {
@@ -244,6 +248,12 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
     searchValue.current = value
     setQuery(value)
     if (!composing.current) scheduleSearch()
+  }
+
+  const clearSearch = () => {
+    searchValue.current = ''
+    setQuery('')
+    void resetList(filters.current.branch, '')
   }
 
   const reload = () => resetList(filters.current.branch, currentQuery())
@@ -290,6 +300,16 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
 
   const commits = useMemo(() => data ? graphCommits(data) : [], [data])
   const byHash = useMemo(() => new Map(commits.map((commit) => [commit.hash, commit])), [commits])
+
+  // Auto-select HEAD (or first commit) whenever entering History view, switching branches, or clearing search.
+  useEffect(() => {
+    if (activeView !== 'history' || !data) return
+    const targetHash = resolveDefaultSelectedCommitHash(commits, data.headHash, detail?.hash)
+    if (targetHash && targetHash !== detail?.hash) {
+      void openCommit(targetHash)
+    }
+  }, [activeView, data, commits, detail?.hash, openCommit])
+
   const topology = useMemo(
     () => layoutGitGraph(getGraphNodes(commits, data?.headHash ?? null, data?.dirty ?? false)),
     [commits, data?.headHash, data?.dirty]
@@ -402,11 +422,15 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
       open={open}
       onClose={onClose}
       onExited={onExited}
+      backdropClose={false}
       ariaLabelledBy="git-workspace-title"
-      panelClassName="git-workspace"
+      panelClassName="git-workspace bg-(--git-tier-1)"
       inert={!!(form || confirmState)}
       header={(
-        <header className="flex h-11 shrink-0 flex-nowrap items-center gap-1 border-b border-hairline bg-surface-2 px-3">
+        <header
+          className="drag flex h-11 shrink-0 flex-nowrap items-center gap-1 border-b border-hairline bg-(--git-tier-0) pr-3 pl-3 select-none"
+          style={needsTrafficLightSafeArea ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}
+        >
           <button
             type="button"
             className={iconButton}
@@ -417,32 +441,63 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
           >
             <IconSidebar size={15} />
           </button>
-          <h2 id="git-workspace-title" className="mr-1 flex min-w-0 max-w-[160px] shrink-0 items-center gap-1.5 text-[13px] font-semibold text-ink">
+          <h2 id="git-workspace-title" className="mr-1 flex min-w-0 max-w-[180px] shrink-0 items-center gap-1.5 text-[13px] font-semibold text-ink">
             <IconBranch size={14} className="shrink-0 text-info" aria-hidden="true" />
             <span className="truncate">{repoTitle}</span>
           </h2>
-          <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-hairline" />
-          {/* SourceTree single-row core action toolbar */}
-          <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
-            {gitTools && (
-              <button
-                type="button"
-                className={`${toolbarButton} ${activeView === 'working-copy' ? 'bg-accent/14 font-medium text-accent' : ''}`}
-                onClick={() => openWorkingCopy(true)}
-                title={t('git.commit')}
-              >
-                <IconCommit size={14} className="text-ok" aria-hidden="true" />
-                <span>{t('git.commit')}</span>
-                {uncommittedCount > 0 && (
-                  <span className="rounded-full bg-warn-soft px-1.5 py-px text-[10px] font-medium tabular-nums text-warn">
-                    {uncommittedCount}
-                  </span>
-                )}
-              </button>
-            )}
-            {remote && <RemoteButtons remote={remote} onRun={(kind) => void syncRemote(kind)} />}
+          <span aria-hidden="true" className="mx-1.5 h-4 w-px shrink-0 bg-hairline" />
+
+          {/* Workflow-grouped top toolbar: 1. Workspace (Commit, Stash) | 2. Remote Sync (Fetch, Pull, Push) | 3. Refs (+ Branch, Merge, Tag) */}
+          <div className="no-drag flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
             {gitTools && (
               <>
+                <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label={t('git.sidebarWorkspace')}>
+                  <button
+                    type="button"
+                    className={`${toolbarButton} ${
+                      activeView === 'working-copy'
+                        ? 'bg-(--git-tier-2) text-ink shadow-[inset_0_0_0_1px_var(--as-border-strong)]'
+                        : uncommittedCount > 0
+                          ? 'text-ink'
+                          : ''
+                    }`}
+                    onClick={() => openWorkingCopy(true)}
+                    title={t('git.commit')}
+                  >
+                    <IconCommit size={14} className="text-ok" aria-hidden="true" />
+                    <span>{t('git.commit')}</span>
+                    {uncommittedCount > 0 && (
+                      <span className="rounded-full bg-warn-soft px-1.5 py-px text-[10px] font-medium tabular-nums text-warn">
+                        {uncommittedCount}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className={toolbarButton}
+                    disabled={branchOpDisabled || uncommittedCount === 0}
+                    title={inProgressReason ?? t('git.stashNow')}
+                    onClick={() => setForm({ kind: 'stashPush' })}
+                  >
+                    <IconArchive size={14} className="text-info" aria-hidden="true" />
+                    <span>{t('git.stashesSection')}</span>
+                  </button>
+                </div>
+                <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-hairline" />
+              </>
+            )}
+
+            {remote && (
+              <>
+                <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label={t('git.remotes')}>
+                  <RemoteButtons remote={remote} onRun={(kind) => void syncRemote(kind)} />
+                </div>
+                {gitTools && <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-hairline" />}
+              </>
+            )}
+
+            {gitTools && (
+              <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label={t('git.branchManager')}>
                 <button
                   type="button"
                   className={toolbarButton}
@@ -466,16 +521,6 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
                 <button
                   type="button"
                   className={toolbarButton}
-                  disabled={branchOpDisabled || uncommittedCount === 0}
-                  title={inProgressReason ?? t('git.stashNow')}
-                  onClick={() => setForm({ kind: 'stashPush' })}
-                >
-                  <IconArchive size={14} className="text-info" aria-hidden="true" />
-                  <span>{t('git.stashesSection')}</span>
-                </button>
-                <button
-                  type="button"
-                  className={toolbarButton}
                   disabled={gitTools.disabled || !gitTools.status.headCommit}
                   title={t('git.createTag')}
                   onClick={() => setForm({ kind: 'createTag' })}
@@ -483,10 +528,11 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
                   <IconTag size={13} aria-hidden="true" />
                   <span>{t('git.tags')}</span>
                 </button>
-              </>
+              </div>
             )}
           </div>
-          <div className="ml-auto flex shrink-0 items-center gap-1">
+
+          <div className="no-drag ml-auto flex shrink-0 items-center gap-1">
             {conflictLabel && <button type="button" className={textButton + ' text-danger!'} onClick={() => openWorkingCopy()}>{conflictLabel}</button>}
             {activeView === 'history' && (
               <button type="button" className={toolbarButton}
@@ -526,7 +572,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
     >
       {gitTools && <GitConflictBar tools={gitTools} />}
       {remote && remoteError && <RemoteError result={remoteError} onClose={() => setRemoteError(null)} />}
-      <div ref={workbenchBodyRef} className="flex min-h-0 flex-1 overflow-hidden">
+      <div ref={workbenchBodyRef} className="flex min-h-0 flex-1 overflow-hidden bg-(--git-tier-1)">
         {sidebarOpen && (
           <GitSidebar
             dir={dir}
@@ -542,7 +588,7 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
             containerWidth={workbenchWidth}
           />
         )}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-(--git-tier-1)">
           {activeView === 'working-copy' && gitTools ? (
             <GitWorkingCopyView
               dir={dir}
@@ -552,15 +598,19 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
             />
           ) : (
             <>
-              {/* Compact History filter & search bar */}
-              <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-2/60 px-3">
+              {/* Compact History filter & search bar (no auto-focus, no bright blue border) */}
+              <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-(--git-tier-0) px-3">
                 <div className="flex min-w-0 items-center gap-2">
-                  <div className="flex shrink-0 items-center rounded-md bg-black/[0.05] p-0.5 text-[11.5px] dark:bg-white/[0.07]">
+                  <div className="flex shrink-0 items-center rounded-md border border-hairline bg-(--git-tier-2) p-0.5 text-[11.5px]">
                     <button
                       type="button"
                       aria-pressed={branch === allBranches}
                       onClick={() => void resetList(allBranches, currentQuery())}
-                      className={`rounded px-2 py-0.5 transition-colors ${branch === allBranches ? 'bg-surface font-medium text-ink shadow-xs' : 'text-ink-3 hover:text-ink'}`}
+                      className={`rounded px-2 py-0.5 transition-colors ${
+                        branch === allBranches
+                          ? 'bg-(--git-tier-1) font-medium text-ink shadow-xs'
+                          : 'text-ink-3 hover:text-ink'
+                      }`}
                     >
                       {t('git.graphAllBranches')}
                     </button>
@@ -568,72 +618,106 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
                       type="button"
                       aria-pressed={branch === currentBranchRef}
                       onClick={() => void resetList(currentBranchRef, currentQuery())}
-                      className={`rounded px-2 py-0.5 transition-colors ${branch === currentBranchRef ? 'bg-surface font-medium text-ink shadow-xs' : 'text-ink-3 hover:text-ink'}`}
+                      className={`rounded px-2 py-0.5 transition-colors ${
+                        branch === currentBranchRef
+                          ? 'bg-(--git-tier-1) font-medium text-ink shadow-xs'
+                          : 'text-ink-3 hover:text-ink'
+                      }`}
                     >
                       {currentBranchName ?? 'HEAD'}
                     </button>
                   </div>
                   {branch !== allBranches && branch !== currentBranchRef && (
-                    <span className="inline-flex max-w-[220px] items-center gap-1 rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11px] text-ink-2">
+                    <span className="inline-flex max-w-[220px] items-center gap-1 rounded-md border border-hairline bg-(--git-tier-2) px-2 py-0.5 text-[11px] text-ink-2">
                       <span className="truncate">{selectedRefLabel}</span>
                       <button
                         type="button"
                         aria-label={t('common.clear')}
                         onClick={() => void resetList(allBranches, currentQuery())}
-                        className="grid size-3.5 shrink-0 place-items-center rounded hover:bg-black/[0.07] hover:text-ink"
+                        className="grid size-3.5 shrink-0 place-items-center rounded hover:bg-black/[0.07] hover:text-ink dark:hover:bg-white/[0.08]"
                       >
                         <IconX size={9} />
                       </button>
                     </span>
                   )}
                 </div>
-                <label className="flex h-7 w-[260px] max-w-full min-w-36 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2.5 focus-within:border-accent">
+                <label className="flex h-7 w-[260px] max-w-full min-w-36 items-center gap-1.5 rounded-md border border-hairline bg-(--git-tier-2) px-2.5 transition-colors focus-within:border-(--as-border-strong)">
                   <IconSearch size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
-                  <input ref={search} data-sheet-autofocus type="search" className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-ink-3"
-                    placeholder={t('git.searchCommits')} aria-label={t('git.searchCommits')} value={query}
+                  <input
+                    ref={search}
+                    type="search"
+                    className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-ink-3"
+                    placeholder={t('git.searchCommits')}
+                    aria-label={t('git.searchCommits')}
+                    value={query}
                     onChange={(event) => updateSearch(event.target.value)}
                     onCompositionStart={() => { composing.current = true; cancelSearch() }}
-                    onCompositionEnd={(event) => { composing.current = false; updateSearch(event.currentTarget.value) }} />
+                    onCompositionEnd={(event) => { composing.current = false; updateSearch(event.currentTarget.value) }}
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      aria-label={t('common.clear')}
+                      title={t('common.clear')}
+                      onClick={() => {
+                        clearSearch()
+                        search.current?.focus({ preventScroll: true })
+                      }}
+                      className="grid size-4 shrink-0 place-items-center rounded text-ink-3 hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
+                    >
+                      <IconX size={10} />
+                    </button>
+                  )}
                 </label>
               </div>
               <GitHistorySplit inspector={(
                 <CommitInspector detail={detail} copiedHash={copiedHash} onCopy={(hash) => void copyHash(hash)} onRetry={(hash) => void openCommit(hash)} />
               )}>
-                <div ref={list} className="h-full overflow-auto scroll-pt-[32px]" onKeyDown={navigateRows}
-                  aria-label={t('git.historyTab')} role="region">
-                  <div ref={table} style={tableStyle}>
-                    <div className="sticky top-0 z-10 grid h-[32px] items-center border-b border-hairline bg-surface-2 text-[11px] font-medium text-ink-2" style={{ gridTemplateColumns: columns }}>
-                      <span className="col-start-2 min-w-0 truncate pl-2">{t('git.graphSubject')}</span>
-                      {adjustableColumns.map((column) => (
-                        <ColumnHeader key={column} column={column} width={widths[column]} table={table} onResize={saveWidth} />
-                      ))}
-                    </div>
-                    {data?.dirty && !data.headHash && !filters.current.query && <WorktreeRow count={data.uncommittedCount} onClick={() => openWorkingCopy()} />}
-                    {topology.rows.map((row) => {
-                      const isHead = row.hash === data?.headHash
-                      const graph = <GraphRail row={row} head={isHead} width={graphWidth} />
-                      const commit = byHash.get(row.hash)
-                      if (!commit) return <WorktreeRow key={row.hash} rail={graph} count={data?.uncommittedCount ?? 0} onClick={() => openWorkingCopy()} />
-                      return <HistoryRow key={row.hash} commit={commit} rail={graph} head={isHead} columns={columns}
-                        selected={detail?.hash === row.hash} tabIndex={tabStop === row.hash ? 0 : -1} copied={copiedHash === row.hash}
-                        onSelect={() => selectCommit(row.hash)} onCopy={() => void copyHash(row.hash)}
-                        onMenu={(x, y, trigger) => setMenu({ commit, x, y, trigger })} />
-                    })}
-                    {data && !loading && !commits.length && (
-                      <p className="px-4 py-4 text-[12px] text-ink-2">{t(filters.current.query ? 'git.noMatchingCommits' : 'git.noCommits')}</p>
-                    )}
-                    {loadError && <ReadError text={t('git.historyFailed')} detail={loadError}
-                      onRetry={() => { if (data) loadMore(); else void reload() }} />}
-                    {!loadError && (loading || data) && (
-                      <div className="border-t border-hairline px-3 py-2">
-                        {loading
-                          ? <p role="status" className="flex items-center gap-2 px-2.5 py-1 text-[12px] text-ink-2"><Spinner size={13} />{t('git.loadingHistory')}</p>
-                          : data?.hasMore
-                            ? <button type="button" className={textButton} onClick={loadMore}>{t('git.graphMore')}</button>
-                            : <p role="status" className="px-2.5 py-1 text-[12px] text-ink-3">{t('git.historyAllLoaded')}</p>}
+                <div className="flex h-full min-h-0 flex-col overflow-hidden bg-(--git-tier-1)">
+                  <div
+                    ref={list}
+                    className="min-h-0 flex-1 overflow-y-auto overflow-x-auto pb-2 scroll-pt-[32px]"
+                    onKeyDown={navigateRows}
+                    aria-label={t('git.historyTab')}
+                    role="region"
+                  >
+                    <div ref={table} style={tableStyle}>
+                      <div
+                        className="sticky top-0 z-10 grid h-[30px] shrink-0 items-center border-b border-hairline bg-(--git-tier-0) text-[11px] font-medium text-ink-2 select-none"
+                        style={{ gridTemplateColumns: columns }}
+                      >
+                        <span className="col-start-2 min-w-0 truncate pl-2">{t('git.graphSubject')}</span>
+                        {adjustableColumns.map((column) => (
+                          <ColumnHeader key={column} column={column} width={widths[column]} table={table} onResize={saveWidth} />
+                        ))}
                       </div>
-                    )}
-                    <div ref={sentinel} className="h-px" aria-hidden="true" />
+                      {data?.dirty && !data.headHash && !filters.current.query && <WorktreeRow count={data.uncommittedCount} onClick={() => openWorkingCopy()} />}
+                      {topology.rows.map((row) => {
+                        const isHead = row.hash === data?.headHash
+                        const graph = <GraphRail row={row} head={isHead} width={graphWidth} />
+                        const commit = byHash.get(row.hash)
+                        if (!commit) return <WorktreeRow key={row.hash} rail={graph} count={data?.uncommittedCount ?? 0} onClick={() => openWorkingCopy()} />
+                        return <HistoryRow key={row.hash} commit={commit} rail={graph} head={isHead} columns={columns}
+                          selected={detail?.hash === row.hash} tabIndex={tabStop === row.hash ? 0 : -1} copied={copiedHash === row.hash}
+                          onSelect={() => selectCommit(row.hash)} onCopy={() => void copyHash(row.hash)}
+                          onMenu={(x, y, trigger) => setMenu({ commit, x, y, trigger })} />
+                      })}
+                      {data && !loading && !commits.length && (
+                        <p className="px-4 py-4 text-[12px] text-ink-2">{t(filters.current.query ? 'git.noMatchingCommits' : 'git.noCommits')}</p>
+                      )}
+                      {loadError && <ReadError text={t('git.historyFailed')} detail={loadError}
+                        onRetry={() => { if (data) loadMore(); else void reload() }} />}
+                      {!loadError && (loading || data) && (
+                        <div className="border-t border-(--git-row-divider) px-3 py-2">
+                          {loading
+                            ? <p role="status" className="flex items-center gap-2 px-2.5 py-1 text-[12px] text-ink-2"><Spinner size={13} />{t('git.loadingHistory')}</p>
+                            : data?.hasMore
+                              ? <button type="button" className={textButton} onClick={loadMore}>{t('git.graphMore')}</button>
+                              : <p role="status" className="px-2.5 py-1 text-[11.5px] text-ink-3">{t('git.historyAllLoaded')}</p>}
+                        </div>
+                      )}
+                      <div ref={sentinel} className="h-px" aria-hidden="true" />
+                    </div>
                   </div>
                 </div>
               </GitHistorySplit>
@@ -667,12 +751,15 @@ function RemoteButtons({ remote, onRun }: { remote: RemoteControls; onRun: (kind
               disabled={!status || disabled || !!unavailable} onClick={() => onRun(kind)}>
               {active ? <Spinner size={13} className="text-accent" /> : <Icon size={14} aria-hidden="true" />}
               <span>{active ? t(progress) : label}</span>
-              {!active && count && <span className="text-[10px] tabular-nums text-ink-3">{count}</span>}
+              {!active && count && (
+                <span className="rounded bg-(--git-tier-2) px-1 py-px font-mono text-[10px] font-medium tabular-nums text-ink-2">
+                  {count}
+                </span>
+              )}
             </button>
           </span>
         )
       })}
-      <span aria-hidden="true" className="mx-1 h-4 w-px bg-hairline" />
     </>
   )
 }
@@ -822,12 +909,22 @@ function GitHistorySplit({ children, inspector }: { children: React.ReactNode; i
 
   return (
     <div ref={split} className={`flex min-h-0 flex-1 flex-col ${dragging ? 'cursor-row-resize select-none' : ''}`}>
-      <div className="min-h-0 flex-1">{children}</div>
-      <aside ref={pane} className="relative min-h-0 shrink-0 overflow-hidden border-t border-hairline bg-surface"
-        style={{ height: `clamp(160px, ${ratio * 100}%, 75%)` }}>
-        <div role="separator" aria-orientation="horizontal" aria-label={t('git.graphResize')} title={t('git.graphResize')}
-          aria-valuemin={20} aria-valuemax={75} aria-valuenow={Math.round(ratio * 100)} tabIndex={0}
-          className="group/splitter absolute inset-x-0 -top-1 z-20 flex h-2 touch-none cursor-row-resize items-center justify-stretch select-none focus:outline-none"
+      <div className="min-h-[160px] flex-1 overflow-hidden">{children}</div>
+      <aside
+        ref={pane}
+        className="relative min-h-[180px] shrink-0 overflow-hidden border-t border-hairline bg-(--git-tier-1)"
+        style={{ height: `clamp(180px, ${ratio * 100}%, 78%)` }}
+      >
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={t('git.graphResize')}
+          title={t('git.graphResize')}
+          aria-valuemin={Math.round(minRatio * 100)}
+          aria-valuemax={Math.round(maxRatio * 100)}
+          aria-valuenow={Math.round(ratio * 100)}
+          tabIndex={0}
+          className="group/splitter absolute inset-x-0 -top-[4px] z-20 flex h-[8px] touch-none cursor-row-resize items-center justify-center select-none focus:outline-none"
           onPointerDown={startDrag}
           onDoubleClick={() => { setRatio(defaultRatio); save(defaultRatio) }}
           onKeyDown={(event) => {
@@ -836,10 +933,15 @@ function GitHistorySplit({ children, inspector }: { children: React.ReactNode; i
             const value = event.key === 'Home' ? defaultRatio : clampRatio(ratio + (event.key === 'ArrowUp' ? 0.03 : -0.03))
             setRatio(value)
             save(value)
-          }}>
+          }}
+        >
           <span
             aria-hidden="true"
-            className="pointer-events-none h-[2px] w-full bg-transparent transition-colors duration-150 delay-100 group-hover/splitter:bg-ink-3/45 group-focus-visible/splitter:delay-0 group-focus-visible/splitter:bg-accent group-data-[dragging]/splitter:delay-0 group-data-[dragging]/splitter:bg-accent/75 dark:group-hover/splitter:bg-ink-3/55"
+            className="pointer-events-none absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 bg-transparent transition-colors duration-150 group-hover/splitter:bg-ink-3/35 group-focus-visible/splitter:bg-accent group-data-[dragging]/splitter:bg-accent/75"
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none relative h-[3px] w-7 rounded-full bg-ink-3/25 transition-colors duration-150 group-hover/splitter:bg-ink-3/65 group-focus-visible/splitter:bg-accent group-data-[dragging]/splitter:bg-accent"
           />
         </div>
         {inspector}
@@ -859,8 +961,8 @@ function GraphRail({ row, head, width }: { row: GraphRow; head: boolean; width: 
         <path key={index} d={graphLinePath(line)} fill="none" stroke={laneColor(line.color)} strokeWidth={2}
           strokeDasharray={line.dashed ? '3 2' : undefined} />
       ))}
-      {head && <circle cx={x} cy={y} r={6.25} fill="var(--surface)" stroke={color} strokeWidth={1.25} />}
-      <circle cx={x} cy={y} r={worktree ? 4.25 : 3.4} fill={worktree ? 'var(--surface)' : color}
+      {head && <circle cx={x} cy={y} r={6.25} fill="var(--git-tier-1)" stroke={color} strokeWidth={1.25} />}
+      <circle cx={x} cy={y} r={worktree ? 4.25 : 3.4} fill={worktree ? 'var(--git-tier-1)' : color}
         stroke={worktree ? color : undefined} strokeWidth={worktree ? 1.5 : undefined} strokeDasharray={worktree ? '2.5 1.5' : undefined} />
     </svg>
   )
@@ -869,10 +971,10 @@ function GraphRail({ row, head, width }: { row: GraphRow; head: boolean; width: 
 function WorktreeRow({ rail, count, onClick }: { rail?: React.ReactNode; count: number; onClick: () => void }) {
   return (
     <button type="button" data-history-row={WORKTREE_NODE} onClick={onClick}
-      className="flex h-[32px] w-full min-w-0 items-center gap-2 text-left text-[12px] hover:bg-black/[0.045] focus-visible:ring-2 focus-visible:ring-accent/55 focus-visible:ring-inset focus-visible:outline-none">
+      className="flex h-[32px] w-full min-w-0 items-center gap-2 border-b border-(--git-row-divider) text-left text-[12px] hover:bg-black/[0.04] focus-visible:ring-2 focus-visible:ring-accent/55 focus-visible:ring-inset focus-visible:outline-none dark:hover:bg-white/[0.04]">
       {rail ?? <span className="w-6 shrink-0" />}
       <span className="shrink-0 font-medium text-ink">{t('git.uncommittedChanges')}</span>
-      <span className="min-w-0 truncate text-[11px] text-ink-2">{t('chg.nFiles', { n: count })}</span>
+      <span className="min-w-0 truncate text-[11px] tabular-nums text-ink-2">{t('chg.nFiles', { n: count })}</span>
     </button>
   )
 }
@@ -890,20 +992,30 @@ function HistoryRow({ commit, rail, head, columns, selected, tabIndex, copied, o
   onMenu: (x: number, y: number, trigger: HTMLElement) => void
 }) {
   const subject = commit.subject || t('git.noCommitSubject')
+  const { visibleRefs, hiddenRefs, hiddenTooltip } = summarizeCommitRefs(commit.refs)
   const branch = commit.refs.find((ref) => ref.kind === 'branch')
-  const tag = commit.refs.find((ref) => ref.kind === 'tag')
-  const refs = [...new Set([branch, tag, ...commit.refs].filter((ref) => ref !== undefined))]
-    .filter((ref) => ref.kind !== 'head' || !branch)
   const date = new Date(commit.timestamp).toLocaleString(currentLocale())
   return (
-    <div data-history-row={commit.hash} style={{ gridTemplateColumns: columns, height: GRAPH_ROW_HEIGHT }}
+    <div
+      data-history-row={commit.hash}
+      style={{ gridTemplateColumns: columns, height: GRAPH_ROW_HEIGHT }}
       onContextMenu={(event) => {
         event.preventDefault()
         const trigger = event.currentTarget.querySelector<HTMLElement>('[data-commit]')
         if (trigger) onMenu(event.clientX, event.clientY, trigger)
       }}
-      className={`group grid h-[32px] items-center text-[12px] [box-shadow:inset_0_-1px_var(--hairline)] ${selected ? 'bg-accent/10' : 'hover:bg-black/[0.045]'}`}>
-      <button type="button" data-commit={commit.hash} aria-pressed={selected} aria-haspopup="menu" tabIndex={tabIndex}
+      className={`group relative grid h-[32px] items-center border-b border-(--git-row-divider) text-[12px] transition-colors ${
+        selected
+          ? 'bg-(--git-row-selected) font-medium text-ink shadow-[inset_2px_0_0_var(--accent)]'
+          : 'hover:bg-black/[0.035] dark:hover:bg-white/[0.04]'
+      }`}
+    >
+      <button
+        type="button"
+        data-commit={commit.hash}
+        aria-pressed={selected}
+        aria-haspopup="menu"
+        tabIndex={tabIndex}
         onKeyDown={(event) => {
           if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
           event.preventDefault()
@@ -911,21 +1023,47 @@ function HistoryRow({ commit, rail, head, columns, selected, tabIndex, copied, o
           onMenu(rect.left + 16, rect.bottom, event.currentTarget)
         }}
         className="col-span-4 grid h-full min-w-0 grid-cols-subgrid items-center overflow-hidden text-left focus-visible:ring-2 focus-visible:ring-accent/55 focus-visible:ring-inset focus-visible:outline-none"
-        title={[subject, ...commit.refs.map((ref) => ref.name)].join('\n')} onClick={onSelect}>
+        title={[subject, ...commit.refs.map((ref) => ref.name)].join('\n')}
+        onClick={onSelect}
+      >
         {rail}
         <span className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap pl-2 pr-1">
-          {refs.slice(0, 2).map((ref) => (
-            <span key={ref.kind + ':' + ref.name} title={ref.name}
-              className={`inline-flex max-w-[29%] shrink-0 items-center gap-1 rounded-md px-1 py-0.5 text-[10px] leading-3 ${head && (ref === branch || ref.kind === 'head') ? 'bg-info-soft text-info' : 'bg-black/[0.055] text-ink-2'}`}>
-              {ref.kind === 'tag' ? <IconTag size={10} className="shrink-0" aria-hidden="true" /> : <IconBranch size={10} className="shrink-0" aria-hidden="true" />}
-              <span className="truncate">{ref.name}</span>
+          {visibleRefs.map((ref) => (
+            <span
+              key={ref.kind + ':' + ref.name}
+              title={ref.name}
+              className={`inline-flex max-w-[28%] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] leading-3.5 font-medium ${
+                head && (ref === branch || ref.kind === 'head')
+                  ? 'bg-info-soft text-info'
+                  : 'border border-hairline bg-(--git-tier-2) text-ink-2'
+              }`}
+            >
+              {ref.kind === 'tag'
+                ? <IconTag size={10} className="shrink-0" aria-hidden="true" />
+                : <IconBranch size={10} className="shrink-0" aria-hidden="true" />}
+              <span className="truncate tabular-nums">{ref.name}</span>
             </span>
           ))}
-          {refs.length > 2 && <span className="shrink-0 text-[10px] text-ink-3">+{refs.length - 2}</span>}
-          <span className="min-w-0 flex-1 truncate">{subject}</span>
+          {hiddenRefs.length > 0 && (
+            <span
+              data-ref-overflow
+              title={hiddenTooltip}
+              aria-label={hiddenTooltip}
+              className="inline-flex shrink-0 items-center rounded border border-hairline bg-(--git-tier-2) px-1.5 py-0.5 font-mono text-[10px] leading-3.5 font-medium tabular-nums text-ink-3 hover:text-ink-2"
+            >
+              +{hiddenRefs.length}
+            </span>
+          )}
+          <span className="min-w-0 flex-1 truncate text-ink">{subject}</span>
         </span>
-        <span className="min-w-0 truncate px-2 text-[11px] text-ink-2" title={commit.author}>{commit.author}</span>
-        <time className="min-w-0 truncate px-2 text-[11px] text-ink-2" title={date} dateTime={new Date(commit.timestamp).toISOString()}>{fmtAgo(commit.timestamp)}</time>
+        <span className="min-w-0 truncate px-2 text-[11.5px] text-ink-2" title={commit.author}>{commit.author}</span>
+        <time
+          className="min-w-0 truncate px-2 font-mono text-[11px] tabular-nums text-ink-3"
+          title={date}
+          dateTime={new Date(commit.timestamp).toISOString()}
+        >
+          {fmtAgo(commit.timestamp)}
+        </time>
       </button>
       <HashButton hash={commit.hash} copied={copied} onCopy={onCopy} className="max-w-full min-w-0 justify-self-start overflow-hidden" tabIndex={tabIndex} />
     </div>
@@ -985,7 +1123,7 @@ function CommitInspector({ detail, copiedHash, onCopy, onRetry }: {
   }, [commit, selectedPath])
 
   return (
-    <section ref={inspectorRef} aria-label={t('git.commitDetail')} className="flex h-full min-h-0 flex-col">
+    <section ref={inspectorRef} aria-label={t('git.commitDetail')} className="flex h-full min-h-0 flex-col bg-(--git-tier-1)">
       {!detail && (
         <div className="flex flex-1 items-center justify-center px-4 text-[12px] text-ink-3">
           {t('git.graphSelectCommit')}
@@ -1004,7 +1142,7 @@ function CommitInspector({ detail, copiedHash, onCopy, onRetry }: {
           {/* Left: Resizable commit summary + changed files list */}
           <div
             style={{ width: effectiveFilesWidth }}
-            className="relative flex shrink-0 flex-col border-r border-hairline bg-surface"
+            className="relative flex shrink-0 flex-col border-r border-hairline bg-(--git-tier-1)"
           >
             <EditorResizeHandle
               edge="right"
@@ -1012,17 +1150,17 @@ function CommitInspector({ detail, copiedHash, onCopy, onRetry }: {
               onResize={resizeFiles}
               onReset={() => resizeFiles(GIT_INSPECTOR_FILES_DEFAULT_W)}
             />
-            <div className="shrink-0 space-y-1.5 border-b border-hairline bg-surface-2/60 px-3 py-2.5">
+            <div className="shrink-0 space-y-1.5 border-b border-hairline bg-(--git-tier-2) px-3 py-2.5">
               <h4 className="text-[13px] leading-snug font-semibold text-ink wrap-anywhere">
                 {commit.subject || t('git.noCommitSubject')}
               </h4>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-2">
-                <span className="font-medium" title={commit.email}>{commit.author}</span>
-                <time dateTime={new Date(commit.timestamp).toISOString()}>
+                <span className="font-medium text-ink" title={commit.email}>{commit.author}</span>
+                <time className="font-mono tabular-nums text-ink-3" dateTime={new Date(commit.timestamp).toISOString()}>
                   {new Date(commit.timestamp).toLocaleString(currentLocale())} · {fmtAgo(commit.timestamp)}
                 </time>
                 <HashButton hash={commit.hash} onCopy={() => onCopy(commit.hash)} copied={copiedHash === commit.hash}
-                  className="border border-hairline bg-surface" />
+                  className="border border-hairline bg-(--git-tier-1)" />
               </div>
               {commit.body && (
                 <p className="max-h-20 overflow-y-auto select-text text-[11.5px] leading-relaxed wrap-anywhere whitespace-pre-wrap text-ink-2">
@@ -1030,11 +1168,11 @@ function CommitInspector({ detail, copiedHash, onCopy, onRetry }: {
                 </p>
               )}
             </div>
-            <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-surface-2/40 px-3 text-[11px] text-ink-2">
+            <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-(--git-tier-0) px-3 text-[11px] text-ink-2">
               <span className="font-medium tabular-nums">{t('chg.nFiles', { n: commit.files.length + (commit.more ?? 0) })}</span>
               <Counts added={commit.added} removed={commit.removed} />
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-1">
+            <div className="min-h-0 flex-1 overflow-y-auto p-1 pb-2">
               {commit.files.map((file) => {
                 const isSelected = activeFile?.path === file.path
                 const slash = file.path.lastIndexOf('/')
@@ -1048,11 +1186,11 @@ function CommitInspector({ detail, copiedHash, onCopy, onRetry }: {
                     title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
                     className={`flex h-[27px] w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-left text-[12px] transition-colors ${
                       isSelected
-                        ? 'bg-accent/14 text-ink'
+                        ? 'bg-(--git-row-selected) font-medium text-ink shadow-[inset_0_0_0_1px_var(--as-border-hairline)]'
                         : 'text-ink-2 hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
                     }`}
                   >
-                    <span className={`w-3.5 shrink-0 text-center font-mono text-[11px] font-semibold ${gitFileStatusTone[file.status]}`}>
+                    <span className={`w-3.5 shrink-0 text-center font-mono text-[11px] font-semibold tabular-nums ${gitFileStatusTone[file.status]}`}>
                       {file.status}
                     </span>
                     <span className="min-w-0 flex-1 truncate">
@@ -1064,11 +1202,11 @@ function CommitInspector({ detail, copiedHash, onCopy, onRetry }: {
                 )
               })}
               {!commit.files.length && <p className="px-2 py-2 text-[12px] text-ink-3">{t('git.noCommitFiles')}</p>}
-              {!!commit.more && <p className="px-2 py-2 text-[11.5px] text-ink-3">{t('chg.more', { n: commit.more })}</p>}
+              {!!commit.more && <p className="px-2 py-2 text-[11.5px] tabular-nums text-ink-3">{t('chg.more', { n: commit.more })}</p>}
             </div>
           </div>
           {/* Right (~65%): Wide code Diff preview */}
-          <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+          <div className="min-h-0 min-w-0 flex-1 overflow-hidden bg-(--git-tier-1)">
             <GitDiffViewer
               path={activeFile?.path ?? null}
               oldPath={activeFile?.oldPath}
@@ -1090,8 +1228,14 @@ function HashButton({ hash, copied, onCopy, className, tabIndex }: {
   const label = t('git.copyHash', { hash: shortHash })
   const Icon = copied ? IconCheck : IconCopy
   return (
-    <button type="button" className={`group/hash inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-mono text-[11px] text-ink-2 hover:bg-black/[0.055] hover:text-ink ${className}`}
-      title={copied ? t('common.copied') : label} aria-label={label} tabIndex={tabIndex} onClick={onCopy}>
+    <button
+      type="button"
+      className={`group/hash inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-mono text-[11px] tabular-nums text-ink-3 transition-colors hover:bg-(--git-tier-2) hover:text-ink ${className}`}
+      title={copied ? t('common.copied') : `${label} (${hash})`}
+      aria-label={label}
+      tabIndex={tabIndex}
+      onClick={onCopy}
+    >
       <span className="truncate">{shortHash}</span>
       <Icon size={11} className={copied ? 'shrink-0 text-accent' : 'shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-hover/hash:opacity-100 group-focus-visible/hash:opacity-100'} aria-hidden="true" />
     </button>

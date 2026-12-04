@@ -12,6 +12,11 @@
   --git-lane-3: #a27a50;
   --git-lane-4: #a56b7c;
   --git-lane-5: #647f9a;
+  --git-tier-0: #F2F3F5;
+  --git-tier-1: #FFFFFF;
+  --git-tier-2: #F6F7F9;
+  --git-row-divider: rgba(0, 0, 0, 0.05);
+  --git-row-selected: #F1F3F6;
 }
 
 .dark .git-workspace {
@@ -21,6 +26,11 @@
   --git-lane-3: #cba878;
   --git-lane-4: #bd8798;
   --git-lane-5: #92a5b8;
+  --git-tier-0: #111214;
+  --git-tier-1: #18191C;
+  --git-tier-2: #212328;
+  --git-row-divider: rgba(255, 255, 255, 0.05);
+  --git-row-selected: #212328;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -735,8 +745,11 @@ label {
   }
 
   .as-modal-workbench {
-    width: min(1840px, calc(100vw - 40px));
-    height: calc(100vh - 48px);
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+    border-width: 0;
+    box-shadow: none;
   }
 
   .as-anchored-popover {

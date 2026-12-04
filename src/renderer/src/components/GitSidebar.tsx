@@ -12,7 +12,9 @@ import {
   buildStashMenuItems,
   buildTagMenuItems,
   groupRemoteBranchTrees,
+  isGitTagsSectionExpanded,
   shouldTriggerDoubleClickSwitch,
+  sortGitTagsDesc,
   type GitSidebarActionId,
   type GitSidebarMenuItem
 } from '../lib/gitSidebar'
@@ -103,6 +105,7 @@ export function GitSidebar({
   const [query, setQuery] = useState('')
   const [viewMode, setViewMode] = useState<BranchViewMode>(readSidebarView)
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set())
+  const [tagsOverrideExpanded, setTagsOverrideExpanded] = useState<boolean | null>(null)
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set())
   const [tags, setTags] = useState<GitTag[]>([])
   const [remotes, setRemotes] = useState<GitRemote[]>([])
@@ -134,7 +137,7 @@ export function GitSidebar({
   useEffect(() => {
     let active = true
     void window.agentswitch.git.tags(dir).then((res) => {
-      if (active && res.ok) setTags(res.tags)
+      if (active && res.ok) setTags(sortGitTagsDesc(res.tags))
     }).catch(() => {})
     void window.agentswitch.git.remotes(dir).then((res) => {
       if (active && res.ok) setRemotes(res.remotes)
@@ -168,13 +171,31 @@ export function GitSidebar({
     () => groupRemoteBranchTrees(branches, remoteNames, query),
     [branches, remoteNames, query]
   )
+  const sortedTags = useMemo(() => sortGitTagsDesc(tags), [tags])
   const filteredTags = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return q ? tags.filter((tag) => tag.name.toLowerCase().includes(q)) : tags
-  }, [tags, query])
+    return q ? sortedTags.filter((tag) => tag.name.toLowerCase().includes(q)) : sortedTags
+  }, [sortedTags, query])
 
   const searching = query.trim().length > 0
+  const isSectionOpen = (key: string): boolean => {
+    if (key === 'tags') {
+      return isGitTagsSectionExpanded({
+        totalTagCount: sortedTags.length,
+        searching,
+        matchedTagCount: filteredTags.length,
+        userOverrideExpanded: tagsOverrideExpanded
+      })
+    }
+    return searching || !collapsedSections.has(key)
+  }
+
   const toggleSection = (key: string) => {
+    if (key === 'tags') {
+      const currentlyOpen = isSectionOpen('tags')
+      setTagsOverrideExpanded(!currentlyOpen)
+      return
+    }
     setCollapsedSections((prev) => {
       const next = new Set(prev)
       if (next.has(key)) next.delete(key)
@@ -372,7 +393,7 @@ export function GitSidebar({
         title={branch.name}
         className={`${rowBase} cursor-default ${
           selected
-            ? 'bg-black/[0.075] font-medium text-ink dark:bg-white/[0.10]'
+            ? 'bg-(--git-tier-2) font-medium text-ink shadow-[inset_0_0_0_1px_var(--as-border-hairline)]'
             : 'text-ink-2 hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
         }`}
       >
@@ -385,7 +406,7 @@ export function GitSidebar({
           {displayLabel}
         </span>
         {isCurrent && status?.upstream && !!(status.ahead || status.behind) && (
-          <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3 group-hover:hidden">
+          <span className="ml-auto shrink-0 text-[10.5px] tabular-nums text-ink-3 group-hover:hidden">
             {status.ahead > 0 && `↑${status.ahead}`}
             {status.ahead > 0 && status.behind > 0 && ' '}
             {status.behind > 0 && `↓${status.behind}`}
@@ -421,7 +442,7 @@ export function GitSidebar({
             <IconChevronDown size={11} className={`shrink-0 text-ink-3 transition-transform ${expanded ? '' : '-rotate-90'}`} />
             <IconFolder size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate font-medium">{node.name}</span>
-            <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3">{node.branchCount}</span>
+            <span className="ml-auto shrink-0 text-[10.5px] tabular-nums text-ink-3">{node.branchCount}</span>
           </button>
           {expanded && renderTreeNodes(node.children, depth + 1)}
         </div>
@@ -434,7 +455,7 @@ export function GitSidebar({
     count?: number,
     onAdd?: { title: string; run: () => void }
   ) => {
-    const open = searching || !collapsedSections.has(key)
+    const open = isSectionOpen(key)
     return (
       <div className="group flex h-6 items-center gap-1 px-2 text-[11px] font-semibold tracking-wide text-ink-3 uppercase select-none">
         <button
@@ -458,7 +479,7 @@ export function GitSidebar({
             <IconPlus size={11} />
           </button>
         )}
-        {count !== undefined && <span className="shrink-0 font-normal tabular-nums">{count}</span>}
+        {count !== undefined && <span className="ml-auto shrink-0 font-normal tabular-nums">{count}</span>}
       </div>
     )
   }
@@ -467,14 +488,14 @@ export function GitSidebar({
     <>
       <aside
         style={{ width: effectiveWidth }}
-        className="relative flex h-full shrink-0 flex-col border-r border-hairline bg-surface-2 select-none"
+        className="relative flex h-full shrink-0 flex-col border-r border-hairline bg-(--git-tier-0) select-none"
         aria-label={t('git.branchManager')}
       >
         <EditorResizeHandle edge="right" size={effectiveWidth} onResize={resize} onReset={() => resize(GIT_SIDEBAR_DEFAULT_W)} />
 
-        {/* Compact top filter + Tree/Flat icon toggle */}
-        <div className="flex shrink-0 items-center gap-1 border-b border-hairline px-2 py-1.5">
-          <label className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2 focus-within:border-ink-3/60">
+        {/* Compact top filter + Tree/Flat toggle with clear tooltip and active state */}
+        <div className="flex h-9 shrink-0 items-center gap-1 border-b border-hairline px-2">
+          <label className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-hairline bg-(--git-tier-2) px-2 transition-colors focus-within:border-(--as-border-strong)">
             <IconSearch size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
             <input
               type="search"
@@ -488,8 +509,9 @@ export function GitSidebar({
               <button
                 type="button"
                 aria-label={t('common.clear')}
+                title={t('common.clear')}
                 onClick={() => setQuery('')}
-                className="grid size-4 shrink-0 place-items-center rounded text-ink-3 hover:text-ink"
+                className="grid size-4 shrink-0 place-items-center rounded text-ink-3 hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
               >
                 <IconX size={10} />
               </button>
@@ -499,15 +521,16 @@ export function GitSidebar({
             type="button"
             onClick={toggleViewMode}
             aria-pressed={viewMode === 'tree'}
-            title={viewMode === 'tree' ? t('git.viewTree') : t('git.viewFlat')}
-            aria-label={viewMode === 'tree' ? t('git.viewTree') : t('git.viewFlat')}
-            className={`grid size-7 shrink-0 place-items-center rounded-md border border-hairline transition-colors ${
+            title={viewMode === 'tree' ? t('git.viewTreeTooltip') : t('git.viewFlatTooltip')}
+            aria-label={viewMode === 'tree' ? t('git.viewTreeTooltip') : t('git.viewFlatTooltip')}
+            className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors ${
               viewMode === 'tree'
-                ? 'bg-black/[0.07] text-ink dark:bg-white/[0.11]'
-                : 'bg-surface text-ink-3 hover:bg-black/[0.04] hover:text-ink dark:hover:bg-white/[0.06]'
+                ? 'border-(--as-border-strong) bg-(--git-tier-2) text-ink'
+                : 'border-transparent text-ink-3 hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
             }`}
           >
-            <IconFolderTree size={13} />
+            <IconFolderTree size={12} aria-hidden="true" />
+            <span>{viewMode === 'tree' ? t('git.viewTree') : t('git.viewFlat')}</span>
           </button>
         </div>
 
@@ -516,21 +539,21 @@ export function GitSidebar({
           {/* 1. Workspace */}
           <div>
             {sectionHeader('workspace', t('git.sidebarWorkspace'))}
-            {(searching || !collapsedSections.has('workspace')) && (
+            {isSectionOpen('workspace') && (
               <div className="mt-0.5 space-y-px">
                 <button
                   type="button"
                   onClick={() => onSelectView('working-copy')}
                   className={`${rowBase} ${
                     activeView === 'working-copy'
-                      ? 'bg-black/[0.075] font-medium text-ink dark:bg-white/[0.10]'
+                      ? 'bg-(--git-tier-2) font-medium text-ink shadow-[inset_0_0_0_1px_var(--as-border-hairline)]'
                       : 'text-ink-2 hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
                   }`}
                 >
                   <IconFile size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
                   <span className="min-w-0 flex-1 truncate">{t('git.fileStatus')}</span>
                   {uncommittedCount > 0 && (
-                    <span className="shrink-0 rounded-full bg-warn-soft px-1.5 py-px text-[10.5px] font-medium tabular-nums text-warn">
+                    <span className="ml-auto shrink-0 rounded-full bg-warn-soft px-1.5 py-px text-[10.5px] font-medium tabular-nums text-warn">
                       {uncommittedCount}
                     </span>
                   )}
@@ -543,7 +566,7 @@ export function GitSidebar({
                   }}
                   className={`${rowBase} ${
                     activeView === 'history' && selectedRef === allBranchesRef
-                      ? 'bg-black/[0.075] font-medium text-ink dark:bg-white/[0.10]'
+                      ? 'bg-(--git-tier-2) font-medium text-ink shadow-[inset_0_0_0_1px_var(--as-border-hairline)]'
                       : 'text-ink-2 hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
                   }`}
                 >
@@ -562,7 +585,7 @@ export function GitSidebar({
               localBranches.length,
               !branchDisabled ? { title: t('git.createBranch'), run: () => setModal({ kind: 'createBranch' }) } : undefined
             )}
-            {(searching || !collapsedSections.has('branches')) && (
+            {isSectionOpen('branches') && (
               <div className="mt-0.5 space-y-px">
                 {localBranches.length > 0
                   ? viewMode === 'tree'
@@ -578,10 +601,10 @@ export function GitSidebar({
             {sectionHeader(
               'tags',
               t('git.tags'),
-              filteredTags.length,
+              searching ? filteredTags.length : sortedTags.length,
               status?.headCommit ? { title: t('git.createTag'), run: () => setModal({ kind: 'createTag' }) } : undefined
             )}
-            {(searching || !collapsedSections.has('tags')) && (
+            {isSectionOpen('tags') && (
               <div className="mt-0.5 space-y-px">
                 {filteredTags.length > 0 ? filteredTags.map((tag) => {
                   const refValue = `refs/tags/${tag.name}`
@@ -598,12 +621,12 @@ export function GitSidebar({
                       title={[tag.name, tag.shortHash, tag.message].filter(Boolean).join(' · ')}
                       className={`${rowBase} cursor-default ${
                         selected
-                          ? 'bg-black/[0.075] font-medium text-ink dark:bg-white/[0.10]'
+                          ? 'bg-(--git-tier-2) font-medium text-ink shadow-[inset_0_0_0_1px_var(--as-border-hairline)]'
                           : 'text-ink-2 hover:bg-black/[0.045] hover:text-ink dark:hover:bg-white/[0.06]'
                       }`}
                     >
                       <IconTag size={12} className="shrink-0 text-ink-3" aria-hidden="true" />
-                      <span className="min-w-0 flex-1 truncate">{tag.name}</span>
+                      <span className="min-w-0 flex-1 truncate tabular-nums">{tag.name}</span>
                       {tools && (
                         <button
                           type="button"
@@ -629,7 +652,7 @@ export function GitSidebar({
               remoteGroups.reduce((sum, g) => sum + g.branches.length, 0),
               { title: t('git.addRemote'), run: () => setModal({ kind: 'remote' }) }
             )}
-            {(searching || !collapsedSections.has('remotes')) && (
+            {isSectionOpen('remotes') && (
               <div className="mt-0.5 space-y-px">
                 {remoteGroups.length > 0 ? remoteGroups.map((group) => {
                   const remoteId = `remote-root:${group.remote}`
@@ -650,7 +673,6 @@ export function GitSidebar({
                         >
                           <IconChevronDown size={11} className={`shrink-0 text-ink-3 transition-transform ${expanded ? '' : '-rotate-90'}`} />
                           <span className="min-w-0 flex-1 truncate font-medium">{group.remote}</span>
-                          <span className="shrink-0 text-[10.5px] tabular-nums text-ink-3 group-hover:hidden">{group.branches.length}</span>
                         </button>
                         {tools && remoteTarget && (
                           <button
@@ -662,6 +684,9 @@ export function GitSidebar({
                             <DotsIcon />
                           </button>
                         )}
+                        <span className={`ml-auto shrink-0 text-[10.5px] tabular-nums text-ink-3 ${tools && remoteTarget ? 'group-hover:hidden' : ''}`}>
+                          {group.branches.length}
+                        </span>
                       </div>
                       {expanded && (
                         viewMode === 'tree'
@@ -683,7 +708,7 @@ export function GitSidebar({
               stashes.length,
               uncommittedCount > 0 ? { title: t('git.stashNow'), run: () => setModal({ kind: 'stashPush' }) } : undefined
             )}
-            {(searching || !collapsedSections.has('stashes')) && (
+            {isSectionOpen('stashes') && (
               <div className="mt-0.5 space-y-px">
                 {stashes.length > 0 ? stashes.map((stash) => {
                   const target: ContextTarget = { kind: 'stash', stash }

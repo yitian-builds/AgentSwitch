@@ -1,10 +1,11 @@
-import type { GitGraphCommit, GitGraphData } from '@shared/types'
+import type { GitGraphCommit, GitGraphData, GitGraphRef } from '@shared/types'
 export { matchesGitCommit } from '@shared/gitCommitMatch'
 
 export const WORKTREE_NODE = ':worktree'
 export const GRAPH_ROW_HEIGHT = 32
 export const GRAPH_LEFT_PAD = 12
 export const GRAPH_LANE_GAP = 14
+export const MAX_VISIBLE_COMMIT_REFS = 2
 
 export interface GraphNode {
   hash: string
@@ -24,6 +25,57 @@ export interface GraphRow {
   lane: number
   color: number
   lines: GraphLine[]
+}
+
+export interface CommitRefsSummary {
+  allRefs: GitGraphRef[]
+  visibleRefs: GitGraphRef[]
+  hiddenRefs: GitGraphRef[]
+  hiddenTooltip: string
+}
+
+/**
+ * Resolves which commit hash should be selected in the History view:
+ * - Preserves `currentSelectedHash` if it is non-null and still present in the loaded commit list.
+ * - Otherwise selects `headHash` if present in the loaded commit list.
+ * - Falls back to the first commit in the list (`commits[0].hash`), or `null` when empty.
+ */
+export function resolveDefaultSelectedCommitHash(
+  commits: readonly Pick<GitGraphCommit, 'hash'>[],
+  headHash: string | null | undefined,
+  currentSelectedHash?: string | null
+): string | null {
+  if (!commits.length) return null
+  if (currentSelectedHash && commits.some((c) => c.hash === currentSelectedHash)) {
+    return currentSelectedHash
+  }
+  if (headHash && commits.some((c) => c.hash === headHash)) {
+    return headHash
+  }
+  return commits[0].hash
+}
+
+/**
+ * Partitions a commit's refs into visible inline pills and overflow (`+N`) hidden refs with a
+ * complete hover tooltip listing all folded branch/tag names.
+ */
+export function summarizeCommitRefs(
+  commitRefs: readonly GitGraphRef[],
+  maxVisible = MAX_VISIBLE_COMMIT_REFS
+): CommitRefsSummary {
+  const branch = commitRefs.find((ref) => ref.kind === 'branch')
+  const tag = commitRefs.find((ref) => ref.kind === 'tag')
+  const allRefs = [...new Set([branch, tag, ...commitRefs].filter((ref): ref is GitGraphRef => ref !== undefined))]
+    .filter((ref) => ref.kind !== 'head' || !branch)
+  const visibleRefs = allRefs.slice(0, maxVisible)
+  const hiddenRefs = allRefs.slice(maxVisible)
+  const hiddenTooltip = hiddenRefs.map((ref) => ref.name).join('\n')
+  return {
+    allRefs,
+    visibleRefs,
+    hiddenRefs,
+    hiddenTooltip
+  }
 }
 
 export function appendGraphPage(previous: GitGraphData, page: GitGraphData): GitGraphData {

@@ -5,8 +5,12 @@ import {
   buildRemoteBranchMenuItems,
   buildStashMenuItems,
   buildTagMenuItems,
+  compareGitTagNamesDesc,
+  GIT_TAGS_DEFAULT_COLLAPSE_THRESHOLD,
   groupRemoteBranchTrees,
-  shouldTriggerDoubleClickSwitch
+  isGitTagsSectionExpanded,
+  shouldTriggerDoubleClickSwitch,
+  sortGitTagsDesc
 } from './gitSidebar'
 
 const itemIds = (items: ReturnType<typeof buildLocalBranchMenuItems>) =>
@@ -79,5 +83,118 @@ describe('groupRemoteBranchTrees', () => {
     if (featureNode.kind === 'folder' && featureNode.children[0].kind === 'branch') {
       expect(featureNode.children[0].branch.name).toBe('origin/feature/login')
     }
+  })
+})
+
+describe('sortGitTagsDesc and compareGitTagNamesDesc', () => {
+  it('sorts semantic version tags in descending natural order (v0.1.14 before v0.1.10 before v0.1.9 and v0.1.2)', () => {
+    const unordered = [
+      { name: 'v0.1.0', timestamp: 100 },
+      { name: 'v0.1.1', timestamp: 101 },
+      { name: 'v0.1.10', timestamp: 110 },
+      { name: 'v0.1.11', timestamp: 111 },
+      { name: 'v0.1.12', timestamp: 112 },
+      { name: 'v0.1.13', timestamp: 113 },
+      { name: 'v0.1.14', timestamp: 114 },
+      { name: 'v0.1.2', timestamp: 102 },
+      { name: 'v0.1.9', timestamp: 109 }
+    ]
+    const sortedNames = sortGitTagsDesc(unordered).map((tag) => tag.name)
+    expect(sortedNames).toEqual([
+      'v0.1.14',
+      'v0.1.13',
+      'v0.1.12',
+      'v0.1.11',
+      'v0.1.10',
+      'v0.1.9',
+      'v0.1.2',
+      'v0.1.1',
+      'v0.1.0'
+    ])
+  })
+
+  it('orders final release tags ahead of pre-release tags with the same major.minor.patch and keeps non-semver tags deterministically sorted', () => {
+    expect(compareGitTagNamesDesc('v1.0.0', 'v1.0.0-rc.2')).toBeLessThan(0)
+    expect(compareGitTagNamesDesc('v1.0.0-rc.2', 'v1.0.0-rc.1')).toBeLessThan(0)
+    const mixed = [
+      { name: 'archive-2024', timestamp: 0 },
+      { name: 'v0.2.0', timestamp: 0 },
+      { name: 'archive-2025', timestamp: 0 },
+      { name: 'v0.1.9', timestamp: 0 }
+    ]
+    expect(sortGitTagsDesc(mixed).map((tag) => tag.name)).toEqual([
+      'v0.2.0',
+      'v0.1.9',
+      'archive-2025',
+      'archive-2024'
+    ])
+  })
+})
+
+describe('isGitTagsSectionExpanded', () => {
+  it('defaults to collapsed when total tag count exceeds 5 and expanded when 5 or fewer', () => {
+    expect(GIT_TAGS_DEFAULT_COLLAPSE_THRESHOLD).toBe(5)
+    expect(
+      isGitTagsSectionExpanded({
+        totalTagCount: 15,
+        searching: false,
+        matchedTagCount: 15,
+        userOverrideExpanded: null
+      })
+    ).toBe(false)
+    expect(
+      isGitTagsSectionExpanded({
+        totalTagCount: 5,
+        searching: false,
+        matchedTagCount: 5,
+        userOverrideExpanded: null
+      })
+    ).toBe(true)
+  })
+
+  it('temporarily auto-expands when a search filter matches tags and restores collapsed state when cleared', () => {
+    expect(
+      isGitTagsSectionExpanded({
+        totalTagCount: 15,
+        searching: true,
+        matchedTagCount: 2,
+        userOverrideExpanded: null
+      })
+    ).toBe(true)
+    expect(
+      isGitTagsSectionExpanded({
+        totalTagCount: 15,
+        searching: true,
+        matchedTagCount: 0,
+        userOverrideExpanded: null
+      })
+    ).toBe(false)
+    expect(
+      isGitTagsSectionExpanded({
+        totalTagCount: 15,
+        searching: false,
+        matchedTagCount: 15,
+        userOverrideExpanded: null
+      })
+    ).toBe(false)
+  })
+
+  it('respects explicit user toggle when no search query is active', () => {
+    expect(
+      isGitTagsSectionExpanded({
+        totalTagCount: 15,
+        searching: false,
+        matchedTagCount: 15,
+        userOverrideExpanded: true
+      })
+    ).toBe(true)
+    expect(
+      isGitTagsSectionExpanded({
+        totalTagCount: 3,
+        searching: false,
+        matchedTagCount: 3,
+        userOverrideExpanded: false
+      })
+    ).toBe(false)
   })
 })

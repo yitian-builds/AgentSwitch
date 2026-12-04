@@ -1400,6 +1400,8 @@ export const en: Dict = {
   'git.viewTree': 'Tree',
   'git.viewFlat': 'Flat',
   'git.viewList': 'List',
+  'git.viewTreeTooltip': 'Current: Tree view by / (click to switch to flat list)',
+  'git.viewFlatTooltip': 'Current: Flat list view (click to switch to tree view by /)',
   'git.stageDir': 'Stage folder',
   'git.unstageDir': 'Unstage folder',
   'git.sidebarWorkspace': 'Workspace',
