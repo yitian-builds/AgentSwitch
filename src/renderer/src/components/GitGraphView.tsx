@@ -78,7 +78,18 @@ function readColumnWidths() {
   return widths
 }
 
-export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remote, gitRevision }: {
+export function GitGraphView({
+  dir,
+  open,
+  onClose,
+  onExited,
+  onViewChanges,
+  remote,
+  gitRevision,
+  standalone = false,
+  initialView = 'history',
+  requestedView = null
+}: {
   dir: string
   open: boolean
   onClose: () => void
@@ -86,12 +97,15 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
   onViewChanges: () => void
   remote: RemoteControls | null
   gitRevision: number
+  standalone?: boolean
+  initialView?: GitWorkbenchView
+  requestedView?: { view: GitWorkbenchView; seq: number } | null
 }) {
   const { toast } = useAppActions()
   const { platform, isFullScreen } = useAppLayout()
   const { confirmState } = useAppOverlays()
   const windowActive = useWindowActive()
-  const graphActive = open && windowActive
+  const graphActive = (standalone || open) && windowActive
   const needsTrafficLightSafeArea = platform === 'darwin' && !isFullScreen
   const list = useRef<HTMLDivElement>(null)
   const sentinel = useRef<HTMLDivElement>(null)
@@ -111,7 +125,10 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
-  const [activeView, setActiveView] = useState<GitWorkbenchView>('history')
+  const [activeView, setActiveView] = useState<GitWorkbenchView>(initialView)
+  useEffect(() => {
+    if (requestedView) setActiveView(requestedView.view)
+  }, [requestedView?.seq, requestedView?.view])
   const [focusCommitSeq, setFocusCommitSeq] = useState(0)
   const [branch, setBranch] = useState(allBranches)
   const [branches, setBranches] = useState<GitBranch[]>([])
@@ -416,21 +433,13 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
     ? ''
     : branch.replace(/^refs\/(heads|remotes|tags)\//, '')
 
-  return (
-    <WorkspaceSheetModal
-      size="workbench"
-      open={open}
-      onClose={onClose}
-      onExited={onExited}
-      backdropClose={false}
-      ariaLabelledBy="git-workspace-title"
-      panelClassName="git-workspace bg-(--git-tier-1)"
-      inert={!!(form || confirmState)}
-      header={(
-        <header
-          className="drag flex h-11 shrink-0 flex-nowrap items-center gap-1 border-b border-hairline bg-(--git-tier-0) pr-3 pl-3 select-none"
-          style={needsTrafficLightSafeArea ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}
-        >
+  const isInert = !!(form || confirmState)
+
+  const headerNode = (
+    <header
+      className="drag flex h-11 shrink-0 flex-nowrap items-center gap-1 border-b border-hairline bg-(--git-tier-0) pr-3 pl-3 select-none"
+      style={needsTrafficLightSafeArea ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}
+    >
           <button
             type="button"
             className={iconButton}
@@ -545,31 +554,34 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
               aria-label={t('git.refreshGraph')} title={t('git.refreshGraph')}>
               <IconRefresh size={15} />
             </button>
-            <SheetCloseButton onClick={onClose} />
+            {!standalone && <SheetCloseButton onClick={onClose} />}
           </div>
-        </header>
-      )}
-      overlayChildren={(
-        <>
-          {menu && <GitCommitMenu dir={dir} tools={gitTools} selection={menu}
-            onClose={closeMenu} onCopyHash={(hash) => void copyHash(hash)}
-            onBranchForm={() => setForm({ kind: 'branch', commit: menu.commit })}
-            onTagForm={() => setForm({ kind: 'tag', commit: menu.commit })} />}
-          {gitTools && form?.kind === 'createBranch' && <CreateBranchForm status={gitTools.status}
-            run={gitTools.run} disabled={branchOpDisabled} onClose={() => setForm(null)} />}
-          {gitTools && form?.kind === 'merge' && <MergeBranchSelectForm status={gitTools.status}
-            run={gitTools.run} disabled={branchOpDisabled} onClose={() => setForm(null)} />}
-          {gitTools && form?.kind === 'stashPush' && <StashPushForm
-            run={gitTools.run} disabled={branchOpDisabled} onClose={() => setForm(null)} />}
-          {gitTools && form?.kind === 'createTag' && <GitTagForm
-            run={gitTools.run} disabled={gitTools.disabled} onClose={() => setForm(null)} />}
-          {gitTools && form?.kind === 'branch' && <GitBranchFromCommitForm commit={form.commit}
-            run={gitTools.run} disabled={gitTools.disabled} onClose={() => setForm(null)} />}
-          {gitTools && form?.kind === 'tag' && <GitTagForm target={form.commit.hash} run={gitTools.run}
-            disabled={gitTools.disabled} onClose={() => setForm(null)} />}
-        </>
-      )}
-    >
+    </header>
+  )
+
+  const overlayNode = (
+    <>
+      {menu && <GitCommitMenu dir={dir} tools={gitTools} selection={menu}
+        onClose={closeMenu} onCopyHash={(hash) => void copyHash(hash)}
+        onBranchForm={() => setForm({ kind: 'branch', commit: menu.commit })}
+        onTagForm={() => setForm({ kind: 'tag', commit: menu.commit })} />}
+      {gitTools && form?.kind === 'createBranch' && <CreateBranchForm status={gitTools.status}
+        run={gitTools.run} disabled={branchOpDisabled} onClose={() => setForm(null)} />}
+      {gitTools && form?.kind === 'merge' && <MergeBranchSelectForm status={gitTools.status}
+        run={gitTools.run} disabled={branchOpDisabled} onClose={() => setForm(null)} />}
+      {gitTools && form?.kind === 'stashPush' && <StashPushForm
+        run={gitTools.run} disabled={branchOpDisabled} onClose={() => setForm(null)} />}
+      {gitTools && form?.kind === 'createTag' && <GitTagForm
+        run={gitTools.run} disabled={gitTools.disabled} onClose={() => setForm(null)} />}
+      {gitTools && form?.kind === 'branch' && <GitBranchFromCommitForm commit={form.commit}
+        run={gitTools.run} disabled={gitTools.disabled} onClose={() => setForm(null)} />}
+      {gitTools && form?.kind === 'tag' && <GitTagForm target={form.commit.hash} run={gitTools.run}
+        disabled={gitTools.disabled} onClose={() => setForm(null)} />}
+    </>
+  )
+
+  const contentNode = (
+    <>
       {gitTools && <GitConflictBar tools={gitTools} />}
       {remote && remoteError && <RemoteError result={remoteError} onClose={() => setRemoteError(null)} />}
       <div ref={workbenchBodyRef} className="flex min-h-0 flex-1 overflow-hidden bg-(--git-tier-1)">
@@ -726,6 +738,39 @@ export function GitGraphView({ dir, open, onClose, onExited, onViewChanges, remo
         </div>
       </div>
       <span className="sr-only" role="status">{copiedHash && t('common.copied')}</span>
+    </>
+  )
+
+  if (standalone) {
+    return (
+      <div
+        role="region"
+        aria-labelledby="git-workspace-title"
+        className="git-workspace relative flex h-screen w-screen flex-col overflow-hidden bg-(--git-tier-1) text-ink"
+      >
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden" inert={isInert}>
+          {headerNode}
+          {contentNode}
+        </div>
+        {overlayNode}
+      </div>
+    )
+  }
+
+  return (
+    <WorkspaceSheetModal
+      size="workbench"
+      open={open}
+      onClose={onClose}
+      onExited={onExited}
+      backdropClose={false}
+      ariaLabelledBy="git-workspace-title"
+      panelClassName="git-workspace bg-(--git-tier-1)"
+      inert={isInert}
+      header={headerNode}
+      overlayChildren={overlayNode}
+    >
+      {contentNode}
     </WorkspaceSheetModal>
   )
 }

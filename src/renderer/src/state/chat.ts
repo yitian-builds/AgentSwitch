@@ -891,10 +891,15 @@ function onEvent(e: ChatEvent) {
   }
 }
 
-window.agentswitch.chat.onEvent((event) => {
-  if (eventsDuringLoad) eventsDuringLoad.push(event)
-  else onEvent(event)
-})
+const isStandaloneGitWindow = typeof window !== 'undefined'
+  && new URLSearchParams(window.location.search).get('window') === 'git'
+
+if (!isStandaloneGitWindow) {
+  window.agentswitch.chat.onEvent((event) => {
+    if (eventsDuringLoad) eventsDuringLoad.push(event)
+    else onEvent(event)
+  })
+}
 
 /**
  * A window reload (incl. dev hot reload) loses the event stream but not the runs in the main
@@ -1500,9 +1505,11 @@ export function syncExternal(threadId: string, checkUnloaded = false): Promise<E
 }
 
 // the window coming back to the front: someone may have continued the open chat elsewhere
-window.addEventListener('focus', () => {
-  if (state.activeId) void syncExternal(state.activeId)
-})
+if (!isStandaloneGitWindow) {
+  window.addEventListener('focus', () => {
+    if (state.activeId) void syncExternal(state.activeId)
+  })
+}
 
 async function initializeChats() {
   try {
@@ -1545,4 +1552,6 @@ async function initializeChats() {
   }
 }
 
-void initializeChats()
+if (!isStandaloneGitWindow) {
+  void initializeChats()
+}

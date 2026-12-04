@@ -328,7 +328,8 @@ let cachedBundledRgPath: string | null | undefined
 async function loadBundledRgPath(): Promise<string | null> {
   if (cachedBundledRgPath !== undefined) return cachedBundledRgPath
   try {
-    const mod = (await import('@vscode/ripgrep')) as { rgPath?: string }
+    const ripgrepPkg = '@vscode/ripgrep'
+    const mod = (await import(ripgrepPkg)) as { rgPath?: string }
     if (typeof mod?.rgPath === 'string' && mod.rgPath) {
       const resolved = resolveUnpackedRgPath(mod.rgPath)
       if (existsSync(resolved)) {

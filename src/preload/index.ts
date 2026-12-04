@@ -26,12 +26,17 @@ import {
   type GitGraphOptions,
   type GitMutation,
   type GitMutationResult,
+  type GitOpenWindowRequest,
+  type GitOpenWindowResult,
   type GitRemote,
+  type GitRepoChangedEvent,
   type GitResult,
   type GitStatus,
   type GitStashEntry,
   type GitStashDetail,
   type GitTag,
+  type GitWindowInitialTab,
+  type GitWindowNavigateEvent,
   type DeleteThreadRequest,
   type ThemeMode,
   type MenuCommand,
@@ -302,7 +307,11 @@ const api = {
     remotes: (dir: string): Promise<GitResult<{ remotes: GitRemote[] }>> => ipcRenderer.invoke(IPC.gitRemotes, dir),
     commandLog: (dir?: string | null): Promise<GitCommandLogEntry[]> => ipcRenderer.invoke(IPC.gitCommandLog, dir),
     clearCommandLog: (): Promise<void> => ipcRenderer.invoke(IPC.gitCommandLogClear),
-    mutate: (dir: string, op: GitMutation, _threadId?: string | null): Promise<GitMutationResult> => ipcRenderer.invoke(IPC.gitMutate, dir, op)
+    mutate: (dir: string, op: GitMutation, _threadId?: string | null): Promise<GitMutationResult> => ipcRenderer.invoke(IPC.gitMutate, dir, op),
+    openWindow: (req: GitOpenWindowRequest | string, initialTab?: GitWindowInitialTab): Promise<GitOpenWindowResult> =>
+      ipcRenderer.invoke(IPC.gitOpenWindow, typeof req === 'string' ? { repoPath: req, initialTab } : req),
+    onRepoChanged: (cb: (event: GitRepoChangedEvent) => void) => subscribe(IPC.gitRepoChanged, cb),
+    onWindowNavigate: (cb: (event: GitWindowNavigateEvent) => void) => subscribe(IPC.gitWindowNavigate, cb)
   },
   update: {
     getState: (): Promise<AppUpdateState> => ipcRenderer.invoke(IPC.updateGetState),

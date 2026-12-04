@@ -819,6 +819,9 @@ export const IPC = {
   gitCommandLog: 'git:command-log',
   gitCommandLogClear: 'git:command-log-clear',
   gitMutate: 'git:mutate',
+  gitOpenWindow: 'git:open-window',
+  gitRepoChanged: 'git:repo-changed',
+  gitWindowNavigate: 'git:window-navigate',
   ptyData: 'pty:data',
   ptyExit: 'pty:exit',
   ptyUrl: 'pty:url',
@@ -1468,6 +1471,29 @@ export type GitMutation =
 export interface AttachmentText extends ExtFileText {
   /** Not text (NUL bytes in the head): open it with the system app instead. */
   binary: boolean
+}
+
+export type GitWindowInitialTab = 'status' | 'history'
+
+export interface GitOpenWindowRequest {
+  repoPath: string
+  initialTab?: GitWindowInitialTab
+}
+
+export interface GitOpenWindowResult {
+  ok: boolean
+  repoPath?: string
+  reused?: boolean
+  error?: string
+}
+
+export interface GitRepoChangedEvent {
+  repoPath: string
+}
+
+export interface GitWindowNavigateEvent {
+  repoPath: string
+  tab: GitWindowInitialTab
 }
 
 export interface OnboardingState {

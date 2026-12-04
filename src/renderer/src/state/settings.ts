@@ -55,6 +55,15 @@ function load(): Settings {
 let settings = load()
 const listeners = new Set<() => void>()
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === KEY || event.key === null) {
+      settings = load()
+      listeners.forEach((l) => l())
+    }
+  })
+}
+
 export const getSettings = (): Settings => settings
 export function setSetting<K extends keyof Settings>(key: K, value: Settings[K]): void {
   settings = { ...settings, [key]: value }

@@ -113,6 +113,7 @@ import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from
 import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind, setKiroModelsListener } from './models'
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
 import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags } from './gitOps'
+import { broadcastGitRepoChanged, gitWindowManager } from './gitWindowManager'
 import { invalidateFileIndex, searchProjectFiles, setFileSearchCacheStore } from './fileSearch'
 import { allowFile, allowedAttachmentPath, allowRoot, attachmentsDir, fileAccessSnapshot, isAllowedEditorAttachment, isAllowedEditorWorkspace, isAllowedPath } from './fileProtocol'
 import { EditorFileWatcher, WorkspaceSingleWatcher, listEditorDir, readEditorFile, resolveAuthorizedEditorPath, saveEditorFile, statEditorFile } from './editorFiles'
@@ -168,7 +169,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   setKiroModelsListener((profileId) => send(IPC.modelsChanged, { profileId }))
 
   ipcMain.on(IPC.windowFullScreenGetSync, (e) => {
-    e.returnValue = getWindow()?.isFullScreen() ?? false
+    const senderWindow = BrowserWindow.fromWebContents(e.sender) ?? getWindow()
+    e.returnValue = senderWindow && !senderWindow.isDestroyed() ? senderWindow.isFullScreen() : false
   })
 
   // ---- state snapshot ---------------------------------------------------------
@@ -676,13 +678,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   ipcMain.handle(IPC.gitRemotes, (_e, dir: unknown) => gitRemotes(dir))
   ipcMain.handle(IPC.gitCommandLog, (_e, dir?: unknown) => gitCommandLog(dir))
   ipcMain.handle(IPC.gitCommandLogClear, () => clearGitCommandLog())
+  ipcMain.handle(IPC.gitOpenWindow, (_e, req: unknown) => gitWindowManager.openWindow(req))
   ipcMain.handle(IPC.gitMutate, async (_e, dir: unknown, op: unknown) => {
     let repoRoot: string | undefined
     const result = await gitMutate(dir, op, (root) => {
       repoRoot = root
       return orchestrator.checkpoints.isRestoring(root)
     }, t('git.checkpointBusy'))
-    if (repoRoot) invalidateFileIndex(repoRoot)
+    if (repoRoot) {
+      invalidateFileIndex(repoRoot)
+      broadcastGitRepoChanged(repoRoot)
+    }
     return result
   })
   /** Closes a drawer tab: kills the process (if any) and drops its scrollback. */

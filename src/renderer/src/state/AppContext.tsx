@@ -587,6 +587,146 @@ export function AppProvider({ children }: { children: ReactNode }) {
   )
 }
 
+/**
+ * Lightweight provider for standalone Git windows (`?window=git`).
+ * Avoids loading profiles, CLI versions, or AI engine snapshots while supporting
+ * platform/fullscreen layout state, confirmation dialogs, and toasts.
+ */
+export function GitWindowAppProvider({ children }: { children: ReactNode }) {
+  const { platform } = window.agentswitch.sys
+  const [isFullScreen, setIsFullScreen] = useState(() => window.agentswitch.sys.isFullScreen())
+  const [confirmState, setConfirmState] = useState<AppOverlaysState['confirmState']>(null)
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const toastSeq = useRef(0)
+
+  useEffect(() => {
+    const off = window.agentswitch.sys.onFullScreenChanged(setIsFullScreen)
+    setIsFullScreen(window.agentswitch.sys.isFullScreen())
+    return off
+  }, [])
+
+  const dismissToast = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), [])
+  const toast = useCallback(
+    (t: Omit<Toast, 'id'>) => {
+      const id = ++toastSeq.current
+      setToasts((prev) => [...prev.slice(-3), { ...t, id }])
+      setTimeout(() => dismissToast(id), t.kind === 'error' ? 9000 : 4500)
+    },
+    [dismissToast]
+  )
+
+  const confirm = useCallback(
+    (o: ConfirmOptions) =>
+      new Promise<boolean>((resolve) =>
+        setConfirmState({
+          ...o,
+          resolve: (ok) => {
+            setConfirmState(null)
+            resolve(ok)
+          }
+        })
+      ),
+    []
+  )
+
+  const dataValue = useMemo<AppDataState>(
+    () => ({
+      info: null,
+      loaded: true,
+      profiles: EMPTY_PROFILES,
+      kinds: EMPTY_KINDS,
+      cliVersions: {},
+      cliInstallStates: {},
+      byId: () => undefined,
+      kindState: () => undefined
+    }),
+    []
+  )
+
+  const layoutValue = useMemo<AppLayoutState>(
+    () => ({
+      page: 'workbench',
+      engineFocus: null,
+      sidebarOpen: false,
+      platform,
+      isFullScreen,
+      trafficLightOwner: platform === 'darwin' && !isFullScreen ? 'chat' : 'none',
+      editorLayout: loadEditorLayoutPrefs(),
+      editorMaximized: false,
+      workspaceEditorOpen: false
+    }),
+    [platform, isFullScreen]
+  )
+
+  const drawerValue = useMemo<AppDrawerState>(() => ({ drawer: { open: false, session: null } }), [])
+
+  const overlaysValue = useMemo<AppOverlaysState>(
+    () => ({
+      settingsSection: 'general',
+      settingsOpen: false,
+      settingsAutoDownloadSeq: 0,
+      loginId: null,
+      configId: null,
+      cliConfigKind: null,
+      addRequest: null,
+      confirmState
+    }),
+    [confirmState]
+  )
+
+  const noopAsync = useCallback(async () => ({ profiles: [], kinds: [] }), [])
+  const noopVoid = useCallback(() => {}, [])
+  const noopPromiseVoid = useCallback(async () => {}, [])
+  const noopInstall = useCallback(async (): Promise<InstallResult> => ({ ok: false }), [])
+
+  const actionsValue = useMemo<AppActions>(
+    () => ({
+      refresh: noopAsync,
+      navigate: noopVoid,
+      setSidebarOpen: noopVoid,
+      toggleSidebar: noopVoid,
+      setEditorLayout: noopVoid,
+      setEditorMaximized: noopVoid,
+      setWorkspaceEditorOpen: noopVoid,
+      consumeSettingsAutoDownload: noopVoid,
+      openSettings: noopVoid,
+      closeSettings: noopVoid,
+      toggleSettings: noopVoid,
+      openDrawer: noopVoid,
+      closeDrawer: noopVoid,
+      setDrawerSession: noopVoid,
+      openLogin: noopVoid,
+      closeLogin: noopVoid,
+      openConfig: noopVoid,
+      openCliConfig: noopVoid,
+      openAddAccount: noopVoid,
+      closeAddAccount: noopVoid,
+      confirm,
+      removeAccount: noopPromiseVoid,
+      toast,
+      dismissToast,
+      install: noopInstall,
+      cancelInstall: noopPromiseVoid,
+      dismissInstallState: noopVoid
+    }),
+    [noopAsync, noopVoid, noopPromiseVoid, noopInstall, confirm, toast, dismissToast]
+  )
+
+  return (
+    <ActionsCtx.Provider value={actionsValue}>
+      <DataCtx.Provider value={dataValue}>
+        <LayoutCtx.Provider value={layoutValue}>
+          <DrawerCtx.Provider value={drawerValue}>
+            <OverlaysCtx.Provider value={overlaysValue}>
+              <ToastsCtx.Provider value={toasts}>{children}</ToastsCtx.Provider>
+            </OverlaysCtx.Provider>
+          </DrawerCtx.Provider>
+        </LayoutCtx.Provider>
+      </DataCtx.Provider>
+    </ActionsCtx.Provider>
+  )
+}
+
 /** Accounts sorted: ready first, then kind order, then creation. */
 export function useSortedAccounts(): ProfileState[] {
   const { profiles } = useAppData()

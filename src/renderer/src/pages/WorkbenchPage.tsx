@@ -44,7 +44,6 @@ import { useCodeEditor } from '../state/useCodeEditor'
 import { useWindowActive } from '../state/workspaceIoGate'
 
 const CodeEditorPanel = lazy(() => import('../components/CodeEditorPanel').then((m) => ({ default: m.CodeEditorPanel })))
-const GitGraphView = lazy(() => import('../components/GitGraphView').then((m) => ({ default: m.GitGraphView })))
 import { gitConflictLabel } from '../components/GitConflicts'
 import { ProjectBar } from '../components/ProjectBar'
 import { GitBranchMenu, GitSyncBar } from '../components/GitBranchMenu'
@@ -754,14 +753,17 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   // 文件修改 panel: open state remembered across chats
   const [changesPreference, setChangesOpen] = useState(() => localStorage.getItem('agentswitch.changesOpen') === '1')
   const changesOpen = developer && changesPreference
-  const [history, setHistory] = useState<{ dir: string; open: boolean } | null>(null)
   const setChangesVisible = (visible: boolean) => {
     localStorage.setItem('agentswitch.changesOpen', visible ? '1' : '0')
     setChangesOpen(visible)
   }
   const toggleChanges = () => setChangesVisible(!changesOpen)
-  const openHistory = () => setHistory(ctx.projectDir ? { dir: ctx.projectDir, open: true } : null)
-  const closeHistory = () => setHistory((current) => current && { ...current, open: false })
+  const openHistory = useCallback(() => {
+    if (!ctx.projectDir) return
+    void window.agentswitch.git.openWindow({ repoPath: ctx.projectDir, initialTab: 'history' }).catch((error) => {
+      toast({ kind: 'error', title: t('git.failed'), desc: error instanceof Error ? error.message : String(error) })
+    })
+  }, [ctx.projectDir, toast])
   const windowActive = useWindowActive()
   const agentRunning = isThreadBusy(thread)
   const changesGateActive = windowActive && (changesOpen || (developer && codeEditor.panelActive && !editorCollapsedByWidth && fileTreeVisible))
@@ -1369,19 +1371,6 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           <ModalFooter><button type="button" autoFocus className={btnPrimary}
               onClick={git.dismissPullConflict}>{t('common.close')}</button></ModalFooter>
         </Modal>
-      )}
-      {history && history.dir === ctx.projectDir && (
-        <Suspense fallback={null}>
-        <GitGraphView key={history.dir} dir={history.dir} open={history.open} onClose={closeHistory}
-          onExited={() => setHistory((current) => current?.open ? current : null)} gitRevision={git.revision}
-          remote={showGitTools ? { status: git.status, disabled: git.disabled, pending: git.pending, run: git.run, refresh: git.refresh } : null}
-          onViewChanges={() => {
-            closeHistory()
-            setChangesVisible(true)
-            if (showGitTools) git.refreshAll()
-            else fc.refresh()
-          }} />
-        </Suspense>
       )}
       {rewindModal && (
         <RewindDialog

@@ -3,6 +3,7 @@ import type { GitMutation, GitMutationResult, GitStatus } from '@shared/types'
 import { useAppActions } from './AppContext'
 import { t } from './i18n'
 import { getSettings } from './settings'
+import { markProjectDirty, normalizeProjectId } from './workspaceIoGate'
 
 export type RunGit = (op: GitMutation, options?: { errorToast?: boolean }) => Promise<GitMutationResult>
 export type ProjectGitTools = { status: Extract<GitStatus, { repo: true }>; disabled: boolean; run: RunGit }
@@ -73,12 +74,27 @@ export function gitErrorDetail(result: Extract<GitMutationResult, { ok: false }>
   return [t('git.pullConflictHint', { n: files.length }), ...visible, ...(rest ? [t('git.moreFiles', { n: rest })] : [])].join('\n')
 }
 
+export function matchesRepoChangedPath(
+  changedRepoPath: string,
+  currentDir: string | null,
+  currentRepoPath: string | null
+): boolean {
+  const normChanged = normalizeProjectId(changedRepoPath)
+  if (!normChanged) return false
+  const normRepo = normalizeProjectId(currentRepoPath)
+  if (normRepo && normRepo === normChanged) return true
+  const normDir = normalizeProjectId(currentDir)
+  if (!normDir) return false
+  return normDir === normChanged || normDir.startsWith(normChanged + '/')
+}
+
 export function useProjectGit(
   dir: string | null,
   threadId: string | null,
   agentRunning: boolean,
   refreshFiles: () => void,
-  active = true
+  active = true,
+  forceEnable = false
 ) {
   const { toast } = useAppActions()
   const [snapshot, setSnapshot] = useState<{ dir: string; status: GitStatus } | null>(null)
@@ -89,10 +105,11 @@ export function useProjectGit(
   const status = dir && snapshot?.dir === dir && snapshot.status.repo ? snapshot.status : null
   const repoPath = status?.repoPath ?? dir
   const pending = useGitPending(repoPath)
+  const isEnabled = () => forceEnable || getSettings().showGitTools
 
   const refresh = useCallback(() => {
     const id = ++request.current
-    if (!dir || !getSettings().showGitTools) return setSnapshot(null)
+    if (!dir || !(forceEnable || getSettings().showGitTools)) return setSnapshot(null)
     pendingRefresh.current = false
     void window.agentswitch.git.status(dir).then((result) => {
       if (id !== request.current) return
@@ -101,7 +118,7 @@ export function useProjectGit(
     }).catch((error) => {
       if (id === request.current) toast({ kind: 'error', title: t('git.failed'), desc: String(error) })
     })
-  }, [dir, toast])
+  }, [dir, forceEnable, toast])
 
   useEffect(() => {
     setPullConflict(null)
@@ -139,12 +156,31 @@ export function useProjectGit(
     refresh()
     refreshFiles()
   }
-  const current = useRef({ dir, threadId, repoPath, refreshAll })
-  current.current = { dir, threadId, repoPath, refreshAll }
+  const current = useRef({ dir, threadId, repoPath, active, refreshAll })
+  current.current = { dir, threadId, repoPath, active, refreshAll }
+
+  // Listen to cross-window `git:repo-changed` broadcasts so actions performed in the standalone
+  // Git window immediately refresh the main window's branch badge, uncommitted counts, and file tree.
+  useEffect(() => {
+    const onRepoChanged = window.agentswitch.git.onRepoChanged
+    if (typeof onRepoChanged !== 'function') return
+    return onRepoChanged((event) => {
+      const ctx = current.current
+      if (!ctx.dir || !matchesRepoChangedPath(event.repoPath, ctx.dir, ctx.repoPath)) return
+      markProjectDirty(ctx.dir)
+      if (ctx.repoPath && pendingByDir.has(ctx.repoPath)) return
+      setRevision((value) => value + 1)
+      if (ctx.active) {
+        ctx.refreshAll()
+      } else {
+        pendingRefresh.current = true
+      }
+    })
+  }, [])
 
   const run: RunGit = async (op, { errorToast = true } = {}) => {
     const context = current.current
-    if (!getSettings().showGitTools || !dir || !repoPath || dir !== context.dir || threadId !== context.threadId || repoPath !== context.repoPath) {
+    if (!isEnabled() || !dir || !repoPath || dir !== context.dir || threadId !== context.threadId || repoPath !== context.repoPath) {
       const error = t('git.projectChanged')
       if (errorToast) toast({ kind: 'error', title: error })
       return { ok: false, error }
@@ -158,7 +194,7 @@ export function useProjectGit(
     notifyPending()
     try {
       const result = await window.agentswitch.git.mutate(dir, op)
-      if (!getSettings().showGitTools) return result
+      if (!isEnabled()) return result
       if (result.ok) toast({ kind: 'success', title: resultTitle(op, result) })
       else if (errorToast && result.code === 'pullConflict' && result.conflictFiles?.length && current.current.dir === dir) {
         setPullConflict({ dir, files: result.conflictFiles })
@@ -171,7 +207,7 @@ export function useProjectGit(
       return result
     } catch (error) {
       const detail = String(error)
-      if (errorToast && getSettings().showGitTools) toast({ kind: 'error', title: t('git.failed'), desc: detail })
+      if (errorToast && isEnabled()) toast({ kind: 'error', title: t('git.failed'), desc: detail })
       return { ok: false, error: detail }
     } finally {
       pendingByDir.delete(repoPath)

@@ -251,3 +251,44 @@ function restoreRemoteFullNames(nodes: BranchTreeNode[], remote: string): Branch
     return { ...node, branch: { ...node.branch, name: fullName } }
   })
 }
+
+/**
+ * Checks whether a broadcast `git:repo-changed` path matches the current project directory
+ * or resolved repository root path (handling trailing slashes and subdirectories).
+ */
+export function matchesRepoChangedPath(
+  changedRepoPath: string,
+  currentDir: string | null,
+  currentRepoPath: string | null
+): boolean {
+  const normChanged = changedRepoPath.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (!normChanged) return false
+  for (const candidate of [currentRepoPath, currentDir]) {
+    if (!candidate) continue
+    const normCandidate = candidate.replace(/\\/g, '/').replace(/\/+$/, '')
+    if (
+      normCandidate === normChanged ||
+      normCandidate.startsWith(normChanged + '/') ||
+      normChanged.startsWith(normCandidate + '/')
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Parses URL search parameters for standalone Git workbench windows (`?window=git&repo=...&tab=history|status`).
+ */
+export type GitWorkbenchViewMode = 'working-copy' | 'history'
+
+export function parseGitWindowParams(search: string): {
+  repoPath: string
+  initialView: GitWorkbenchViewMode
+} {
+  const params = new URLSearchParams(search)
+  const repoPath = (params.get('repo') ?? '').trim()
+  const tab = params.get('tab')
+  const initialView: GitWorkbenchViewMode = tab === 'status' ? 'working-copy' : 'history'
+  return { repoPath, initialView }
+}

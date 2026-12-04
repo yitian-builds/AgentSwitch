@@ -19,6 +19,7 @@ import { cleanupAllPersistentThreadHistory } from './threadHistoryConfig'
 import { getActiveTransferType } from './threadTransfer'
 import { writeCrashLog } from './crashLog'
 import { appUpdater } from './appUpdater'
+import { gitWindowManager } from './gitWindowManager'
 
 const isolatedData = process.env.AGENTSWITCH_USER_DATA
 app.on('second-instance', () => {
@@ -161,6 +162,7 @@ async function finishClose(win: BrowserWindow): Promise<void> {
       noLink: true
     })
     if (response !== 1 || win.isDestroyed() || blockCloseForTransfer(win)) return
+    gitWindowManager.destroyAll()
     win.destroy()
     app.quit()
     return
@@ -189,6 +191,7 @@ async function finishClose(win: BrowserWindow): Promise<void> {
 
   if (blockCloseForTransfer(win)) return
   // Skip a second unload check after the write or explicit confirmation.
+  if (quitRequested || decision === 'discarded') gitWindowManager.destroyAll()
   win.destroy()
   if (quitRequested || decision === 'discarded') app.quit()
 }
@@ -290,6 +293,7 @@ app.whenReady().then(async () => {
     } catch {
       console.warn('[extensions] Could not flush translation cache')
     }
+    gitWindowManager.destroyAll()
     appUpdater.dispose()
     ipc.editorWatcher.unwatchAll()
     ipc.workspaceWatcher.unsubscribe()
@@ -309,7 +313,7 @@ app.whenReady().then(async () => {
   createWindow(ipc.editorWatcher, ipc.workspaceWatcher)
   appUpdater.scheduleStartupCheck()
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow(ipc.editorWatcher, ipc.workspaceWatcher)
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow(ipc.editorWatcher, ipc.workspaceWatcher)
   })
 })
 
@@ -318,7 +322,10 @@ app.on('before-quit', (event) => {
     event.preventDefault()
     return
   }
-  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    gitWindowManager.destroyAll()
+    return
+  }
   event.preventDefault()
   quitRequested = true
   mainWindow.close()
