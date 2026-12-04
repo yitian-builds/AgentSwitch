@@ -892,6 +892,7 @@ function onEvent(e: ChatEvent) {
 }
 
 const isStandaloneGitWindow = typeof window !== 'undefined'
+  && typeof window.location?.search === 'string'
   && new URLSearchParams(window.location.search).get('window') === 'git'
 
 if (!isStandaloneGitWindow) {

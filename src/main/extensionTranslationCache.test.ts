@@ -13,6 +13,7 @@ vi.mock('./profiles', () => ({
   expandHome: (dir: string) => dir,
   getConfig: (id: string) => ({ kind: id === 'gemini-test' ? 'gemini' : 'codex', configDir: fixture.home })
 }))
+vi.mock('./shellEnv', () => ({ get realHome() { return fixture.home } }))
 const root = mkdtempSync(join(tmpdir(), 'agentswitch-extension-translation-'))
 fixture.home = join(root, 'home')
 fixture.data = join(root, 'userData')
