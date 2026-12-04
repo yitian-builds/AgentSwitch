@@ -738,6 +738,7 @@ export const zhTW: Dict = {
   'md.imageBroken': '圖片無法預覽',
 
   // ---- chat state
+  'chat.loadEarlier': '載入較早的訊息（剩餘 {n} 則）',
   'chat.loading': '正在開啟對話…',
   'chat.loadFailed': '無法開啟對話。請嘗試重新開啟應用程式。',
   'chat.closeTitle': '對話內容尚未儲存',

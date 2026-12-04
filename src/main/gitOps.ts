@@ -1,3 +1,4 @@
+import { limitConcurrency } from './ioLimit'
 import { execFile, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
@@ -295,40 +296,74 @@ async function gitInProgress(root: string): Promise<GitInProgressOp | null> {
   return null
 }
 
-export async function gitStatus(dir: unknown): Promise<GitResult<GitStatus>> {
+type RepositoryStatus = Omit<Extract<GitStatus, { repo: true }>, 'atRoot' | 'repo'>
+const statusIo = limitConcurrency(1)
+const statusRequests = new Map<string, Promise<RepositoryStatus>>()
+const statusCache = new Map<string, { status: RepositoryStatus; expires: number }>()
+const resolvingStatus = new Map<string, ReturnType<typeof gitWorktree>>()
+
+function statusWorktree(dir: unknown): ReturnType<typeof gitWorktree> {
+  if (typeof dir !== 'string') return gitWorktree(dir, true)
+  const key = resolve(dir)
+  const current = resolvingStatus.get(key)
+  if (current) return current
+  const request = gitWorktree(dir, true).finally(() => resolvingStatus.delete(key))
+  resolvingStatus.set(key, request)
+  return request
+}
+
+export async function gitStatus(dir: unknown, cached = false): Promise<GitResult<GitStatus>> {
   try {
-    const worktree = await gitWorktree(dir, true)
+    const worktree = await statusWorktree(dir)
     if (!worktree) return { ok: true, repo: false }
     const { root } = worktree
-    const knownRemotes = listRemotes(root)
-    const [branch, headCommit, upstream, status, branches, remotes, stashCount, inProgress] = await Promise.all([
-      currentBranch(root),
-      readHeadCommit(root),
-      git(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']).then((s) => s.trim(), () => null),
-      git(root, porcelain),
-      listBranches(root, knownRemotes),
-      knownRemotes,
-      git(root, ['stash', 'list', '--format=%H']).then((output) => output.split('\n').filter(Boolean).length),
-      gitInProgress(root)
-    ])
-    const counts = upstream && headCommit
-      ? await git(root, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}', '--'])
-      : '0 0'
-    if (branch && !branches.some((entry) => entry.remote === null && entry.name === branch)) {
-      branches.push({ name: branch, remote: null }) // unborn branch
+    await writes.get(root)
+    const saved = statusCache.get(root)
+    if (cached && saved && saved.expires > Date.now()) return { ...saved.status, atRoot: root === worktree.dir, ok: true, repo: true }
+    let request = statusRequests.get(root)
+    if (!request) {
+      const next = statusIo(() => readRepositoryStatus(root)).then((status) => {
+        if (statusRequests.get(root) === next && !writes.has(root)) {
+          if (statusCache.size >= 12) statusCache.delete(statusCache.keys().next().value!)
+          statusCache.set(root, { status, expires: Date.now() + 1500 })
+        }
+        return status
+      }).finally(() => { if (statusRequests.get(root) === next) statusRequests.delete(root) })
+      statusRequests.set(root, next)
+      request = next
     }
-    const [ahead, behind] = counts.trim().split(/\s+/).map(Number)
-    const files = parseStatus(status)
-    return {
-      ok: true, repo: true, repoPath: root, branch, detached: branch ? null : headCommit?.shortHash ?? null, upstream, ahead, behind,
-      dirty: files.length > 0, staged: files.filter((file) => file.staged && !file.conflicted).length,
-      unstaged: files.filter((file) => file.unstaged && !file.conflicted).length,
-      untracked: files.filter((file) => file.xy === '??').length,
-      conflicts: files.filter((file) => file.conflicted).length,
-      atRoot: root === worktree.dir, branches, remotes, stashCount, headCommit, inProgress
-    }
+    return { ...await request, atRoot: root === worktree.dir, ok: true, repo: true }
   } catch (error) {
     return gitFailure(error)
+  }
+}
+
+async function readRepositoryStatus(root: string): Promise<RepositoryStatus> {
+  const [branch, upstream, status, stashCount] = await Promise.all([
+    currentBranch(root),
+    git(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']).then((s) => s.trim(), () => null),
+    git(root, porcelain),
+    git(root, ['stash', 'list', '--format=%H']).then((output) => output.split('\n').filter(Boolean).length)
+  ])
+  const knownRemotes = listRemotes(root)
+  const [headCommit, branches, remotes, inProgress] = await Promise.all([
+    readHeadCommit(root), listBranches(root, knownRemotes), knownRemotes, gitInProgress(root)
+  ])
+  const counts = upstream && headCommit
+    ? await git(root, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}', '--'])
+    : '0 0'
+  if (branch && !branches.some((entry) => entry.remote === null && entry.name === branch)) {
+    branches.push({ name: branch, remote: null }) // unborn branch
+  }
+  const [ahead, behind] = counts.trim().split(/\s+/).map(Number)
+  const files = parseStatus(status)
+  return {
+    repoPath: root, branch, detached: branch ? null : headCommit?.shortHash ?? null, upstream, ahead, behind,
+    dirty: files.length > 0, staged: files.filter((file) => file.staged && !file.conflicted).length,
+    unstaged: files.filter((file) => file.unstaged && !file.conflicted).length,
+    untracked: files.filter((file) => file.xy === '??').length,
+    conflicts: files.filter((file) => file.conflicted).length,
+    branches, remotes, stashCount, headCommit, inProgress
   }
 }
 
@@ -1164,6 +1199,8 @@ export async function gitMutate(dir: unknown, op: unknown, isBusy?: (root: strin
   }
   if (!worktree) return gitFailure('This folder is not in a Git worktree.')
   const { root } = worktree
+  statusCache.delete(root)
+  statusRequests.delete(root)
   const next = (writes.get(root) ?? Promise.resolve()).then(async (): Promise<GitMutationResult> => {
     try {
       const checkBusy = async () => {
@@ -1417,6 +1454,8 @@ export async function gitMutate(dir: unknown, op: unknown, isBusy?: (root: strin
   try {
     return await next
   } finally {
+    statusCache.delete(root)
+    statusRequests.delete(root)
     if (writes.get(root) === next) writes.delete(root)
   }
 }

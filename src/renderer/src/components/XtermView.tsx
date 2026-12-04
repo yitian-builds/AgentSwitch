@@ -86,15 +86,21 @@ export function XtermView({ sessionId, visible }: Props) {
     // are not ordered relative to each other, so chunks are deduped by sequence number.
     let replayedSeq: number | null = null
     const early: { data: string; seq: number }[] = []
+    const writeAfterReplay = (chunk: { data: string; seq: number }) => {
+      if (replayedSeq === null || chunk.seq <= replayedSeq) return
+      const overlap = Math.max(0, replayedSeq - (chunk.seq - chunk.data.length))
+      term.write(chunk.data.slice(overlap))
+      replayedSeq = chunk.seq
+    }
     const offData = window.agentswitch.pty.onData((e) => {
       if (e.sessionId !== sessionId) return
       if (replayedSeq === null) early.push(e)
-      else if (e.seq > replayedSeq) term.write(e.data)
+      else writeAfterReplay(e)
     })
     void window.agentswitch.pty.buffer(sessionId).then((buf) => {
       if (buf.data) term.write(buf.data)
       replayedSeq = buf.seq
-      for (const e of early) if (e.seq > buf.seq) term.write(e.data)
+      for (const e of early) writeAfterReplay(e)
       early.length = 0
     })
 

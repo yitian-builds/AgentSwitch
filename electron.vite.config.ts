@@ -45,8 +45,10 @@ export default defineConfig({
     build: {
       rollupOptions: {
         external: ['node-pty'],
+        // The application chunk resolves its Electron assets alongside the entry.
+        output: { chunkFileNames: (chunk) => chunk.name === 'main' ? '[name]-[hash].js' : 'chunks/[name]-[hash].js' },
         input: {
-          index: resolve('src/main/index.ts'),
+          index: resolve('src/main/bootstrap.ts'),
           threadHistoryServer: resolve('src/main/threadHistoryServer.ts'),
           threadTransferWorker: resolve('src/main/threadTransferWorker.ts')
         }

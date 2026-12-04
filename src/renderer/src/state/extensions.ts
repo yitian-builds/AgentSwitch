@@ -58,7 +58,7 @@ function useLocalConfig<T>(
   useEffect(() => {
     if (!key || !active) return
     void load(false, true)
-    const timer = window.setInterval(() => void load(false, true), 15_000)
+    const timer = window.setInterval(() => { if (!document.hidden) void load(false, true) }, 60_000)
     return () => window.clearInterval(timer)
   }, [key, active, load, revision])
 

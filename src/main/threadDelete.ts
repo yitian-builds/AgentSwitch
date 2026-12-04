@@ -107,7 +107,7 @@ export async function trashHistorySession(key: string): Promise<DeleteThreadResu
     }
   }
   if (!result.failed.length) addTombstones([sid])
-  listHistory(true)
+  await listHistory(true)
   return result
 }
 
@@ -174,6 +174,6 @@ export async function deleteThreadData(req: DeleteThreadRequest, checkpoints: Ch
   }
 
   rm(mapFile)
-  setImmediate(() => listHistory(true))
+  setImmediate(() => void listHistory(true))
   return result
 }

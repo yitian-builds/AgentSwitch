@@ -106,6 +106,8 @@
       }
     ],
     "asarUnpack": [
+      "out/main/threadHistoryServer.js",
+      "out/main/chunks/**",
       "out/main/window-material.node",
       "node_modules/node-pty/**",
       "**/node_modules/@vscode/ripgrep/bin/*",

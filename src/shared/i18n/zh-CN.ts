@@ -740,6 +740,7 @@ export const zhCN = {
   'md.imageBroken': '图片无法预览',
 
   // ---- chat state
+  'chat.loadEarlier': '加载更早的消息（剩余 {n} 条）',
   'chat.loading': '正在打开对话…',
   'chat.loadFailed': '无法打开对话。请尝试重新打开应用。',
   'chat.closeTitle': '对话内容还未保存',

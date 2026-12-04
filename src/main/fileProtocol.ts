@@ -60,6 +60,13 @@ export function isAllowedPath(p: string): boolean {
   }
 }
 
+/** Canonical async path used by attachment previews before opening their file handle. */
+export async function allowedAttachmentPath(path: string): Promise<string | null> {
+  if (!isAbsolute(path)) return null
+  const real = await realpath(path).catch(() => null)
+  return real && allowedReal(real) ? real : null
+}
+
 /** The editor receives canonical paths and checks workspace grants separately from attachment grants. */
 export function isAllowedEditorWorkspace(realDir: string): boolean {
   return roots.includes(realDir)

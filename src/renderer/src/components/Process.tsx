@@ -335,14 +335,23 @@ function StatusIcon({ s }: { s?: Activity['status'] }) {
   return <IconCheck size={12} className="text-ok" />
 }
 
-function ActivityRow({ a, permissions, uiMode, humanLabel }: {
-  a: Activity; permissions?: PendingPermission[]; uiMode: UiMode; humanLabel?: string
+function ActivityRow({ a, threadId, messageId, index, permissions, uiMode, humanLabel }: {
+  a: Activity; threadId?: string | null; messageId?: string; index: number; permissions?: PendingPermission[]; uiMode: UiMode; humanLabel?: string
 }) {
   const [open, setOpen] = useState(false)
   const { baseDir } = useContext(MarkdownBase)
   // paths inside the project read better relative
   const shown = baseDir && a.target.startsWith(baseDir + '/') ? a.target.slice(baseDir.length + 1) : a.target
-  const d = a.detail
+  const [resolved, setResolved] = useState<Activity['detail'] | null>(null)
+  useEffect(() => {
+    if (!open || !a.detailDeferred || !threadId || !messageId) return
+    let current = true
+    void window.agentswitch.chat.activityDetail(threadId, messageId, index).then((detail) => {
+      if (current) setResolved(detail)
+    }).catch(() => {})
+    return () => { current = false; setResolved(null) }
+  }, [a.detailDeferred, index, messageId, open, threadId])
+  const d = resolved ?? a.detail
   const stat = d?.diff ? diffStat(d.diff) : null
   return (
     <div>
@@ -373,7 +382,7 @@ function ActivityRow({ a, permissions, uiMode, humanLabel }: {
           </button>
           {open && (
             <div className="mt-1 mb-2 ml-[22px]">
-              <ActivityDetailView a={a} />
+              <ActivityDetailView a={resolved ? { ...a, detail: resolved } : a} />
             </div>
           )}
         </>
@@ -383,9 +392,21 @@ function ActivityRow({ a, permissions, uiMode, humanLabel }: {
   )
 }
 
-function OthersRow({ others }: { others: { kind: string; payload: string }[] }) {
+type OtherEntry = { kind: string; payload: string; payloadLength?: number }
+
+function OthersRow({ others, threadId, messageId }: { others: OtherEntry[]; threadId?: string | null; messageId?: string }) {
   const [open, setOpen] = useState(false)
   const [pick, setPick] = useState<number | null>(null)
+  const [resolved, setResolved] = useState<{ index: number; payload: string } | null>(null)
+  const needsPayload = pick !== null && others[pick]?.payloadLength !== undefined
+  useEffect(() => {
+    if (!open || !needsPayload || pick === null || !threadId || !messageId) return
+    let current = true
+    void window.agentswitch.chat.otherPayload(threadId, messageId, pick).then((payload) => {
+      if (current && payload !== null) setResolved({ index: pick, payload })
+    }).catch(() => {})
+    return () => { current = false; setResolved(null) }
+  }, [messageId, needsPayload, open, pick, threadId])
   return (
     <div className="mt-1 border-t border-hairline pt-1">
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2 rounded-md px-1.5 py-[3px] text-left text-[12px] text-ink-3 hover:bg-black/[0.035]">
@@ -399,11 +420,11 @@ function OthersRow({ others }: { others: { kind: string; payload: string }[] }) 
             <div key={i}>
               <button onClick={() => setPick(pick === i ? null : i)} className="flex w-full items-center gap-2 rounded px-1.5 py-px text-left font-mono text-[11.5px] text-ink-2 hover:bg-black/[0.035]">
                 <span className="min-w-0 flex-1 truncate">{o.kind}</span>
-                <span className="shrink-0 text-[10.5px] text-ink-3">{t('proc.chars', { n: o.payload.length })}</span>
+                <span className="shrink-0 text-[10.5px] text-ink-3">{t('proc.chars', { n: o.payloadLength ?? o.payload.length })}</span>
               </button>
               {pick === i && (
                 <div className="my-1">
-                  <Block label={o.kind} text={o.payload} />
+                  <Block label={o.kind} text={resolved?.index === i ? resolved.payload : o.payload} />
                 </div>
               )}
             </div>
@@ -414,7 +435,7 @@ function OthersRow({ others }: { others: { kind: string; payload: string }[] }) 
   )
 }
 
-export function ActivityBar({ items, others, permissions, live, openSeq = 0, uiMode = 'developer' }: { uiMode?: UiMode; items: Activity[]; others: { kind: string; payload: string }[]; permissions?: PendingPermission[]; live: boolean; openSeq?: number }) {
+export function ActivityBar({ threadId, messageId, items, others, permissions, live, openSeq = 0, uiMode = 'developer' }: { uiMode?: UiMode; items: Activity[]; others: OtherEntry[]; threadId?: string | null; messageId?: string; permissions?: PendingPermission[]; live: boolean; openSeq?: number }) {
   const { locale } = useI18n()
   const human = uiMode === 'simple' ? summarizeActivitiesHuman(items, locale, live) : null
   const waiting = permissions?.filter(isPendingPermission).at(-1)?.requestId
@@ -453,12 +474,12 @@ export function ActivityBar({ items, others, permissions, live, openSeq = 0, uiM
         <div>
           <div className="border-t border-hairline px-1.5 py-1.5">
             {items.map((a, i) => (
-              <ActivityRow key={a.id ?? i} a={a} uiMode={uiMode} humanLabel={human?.steps[i]}
+              <ActivityRow key={a.id ?? i} a={a} threadId={threadId} messageId={messageId} index={i} uiMode={uiMode} humanLabel={human?.steps[i]}
                 permissions={a.id ? permissions?.filter((p) => p.activityId === a.id) : undefined} />
             ))}
             {others.length > 0 && (human
               ? <p className="px-1.5 py-[3px] text-[12px] text-ink-2">{t('human.done.tool', { n: others.length })}</p>
-              : <OthersRow others={others} />)}
+              : <OthersRow others={others} threadId={threadId} messageId={messageId} />)}
           </div>
         </div>
       </div>

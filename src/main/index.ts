@@ -1,4 +1,3 @@
-import './legacy' // first: migrates AgentMux userData before other modules read it
 import { flushTranslationCache } from './extensionTranslationCache'
 import { app, BrowserWindow, dialog, nativeImage, screen, shell } from 'electron'
 import { CHAT_CLOSE_EVENT } from '@shared/chat'
@@ -10,7 +9,7 @@ import { initProfiles } from './profiles'
 import { registerIpc } from './ipc'
 import type { EditorFileWatcher, WorkspaceSingleWatcher } from './editorFiles'
 import { initShellEnv } from './shellEnv'
-import { handleFileProtocol, registerFileScheme } from './fileProtocol'
+import { handleFileProtocol } from './fileProtocol'
 import { applyWindowMaterial, initTheme, themeState, windowBackgroundColor } from './theme'
 import { initI18n, t } from './i18n'
 import { buildMenu } from './menu'
@@ -18,9 +17,20 @@ import { agyAcpPool, kiroAcpPool } from './acp/pool'
 import { permissions } from './acp/permissions'
 import { cleanupAllPersistentThreadHistory } from './threadHistoryConfig'
 import { getActiveTransferType } from './threadTransfer'
+import { writeCrashLog } from './crashLog'
 import { appUpdater } from './appUpdater'
 
-registerFileScheme()
+const isolatedData = process.env.AGENTSWITCH_USER_DATA
+app.on('second-instance', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+})
+
+function logCrash(event: string, details: unknown): void {
+  writeCrashLog(join(app.getPath('logs'), 'crash.log'), event, details)
+}
 
 const DEFAULT_WIDTH = 1360
 const DEFAULT_HEIGHT = 880
@@ -207,6 +217,7 @@ function createWindow(editorWatcher: EditorFileWatcher, workspaceWatcher: Worksp
   })
 
   const win = mainWindow
+  win.on('unresponsive', () => logCrash('unresponsive', { windowId: win.id }))
   applyWindowMaterial(win)
   const sendFullScreen = () => win.webContents.send(IPC.windowFullScreenChanged, win.isFullScreen())
   win.on('enter-full-screen', sendFullScreen)
@@ -241,6 +252,21 @@ function createWindow(editorWatcher: EditorFileWatcher, workspaceWatcher: Worksp
 }
 
 app.whenReady().then(async () => {
+  if (isolatedData) app.setAppLogsPath(join(isolatedData, 'logs'))
+  else if (process.platform === 'darwin') app.setAppLogsPath(join(app.getPath('home'), 'Library', 'Logs', 'AgentSwitch'))
+  else app.setAppLogsPath()
+  app.on('render-process-gone', (_event, _contents, details) => logCrash('render-process-gone', details))
+  app.on('child-process-gone', (_event, details) => logCrash('child-process-gone', details))
+  process.on('uncaughtExceptionMonitor', (error, origin) => logCrash(origin, error))
+  process.on('unhandledRejection', (reason) => logCrash('unhandledRejection', reason))
+  let warned = false
+  const memoryMonitor = setInterval(() => {
+    const rss = process.memoryUsage.rss()
+    const overLimit = rss > 512 * 1024 * 1024
+    if (overLimit && !warned) logCrash('memory-warning', { rss })
+    warned = overLimit
+  }, 60_000)
+  memoryMonitor.unref()
   if (process.platform === 'darwin' && !app.isPackaged) {
     const devIcon = join(__dirname, '../../build/icon.png')
     if (existsSync(devIcon)) app.dock?.setIcon(nativeImage.createFromPath(devIcon))
@@ -270,15 +296,14 @@ app.whenReady().then(async () => {
     ipc.orchestrator.stopAll()
     permissions.cancelAll(() => true)
     ptys.killAll()
-    queueMicrotask(() => {
-      agyAcpPool.shutdownAll()
-      kiroAcpPool.shutdownAll()
-      try {
-        cleanupAllPersistentThreadHistory()
-      } catch (error) {
-        console.warn('[thread history] cleanup failed', error)
-      }
-    })
+    clearInterval(memoryMonitor)
+    agyAcpPool.shutdownAll()
+    kiroAcpPool.shutdownAll()
+    try {
+      cleanupAllPersistentThreadHistory()
+    } catch (error) {
+      console.warn('[thread history] cleanup failed', error)
+    }
   })
 
   createWindow(ipc.editorWatcher, ipc.workspaceWatcher)

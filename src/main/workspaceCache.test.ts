@@ -17,7 +17,7 @@ afterEach(() => {
   setFileSearchCacheStore(null)
   invalidateFileIndex()
   while (dirs.length) {
-    rmSync(dirs.pop()!, { recursive: true, force: true })
+    rmSync(dirs.pop()!, { recursive: true, force: true, maxRetries: 4, retryDelay: 25 })
   }
 })
 

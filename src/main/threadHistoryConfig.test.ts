@@ -21,7 +21,7 @@ const spec: RunSpec = {
 const config: ThreadHistoryConfig = {
   command: '/Applications/AgentSwitch App/Contents/MacOS/AgentSwitch',
   args: ['/Applications/AgentSwitch App/Contents/Resources/threadHistoryServer.js', '/tmp/chat with spaces.json', 'thread-id'],
-  env: { ELECTRON_RUN_AS_NODE: '1' }
+  env: { ELECTRON_RUN_AS_NODE: '1', AGENTSWITCH_HISTORY_OWNER_PID: '1' }
 }
 
 describe('thread history launch arguments', () => {
@@ -57,20 +57,20 @@ describe('thread history launch arguments', () => {
   })
 })
 
-it('keeps private snapshot paths stable by account and thread and removes just the requested scope', () => {
+it('keeps private snapshot paths stable by account and thread and removes just the requested scope', async () => {
   const messages = [{ id: 'm1', turnId: 'turn', profileId: null, speaker: '用户', time: 1, text: 'First' }]
   try {
-    const { args } = upsertPersistentThreadHistory('account/a', 'thread/a', messages)
+    const { args } = await upsertPersistentThreadHistory('account/a', 'thread/a', messages)
     const [, first] = args
-    const [, accountPeer] = upsertPersistentThreadHistory('accounta', 'thread/a', []).args
-    const [, threadPeer] = upsertPersistentThreadHistory('account/a', 'threada', []).args
+    const [, accountPeer] = (await upsertPersistentThreadHistory('accounta', 'thread/a', [])).args
+    const [, threadPeer] = (await upsertPersistentThreadHistory('account/a', 'threada', [])).args
     const root = dirname(dirname(dirname(first)))
     expect(new Set([first, accountPeer, threadPeer]).size).toBe(3)
     expect(statSync(root).mode & 0o777).toBe(0o700)
     expect(statSync(first).mode & 0o777).toBe(0o600)
     expect(args.slice(2)).toEqual(['thread/a', '--refresh'])
     const more = [...messages, { ...messages[0], id: 'm2', text: 'Second' }]
-    expect(upsertPersistentThreadHistory('account/a', 'thread/a', more).args).toEqual(args)
+    expect((await upsertPersistentThreadHistory('account/a', 'thread/a', more)).args).toEqual(args)
     expect(loadThreadHistory(first, 'thread/a')).toEqual(more)
     expect(loadThreadHistory(accountPeer, 'thread/a')).toEqual([])
     expect(loadThreadHistory(threadPeer, 'threada')).toEqual([])

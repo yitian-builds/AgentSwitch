@@ -27,7 +27,7 @@ const bField = (f: number, b: number[]): number[] => [...varint((f << 3) | 2), .
 const genRow = (input: number, output: number, cacheRead: number, thinking: number): Uint8Array =>
   Uint8Array.from(bField(1, bField(4, [...vField(2, input), ...vField(3, output), ...vField(5, cacheRead), ...vField(9, thinking)])))
 
-describe('agy print usage', () => {
+describe('agy print usage', async () => {
   let home: string
   let cfg: ProfileConfig
   const conv = 'conv-1'
@@ -52,14 +52,15 @@ describe('agy print usage', () => {
 
   const spec = (resume: string | null): RunSpec => ({ cfg, cwd: home, outDir: home, prompt: 'hi', model: null, system: null, images: [], resume })
 
-  function run(resume: string | null, lines: any[]): Usage {
+  async function run(resume: string | null, lines: any[]): Promise<Usage> {
     const adapter = agyAdapter(spec(resume), home)
     let usage: Usage = {}
     const emit = (e: AgentEvent) => {
       if (e.t === 'usage') usage = { ...usage, ...e.usage }
     }
+    await adapter.prepare?.()
     for (const l of lines) adapter.onLine(l, emit)
-    adapter.finish?.(emit)
+    await adapter.finish?.(emit)
     return usage
   }
 
@@ -68,9 +69,9 @@ describe('agy print usage', () => {
     step_update: { step_type: 'agent_response', step_index: i, state: 'DONE', usage: { input_tokens: input, cache_read_tokens: cacheRead, output_tokens: output, thinking_tokens: 0 } }
   })
 
-  it('reports a resumed run as the conversation total minus the total before it', () => {
+  it('reports a resumed run as the conversation total minus the total before it', async () => {
     // this run: one call (1_000 in, 30_500 cached, 200 out); agy reports the conversation's running total
-    const u = run(conv, [
+    const u = await run(conv, [
       step(7, 1_000, 30_500, 200),
       { event: 'result', result: { status: 'SUCCESS', conversation_id: conv, usage: { input_tokens: 31_000, cache_read_tokens: 83_500, output_tokens: 1_400, thinking_tokens: 150 } } }
     ])
@@ -79,8 +80,8 @@ describe('agy print usage', () => {
     expect(u.context).toBe(1_000 + 30_500 + 200)
   })
 
-  it('takes a new conversation report as is', () => {
-    const u = run(null, [
+  it('takes a new conversation report as is', async () => {
+    const u = await run(null, [
       { event: 'init', conversation_id: 'fresh' },
       step(0, 20_000, 0, 300),
       { event: 'result', result: { status: 'SUCCESS', conversation_id: 'fresh', usage: { input_tokens: 20_000, output_tokens: 300, thinking_tokens: 10 } } }
@@ -89,8 +90,8 @@ describe('agy print usage', () => {
     expect(u.cacheRead).toBeUndefined()
   })
 
-  it('falls back to the finished steps when the conversation db cannot be read', () => {
-    const u = run('missing-conv', [
+  it('falls back to the finished steps when the conversation db cannot be read', async () => {
+    const u = await run('missing-conv', [
       step(3, 500, 9_000, 120),
       step(4, 700, 9_500, 80),
       { event: 'result', result: { status: 'SUCCESS', usage: { input_tokens: 99_999, cache_read_tokens: 999_999, output_tokens: 9_999 } } }
@@ -98,7 +99,7 @@ describe('agy print usage', () => {
     expect(u).toMatchObject({ input: 1_200, cacheRead: 18_500, output: 200 })
   })
 
-  it('attributes request usage to new SQLite model metadata in a resumed turn', () => {
+  it('attributes request usage to new SQLite model metadata in a resumed turn', async () => {
     const addModel = (idx: number, model: string) => {
       const db = new DatabaseSync(join(home, '.gemini/antigravity-cli/conversations', `${conv}.db`))
       db.prepare('insert into gen_metadata(idx, data) values (?, ?)').run(idx, Uint8Array.from(bField(1, bField(19, [...Buffer.from(model)]))))
@@ -106,16 +107,18 @@ describe('agy print usage', () => {
     }
     addModel(3, 'gemini-previous-turn')
     const adapter = agyAdapter(spec(conv), home)
+    await adapter.prepare?.()
     const emit = vi.fn()
     adapter.onLine(step(9, 10, 1, 5), emit)
     addModel(4, 'gemini-3.8-flash-tiered')
     adapter.onLine({ event: 'result', result: { status: 'SUCCESS' } }, emit)
-    expect(readAgyLatestModel(cfg, conv, home, 4)).toBeNull()
+    await adapter.finish?.(emit)
+    expect(await readAgyLatestModel(cfg, conv, home, 4)).toBeNull()
     expect(adapter.model()).toBe('gemini-3.8-flash-tiered')
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ t: 'request_usage', model: 'gemini-3.8-flash-tiered' }))
   })
 
-  it('prefers per-step model IDs and retains a result-only ID for other requests', () => {
+  it('prefers per-step model IDs and retains a result-only ID for other requests', async () => {
     const adapter = agyAdapter(spec(null), home)
     const emit = vi.fn()
     const first = step(1, 10, 1, 5)
@@ -127,7 +130,7 @@ describe('agy print usage', () => {
     expect(adapter.model()).toBe('vendor/unlisted-two')
   })
 
-  it('treats a total below the baseline as the run\'s own (agy counted over)', () => {
+  it('treats a total below the baseline as the run\'s own (agy counted over)', async () => {
     expect(agyTurnUsage({ input_tokens: 100, output_tokens: 10, cache_read_tokens: 50 }, { input: 30_000, output: 1_200, cacheRead: 53_000, reasoning: 0 }, null))
       .toEqual({ input: 100, output: 10, cacheRead: 50, reasoning: 0 })
   })

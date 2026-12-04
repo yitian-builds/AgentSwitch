@@ -24,7 +24,7 @@ function put(path: string, text: string) {
 }
 
 describe('extension metadata', () => {
-  it('parses YAML maps and flat keys without changing the scalar reader for command names', () => {
+  it('parses YAML maps and flat keys without changing the scalar reader for command names', async () => {
     const frontmatter = '\uFEFF---\r\nname: keep-name\r\ndescription: { en: "Original # text", zh-CN: 简体, ja: 日本語 }\r\ndescription_zh-tw: >-\r\n  繁體中文\r\n  說明\r\nuser-invocable: false\r\n---\r\nBody'
     expect(parseLocalizedFrontmatter(frontmatter)).toEqual({
       fields: parseFrontmatter(frontmatter),
@@ -39,7 +39,7 @@ describe('extension metadata', () => {
     expect(parseLocalizedFrontmatter('---\ndescription:\n  en: Original\n  ja: 日本語\n---').descriptions.nativeDescriptions?.ja).toBe('日本語')
   })
 
-  it('parses JSON and TOML description maps, including regional and generic aliases', () => {
+  it('parses JSON and TOML description maps, including regional and generic aliases', async () => {
     expect(extractDescriptions(JSON.parse('{"description":"Original","description_zh":"通用","description_zh_cn":"简体","description_en":"English"}'))).toEqual({
       description: 'Original', nativeDescriptions: { 'zh-CN': '简体', en: 'English' }
     })
@@ -50,7 +50,7 @@ describe('extension metadata', () => {
     expect(parseLocalizedFrontmatter('---\ndescription: |\n  First line\n  second line\n---').descriptions.description).toBe('First line second line')
   })
 
-  it('does not mark hasTranslations when a native description equals the raw text', () => {
+  it('does not mark hasTranslations when a native description equals the raw text', async () => {
     const cwd = join(root, 'same-text')
     put(join(cwd, '.agents', 'skills', 'en-only', 'SKILL.md'), '---\nname: en-only\ndescription:\n  en: Keep original English\n  zh-CN: 保持原始英文\n---\n')
     const enList = listSkills('codex-test', cwd, true, 'en')
@@ -63,7 +63,7 @@ describe('extension metadata', () => {
     expect(zhList.items.find((item) => item.name === 'en-only')?.translatedDescription).toBe('保持原始英文')
   })
 
-  it('deduplicates across skills, agents and plugins, reuses hashes, and sees edited descriptions', () => {
+  it('deduplicates across skills, agents and plugins, reuses hashes, and sees edited descriptions', async () => {
     const cwd = join(root, 'project')
     const raw = 'Use this workflow to inspect the workspace. ' + 'More details. '.repeat(25).trim()
     const skillPath = join(cwd, '.agents', 'skills', 'fixture-adopt', 'SKILL.md')
@@ -73,15 +73,15 @@ describe('extension metadata', () => {
     put(join(pluginRoot, '.codex-plugin', 'plugin.json'), JSON.stringify({ description: raw }))
 
     expect(collectUntranslatedDescriptions('codex-test', cwd, 'zh-TW').filter((item) => item === raw)).toEqual([raw])
-    const before = extOverview('codex-test', cwd, true, 'zh-TW')
+    const before = await extOverview('codex-test', cwd, true, 'zh-TW')
     const first = before.skills.find((item) => item.name === 'fixture-adopt')
     expect(first).toMatchObject({ description: raw, insert: '$fixture-adopt' })
     expect(first).not.toHaveProperty('nativeDescriptions')
-    expect(extOverview('codex-test', cwd, false, 'ja').skills.find((item) => item.name === 'fixture-adopt'))
+    expect((await extOverview('codex-test', cwd, false, 'ja')).skills.find((item) => item.name === 'fixture-adopt'))
       .toMatchObject({ translatedDescription: '作業領域を点検', translationSource: 'frontmatter' })
 
     setCachedTranslations('zh-TW', [[raw, '檢查工作區']])
-    const translated = extOverview('codex-test', cwd, false, 'zh-TW')
+    const translated = await extOverview('codex-test', cwd, false, 'zh-TW')
     expect(translated.untranslatedCount).toBe(before.untranslatedCount! - 1)
     expect(translated.hasTranslations).toBe(true)
     expect(translated.plugins.find((item) => item.name === 'same-description')).toMatchObject({
@@ -92,11 +92,11 @@ describe('extension metadata', () => {
     const skills = listSkills('codex-test', cwd, true, 'zh-TW')
     expect(skills.items.find((item) => item.name === 'fixture-adopt')).toMatchObject({ description: edited, insert: '$fixture-adopt' })
     expect(skills.items.find((item) => item.name === 'fixture-adopt')).not.toHaveProperty('translatedDescription')
-    expect(extOverview('codex-test', cwd, false, 'zh-TW').untranslatedCount).toBe(translated.untranslatedCount! + 1)
+    expect((await extOverview('codex-test', cwd, false, 'zh-TW')).untranslatedCount).toBe(translated.untranslatedCount! + 1)
     expect(collectUntranslatedDescriptions('codex-test', cwd, 'zh-TW')).toContain(edited)
   })
 
-  it('prefers author translations to static entries and confines the dictionary to built-in commands', () => {
+  it('prefers author translations to static entries and confines the dictionary to built-in commands', async () => {
     const builtin = join(fixture.home, '.gemini', 'antigravity-cli', 'builtin', 'skills')
     put(join(builtin, 'help', 'SKILL.md'), '---\nname: help\ndescription: Help from the CLI\ndescription_ja: 作者からのヘルプ\n---\n')
     put(join(builtin, 'review', 'SKILL.md'), '---\nname: review\ndescription: Review from the CLI\n---\n')
@@ -116,7 +116,7 @@ describe('extension metadata', () => {
 describe('translation cache', () => {
   const day = 86_400_000
 
-  it('isolates locales, keys by trimmed raw text and debounces timestamp updates', () => {
+  it('isolates locales, keys by trimmed raw text and debounces timestamp updates', async () => {
     vi.useFakeTimers()
     try {
       const now = 120 * day
@@ -141,7 +141,7 @@ describe('translation cache', () => {
     }
   })
 
-  it('prunes expired and least-recently-used entries across locales when atomically saving', () => {
+  it('prunes expired and least-recently-used entries across locales when atomically saving', async () => {
     const path = join(root, 'pruning', 'cache.json')
     const now = 120 * day
     const data: TranslationCacheFile = { version: 1, locales: {

@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto'
+import { promisify } from 'node:util'
+import { gunzip } from 'node:zlib'
 import type { AppInstallRestriction, AppUpdateState } from '@shared/appUpdate'
 import type { CheckpointChoice, CheckpointResult, RewindCheckResult, RewindExecuteResult, TurnCheckpoint } from '@shared/checkpoints'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
-import type { ChatChanges, OpenChats } from '@shared/chat'
+import type { ChatBodyPage, ChatChanges, OpenChats, StoredThread } from '@shared/chat'
 import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceCacheSnapshot, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
 import type { CommitImportRequest, CommitImportResult, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
@@ -46,6 +49,7 @@ import {
   type ThemeState,
   type DeleteThreadResult,
   type ChatEvent,
+  type ActivityDetail,
   type PendingPermissionEntry,
   type ModelList,
   type RunRequest,
@@ -79,6 +83,18 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   const listener = (_e: IpcRendererEvent, payload: T): void => cb(payload)
   ipcRenderer.on(channel, listener)
   return () => ipcRenderer.removeListener(channel, listener)
+}
+
+const decompressChat = promisify(gunzip)
+async function collectChatBody(first: ChatBodyPage): Promise<StoredThread> {
+  const chunks = [Buffer.from(first.bytes)]
+  let cursor = first.cursor
+  while (cursor) {
+    const page: ChatBodyPage = await ipcRenderer.invoke(IPC.chatLoadPage, cursor)
+    chunks.push(Buffer.from(page.bytes))
+    cursor = page.cursor
+  }
+  return JSON.parse((await decompressChat(Buffer.concat(chunks))).toString('utf8')) as StoredThread
 }
 
 const api = {
@@ -129,7 +145,23 @@ const api = {
     onChanged: (cb: (e: { profileId: ProfileId }) => void) => subscribe(IPC.modelsChanged, cb)
   },
   chat: {
-    open: (legacy: string | null, aliasOnly = false): Promise<OpenChats> => ipcRenderer.invoke(IPC.chatStoreOpen, legacy, aliasOnly),
+    open: async (legacy: string | null, aliasOnly = false): Promise<OpenChats> => {
+      const { body, activePosition, ...opened }: OpenChats & { body: ChatBodyPage | null; activePosition: number } =
+        await ipcRenderer.invoke(IPC.chatStoreOpen, legacy, aliasOnly)
+      if (body) opened.threads.splice(activePosition, 0, await collectChatBody(body))
+      return opened
+    },
+    loadThread: async (id: string, full = false): Promise<StoredThread | null> => {
+      const body: ChatBodyPage | null = await ipcRenderer.invoke(IPC.chatLoadThread, id, full)
+      return body ? collectChatBody(body) : null
+    },
+    matchesLegacyBackup: (raw: string): Promise<boolean> =>
+      ipcRenderer.invoke(IPC.chatVerifyLegacyBackup, createHash('sha256').update(raw).digest('hex')),
+    activityDetail: (id: string, messageId: string, index: number): Promise<ActivityDetail | null> =>
+      ipcRenderer.invoke(IPC.chatLoadActivityDetail, id, messageId, index, 'activity'),
+    otherPayload: (id: string, messageId: string, index: number): Promise<string | null> =>
+      ipcRenderer.invoke(IPC.chatLoadActivityDetail, id, messageId, index, 'other'),
+    search: (query: string): Promise<string[]> => ipcRenderer.invoke(IPC.chatSearch, query),
     saveImportBatch: (session: number, revision: number, changes: ChatChanges): Promise<boolean> =>
       ipcRenderer.invoke(IPC.chatStoreSaveImportBatch, session, revision, changes),
     save: (session: number, revision: number, changes: ChatChanges): Promise<boolean> =>

@@ -58,8 +58,11 @@ function subscribeStatus(listener: () => void) {
   return () => statusListeners.delete(listener)
 }
 
-function schedulePersist(delay = 400) {
-  if (persistTimer || saving || !session || !writes.hasChanges) return
+const PERSIST_DELAY = 900
+
+function schedulePersist(delay = PERSIST_DELAY) {
+  if (saving || !session || !writes.hasChanges) return
+  clearPersistTimer()
   persistTimer = setTimeout(persist, delay)
 }
 
@@ -76,12 +79,15 @@ function persist() {
   const attempt = ++revision
   saving = window.agentswitch.chat.save(session, attempt, batch.changes).catch(() => false).then((saved) => {
     if (attempt === revision) {
-      if (saved) batch.acknowledge()
+      if (saved) {
+        batch.acknowledge()
+        evictThreads()
+      }
       setStatus(saved ? 'ready' : 'saveFailed')
     }
   }).finally(() => {
     saving = null
-    schedulePersist(status === 'saveFailed' ? 1500 : 400)
+    schedulePersist(status === 'saveFailed' ? 1500 : PERSIST_DELAY)
   })
 }
 
@@ -111,7 +117,7 @@ export async function persistThreadImport(): Promise<void> {
     throw error
   } finally {
     saving = null
-    schedulePersist(status === 'saveFailed' ? 1500 : 400)
+    schedulePersist(status === 'saveFailed' ? 1500 : PERSIST_DELAY)
   }
 }
 
@@ -148,10 +154,19 @@ export function resolveUnsavedChatClose(discard: boolean) {
 
 window.addEventListener(CHAT_CLOSE_EVENT, (event) => {
   const { detail: resolve } = event as CustomEvent<(decision: ChatCloseDecision) => void>
-  if (typeof resolve !== 'function' || flushPendingChats()) return
+  if (typeof resolve !== 'function' || (!saving && !writes.hasChanges)) return
   event.preventDefault()
-  pendingClose = resolve
-  statusListeners.forEach((listener) => listener())
+  void (async () => {
+    await saving?.catch(() => {})
+    persist()
+    await saving?.catch(() => {})
+    if (flushPendingChats()) {
+      resolve('saved')
+      return
+    }
+    pendingClose = resolve
+    statusListeners.forEach((listener) => listener())
+  })()
 })
 
 // Reloads do not pass through the window's close handler.
@@ -165,10 +180,63 @@ function set(next: ChatState) {
   if (!session) return
   // A history preview only lives while it is on screen.
   if (next.threads.some((t) => t.preview && t.id !== next.activeId)) next = { ...next, threads: next.threads.filter((t) => !t.preview || t.id === next.activeId) }
+  const selectedChanged = state.activeId !== next.activeId
   writes.track(state, next)
   state = next
+  if (selectedChanged && next.activeId) void ensureThreadLoaded(next.activeId).catch(() => {})
+  if (selectedChanged) evictThreads()
   schedulePersist()
   listeners.forEach((l) => l())
+}
+
+const bodyRequests = new Map<string, Promise<Thread | null>>()
+const recentChats = new Map<string, true>()
+
+function evictThreads(): void {
+  const keep = new Set([...recentChats.keys()].slice(-3))
+  if (state.activeId) keep.add(state.activeId)
+  let changed = false
+  const threads = state.threads.map((thread) => {
+    if (keep.has(thread.id) || thread.messageCount !== undefined || thread.preview || thread.activeTurn ||
+        thread.pause || thread.queuedMessages?.length || writes.hasPending(thread.id)) return thread
+    changed = true
+    const { messages, history: _history, historyState: _historyState, suggestedInput: _input, taskSummary: _task, ...fields } = thread
+    return { ...fields, messages: [], messageCount: messages.length }
+  })
+  if (changed) {
+    state = { ...state, threads }
+    listeners.forEach((listener) => listener())
+  }
+}
+
+export async function ensureThreadLoaded(id: string): Promise<Thread | null> {
+  recentChats.delete(id)
+  recentChats.set(id, true)
+  if (recentChats.size > 3) recentChats.delete(recentChats.keys().next().value!)
+  const current = getThread(id)
+  if (!current || current.messageCount === undefined) return current
+  const pending = bodyRequests.get(id)
+  if (pending) return pending
+  const request = window.agentswitch.chat.loadThread(id).then((loaded) => {
+    const summary = getThread(id)
+    if (!summary || summary.messageCount === undefined) return summary
+    if (!loaded) throw new Error(tr('chat.loadFailed'))
+    const { messageCount: _count, queuedMessages: _queue, ...fields } = summary
+    const orphaned = !fields.activeTurn && !!loaded.activeTurn
+    const messages = orphaned ? loaded.messages.map((message): Message => {
+      if (message.role !== 'assistant' || (message.status !== 'streaming' && message.status !== 'queued')) return message
+      return { ...message, status: 'stopped', endedAt: message.endedAt ?? (message.startedAt ? now() : null), thinking: endThinking(message.thinking) }
+    }) : loaded.messages
+    const merged = { ...loaded, ...fields, messages }
+    const thread = restoreChats({ threads: [merged], activeId: id }).state.threads[0] ?? merged
+    writes.reconcileView(thread)
+    state = { ...state, threads: state.threads.map((item) => item === summary ? thread : item) }
+    listeners.forEach((listener) => listener())
+    evictThreads()
+    return thread
+  }).finally(() => bodyRequests.delete(id))
+  bodyRequests.set(id, request)
+  return request
 }
 
 const patchThread = (id: string, fn: (t: Thread) => Thread) => set({ ...state, threads: state.threads.map((t) => (t.id === id ? fn(t) : t)) })
@@ -242,8 +310,8 @@ export function newThread(init: Pick<Thread, 'projectDir' | 'participants' | 'dr
   return t.id
 }
 
-export function continueInNewThread(threadId: string, driver: Thread['driver'], participants: ProfileId[]): void {
-  const source = state.threads.find((t) => t.id === threadId)
+export async function continueInNewThread(threadId: string, driver: Thread['driver'], participants: ProfileId[]): Promise<void> {
+  const source = await fullThreadForExport(threadId)
   if (!source || source.activeTurn) return
   const messages = threadMessages(source).slice()
   newThread({ projectDir: source.projectDir, title: source.title, driver, participants, messages, carriedMessageCount: messages.length })
@@ -256,7 +324,7 @@ export const selectThread = (id: string) => {
     activeId: id,
     ...(hasUnread ? { threads: state.threads.map((t) => (t.id === id ? { ...t, unread: null } : t)) } : {})
   })
-  void syncExternal(id)
+  void ensureThreadLoaded(id).then(() => syncExternal(id)).catch(() => {})
 }
 
 export type TurnFinishedInfo = { threadId: string; title: string; outcome: 'done' | 'error' | 'paused'; background: boolean }
@@ -391,7 +459,8 @@ export async function rewindThread(
 }
 
 export async function deleteThread(id: string, purgeCli = false) {
-  const t = state.threads.find((x) => x.id === id)
+  const current = getThread(id)
+  const t = current?.messageCount === undefined ? current : await ensureThreadLoaded(id)
   if (!t) return null
   drafts.delete(id)
   deletedDrafts.add(id)
@@ -443,7 +512,7 @@ const handoffToNewThread = new Set<string>()
  * there or when a queued send is being checked (the composer gives the draft back).
  */
 export async function send(threadId: string, input: SendInput, confirmBusy?: () => Promise<boolean>): Promise<boolean> {
-  const thread = state.threads.find((t) => t.id === threadId)
+  const thread = await ensureThreadLoaded(threadId)
   if (!thread || gating.get(threadId) === 'direct') return true
   if (gating.get(threadId) === 'queue') return false
   if (thread.activeTurn) {
@@ -719,7 +788,7 @@ function onEvent(e: ChatEvent) {
           case 'usage':
             return { ...m, usage: { ...m.usage, ...ev.usage } }
           case 'other_event':
-            return m.others && m.others.length >= 100 ? m : { ...m, others: [...(m.others ?? []), { kind: ev.kind, payload: ev.payload }] }
+            return m.others && m.others.length >= 16 ? m : { ...m, others: [...(m.others ?? []), { kind: ev.kind, payload: ev.payload }] }
           case 'output':
             return m.outputs.includes(ev.path) ? m : { ...m, outputs: [...m.outputs, ev.path] }
           case 'session':
@@ -1039,10 +1108,34 @@ const folderBase = (p: string | null | undefined): string | null => {
   return name || null
 }
 
+async function fullThreadForExport(id: string): Promise<Thread | null> {
+  const thread = getThread(id)
+  if (!thread) return null
+  if (thread.messageCount !== undefined) return window.agentswitch.chat.loadThread(id, true)
+  if (!thread.messages.some((message) => message.role === 'assistant' &&
+      (message.activity.some((activity) => activity.detailDeferred) || message.others?.some((entry) => entry.payloadLength !== undefined)))) return thread
+  const stored = await window.agentswitch.chat.loadThread(id, true)
+  if (!stored) throw new Error(tr('chat.loadFailed'))
+  const originals = new Map(stored.messages.map((message) => [message.id, message]))
+  return {
+    ...thread,
+    messages: thread.messages.map((message) => {
+      const original = originals.get(message.id)
+      if (message.role !== 'assistant' || original?.role !== 'assistant') return message
+      return {
+        ...message,
+        activity: message.activity.map(({ detailDeferred, ...activity }, i) => detailDeferred
+          ? { ...activity, detail: original.activity[i]?.detail } : activity),
+        others: message.others?.map(({ payloadLength, ...entry }, i) => payloadLength !== undefined ? original.others?.[i] ?? entry : entry) ?? []
+      }
+    })
+  }
+}
+
 /** Collects conversations and their source locations for the main process to archive. */
-function* exportItems(ids: Set<string>, profiles: { id: ProfileId; kind: ProfileKind }[]): Generator<ExportedThread> {
+function* exportItems(ids: Set<string>, profiles: { id: ProfileId; kind: ProfileKind }[], threads = state.threads): Generator<ExportedThread> {
   const kindOf = new Map(profiles.map((p) => [p.id, p.kind]))
-  for (const th of state.threads) {
+  for (const th of threads) {
     if (th.preview || !ids.has(th.id)) continue
     // Bake imported history messages into `messages` so nothing is lost on another machine.
     const merged = threadMessages(th)
@@ -1089,8 +1182,11 @@ export async function buildThreadBundleAsync(
   ids: Set<string>, profiles: { id: ProfileId; kind: ProfileKind }[]
 ): Promise<ThreadBundle> {
   const bundle: ThreadBundle = { format: LEGACY_BUNDLE_FORMAT, version: 1, exportedAt: Date.now(), threads: [] }
-  for (const item of exportItems(ids, profiles)) {
-    bundle.threads.push(item)
+  for (const summary of state.threads) {
+    if (summary.preview || !ids.has(summary.id)) continue
+    const thread = await fullThreadForExport(summary.id)
+    if (!thread) throw new Error(tr('chat.loadFailed'))
+    bundle.threads.push(...exportItems(ids, profiles, [thread]))
     if (bundle.threads.length % 15 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   return bundle
@@ -1411,11 +1507,29 @@ window.addEventListener('focus', () => {
 async function initializeChats() {
   try {
     const api = window.agentswitch.chat
-    const loaded = await openChats(localStorage, api.open)
+    const loaded = await openChats(localStorage, api.open, api.matchesLegacyBackup)
+    const background = loaded.threads.filter((thread) => thread.messageCount !== undefined && thread.activeTurn)
+    if (background.length) {
+      const live = new Set((await api.active().catch(() => [])).map(({ threadId }) => threadId))
+      for (const summary of background) {
+        const index = loaded.threads.indexOf(summary)
+        if (live.has(summary.id)) {
+          const body = await api.loadThread(summary.id)
+          if (body) loaded.threads[index] = body
+        } else {
+          // Old interrupted turns are settled in the view when opened, without reading their body at startup.
+          loaded.threads[index] = {
+            ...summary, activeTurn: null, pause: null,
+            ...(summary.queuedMessages?.length ? { queueHold: summary.queueHold ?? 'manual' } : {})
+          }
+        }
+      }
+    }
     const { state: restored, viewedOnly } = restoreChats(loaded)
 
     state = { threads: loaded.threads, activeId: loaded.activeId }
     session = loaded.session
+    if (restored.activeId) recentChats.set(restored.activeId, true)
     set(restored)
     for (const thread of viewedOnly) {
       void api.deleteThread({ threadId: thread.id, projectDir: null, turnIds: [], purgeCli: false }).catch(() => {})

@@ -10,11 +10,12 @@ interface SidebarGroupOptions {
   expandedProjects: ReadonlySet<string>
   collapsedProjects: ReadonlySet<string>
   query: string
+  bodyMatches?: ReadonlySet<string>
 }
 
 export function getSidebarGroups<T extends SidebarThread>(
   threads: readonly T[],
-  { activeThreadId, expandedProjects, collapsedProjects, query }: SidebarGroupOptions
+  { activeThreadId, expandedProjects, collapsedProjects, query, bodyMatches }: SidebarGroupOptions
 ) {
   const q = query.trim().toLowerCase()
   const byProject = new Map<string, T[]>()
@@ -24,7 +25,7 @@ export function getSidebarGroups<T extends SidebarThread>(
   for (const thread of [...threads].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)) {
     if (thread.preview) continue
     const dir = thread.projectDir ?? ''
-    if (q && !thread.title.toLowerCase().includes(q) && !dir.toLowerCase().includes(q)) continue
+    if (q && !thread.title.toLowerCase().includes(q) && !dir.toLowerCase().includes(q) && !bodyMatches?.has(thread.id)) continue
     if (thread.archived) {
       archivedThreads.push(thread)
       continue
@@ -53,7 +54,7 @@ export function getSidebarGroups<T extends SidebarThread>(
 }
 
 export function getTimeGroupedThreads<T extends Omit<SidebarThread, 'projectDir'>>(
-  threads: readonly T[], query: string, now: number
+  threads: readonly T[], query: string, now: number, bodyMatches?: ReadonlySet<string>
 ) {
   const q = query.trim().toLowerCase()
   const today = new Date(now)
@@ -61,7 +62,7 @@ export function getTimeGroupedThreads<T extends Omit<SidebarThread, 'projectDir'
   const yesterday = new Date(today)
   yesterday.setDate(yesterday.getDate() - 1)
   const groups: Record<'today' | 'yesterday' | 'earlier', T[]> = { today: [], yesterday: [], earlier: [] }
-  const matching = threads.filter((thread) => !thread.archived && !thread.preview && thread.title.toLowerCase().includes(q))
+  const matching = threads.filter((thread) => !thread.archived && !thread.preview && (thread.title.toLowerCase().includes(q) || bodyMatches?.has(thread.id)))
   matching.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
   for (const thread of matching) {
     const group = thread.updatedAt >= today.getTime() ? 'today'

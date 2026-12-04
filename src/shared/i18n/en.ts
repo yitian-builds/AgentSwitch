@@ -724,6 +724,7 @@ export const en: Dict = {
   'md.clickZoom': 'Click to enlarge',
   'md.imageBroken': 'Image cannot be previewed',
 
+  'chat.loadEarlier': 'Load earlier messages ({n} remaining)',
   'chat.loading': 'Opening chats…',
   'chat.loadFailed': 'Couldn’t open your chats. Try reopening the app.',
   'chat.closeTitle': 'Unsaved chat changes',

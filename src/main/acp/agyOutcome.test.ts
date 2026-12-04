@@ -35,24 +35,24 @@ describe('agy turn outcome', () => {
 
   afterEach(() => rmSync(home, { recursive: true, force: true }))
 
-  it('ignores absent databases and invalid session IDs', () => {
-    expect(reader().checkpoint()).toBe(-1)
-    expect(reader().after(-1)).toBeNull()
-    expect(agyOutcomeReader(cfg, '../bad', log).checkpoint()).toBeNull()
+  it('ignores absent databases and invalid session IDs', async () => {
+    expect(await reader().checkpoint()).toBe(-1)
+    expect(await reader().after(-1)).toBeNull()
+    expect(await agyOutcomeReader(cfg, '../bad', log).checkpoint()).toBeNull()
     expect(log).not.toHaveBeenCalled()
   })
 
-  it('only considers the last step added after the checkpoint', () => {
+  it('only considers the last step added after the checkpoint', async () => {
     const db = createDb()
     try {
       const add = db.prepare('insert into steps values (?, ?, ?)')
       add.run(5, 17, Buffer.from('RESOURCE_EXHAUSTED'))
-      const baseline = reader().checkpoint()
+      const baseline = await reader().checkpoint()
       expect(baseline).toBe(5)
-      expect(reader().after(baseline)).toBeNull()
+      expect(await reader().after(baseline)).toBeNull()
       add.run(6, 17, Buffer.from('RESOURCE_EXHAUSTED'))
       add.run(7, 15, Buffer.from('normal response'))
-      expect(reader().after(baseline)).toBeNull()
+      expect(await reader().after(baseline)).toBeNull()
     } finally {
       db.close()
     }
@@ -62,24 +62,24 @@ describe('agy turn outcome', () => {
     ['\0Error 429, Message: Too many requests, Status: RESOURCE_EXHAUSTED\x03 reason:QUOTA_EXHAUSTED quotaResetDelay:2m3.5s', 'Quota resets in about 124 seconds.', 123_500],
     ['RESOURCE_EXHAUSTED (code 403): capacity exceeded\nretryDelay:2500ms', 'Retry in about 3 seconds.', 2500],
     ['HTTP 429 reason:QUOTA_EXHAUSTED quotaResetTimeStamp:2026-11-23T17:00:00Z', 'Quota resets at 2026-11-23T17:00:00.000Z.', 3600_000]
-  ])('classifies quota failures and includes timing data', (payload, hint, delay) => {
+  ])('classifies quota failures and includes timing data', async (payload, hint, delay) => {
     const now = Date.parse('2026-11-23T16:00:00Z')
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
     const db = createDb()
     try {
       db.prepare('insert into steps values (?, ?, ?)').run(0, 17, Buffer.from(payload))
-      expect(reader().after(-1)).toEqual({ error: expect.stringContaining(hint), rateLimited: true, resetAt: now + delay })
+      expect(await reader().after(-1)).toEqual({ error: expect.stringContaining(hint), rateLimited: true, resetAt: now + delay })
     } finally {
       db.close()
       clock.mockRestore()
     }
   })
 
-  it.each(['thinking.signature: Field required', 'Invalid `signature` in `thinking` block'])('reports unrecoverable thinking history', (payload) => {
+  it.each(['thinking.signature: Field required', 'Invalid `signature` in `thinking` block'])('reports unrecoverable thinking history', async (payload) => {
     const db = createDb()
     try {
       db.prepare('insert into steps values (?, ?, ?)').run(0, 17, Buffer.from(payload))
-      expect(reader().after(-1)).toEqual({ error: expect.stringContaining('Start a new conversation'), rateLimited: false })
+      expect(await reader().after(-1)).toEqual({ error: expect.stringContaining('Start a new conversation'), rateLimited: false })
     } finally {
       db.close()
     }

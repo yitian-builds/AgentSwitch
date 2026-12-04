@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { copyFile, mkdir, open, readdir, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { AgentEvent, AutoApprove, ProfileConfig, QuotaWindow, ResolvedRunAttachment, StepRef, Usage } from '@shared/types'
 import { activeQuotaLimitResetAt, parseRateLimitTimestamp, readRateLimitResetAt } from '@shared/rateLimit'
@@ -17,7 +18,7 @@ import { reasonixRedactor } from './reasonix'
 import { threadHistoryArgs, type ThreadHistoryConfig } from './threadHistoryConfig'
 import { isThreadHistoryToolName } from './threadHistoryTools'
 import { prepareAdapterPrompt, promptIncludesPath } from './attachmentInline'
-import { agyTurnUsage, claudeCostBefore, codexTotalsBefore, codexTurnUsage, estimateTextTokens, MessageUsage, runCost, type AgyTotals } from './usageDelta'
+import { agyTurnUsage, claudeCostBeforeAsync, codexTotalsBeforeAsync, codexTurnUsage, estimateTextTokens, MessageUsage, runCost, type AgyTotals, type CodexTotals } from './usageDelta'
 
 export { codexDefaultModel, readCodexConfig } from './models'
 
@@ -88,9 +89,11 @@ interface Adapter {
   args: string[]
   /** Prompt fed through stdin (claude, codex) or already in args (agy). */
   stdin: string | null
+  /** Optional async pre-spawn preparation (e.g. reading baseline usage from prior session logs). */
+  prepare?: () => Promise<void>
   onLine: (obj: any, emit: Emit) => void
   /** Called once after exit (e.g. codex image collection). */
-  finish?: (emit: Emit) => void
+  finish?: (emit: Emit) => void | Promise<void>
   sessionId: () => string | null
   model: () => string | null
   /** Final result as reported by the CLI's own "done" event; null if it never arrived. */
@@ -196,7 +199,7 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now()): Adapter {
   /** Context size of the latest API request (result.usage sums all requests of the turn). */
   let lastContext = 0
   // total_cost_usd is the resumed session's running total: remember where this run starts
-  const costBefore = claudeCostBefore(claudeConfigDir(s.cfg), s.resume)
+  let costBefore: number | null = null
   /** Per-message usage, reported instead when the run ends without its `result` (stopped / killed). */
   const streamed = new MessageUsage()
   let streamMsg: string | null = null
@@ -269,6 +272,9 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now()): Adapter {
   return {
     args,
     stdin: prepareAdapterPrompt(s),
+    prepare: async () => {
+      costBefore = await claudeCostBeforeAsync(claudeConfigDir(s.cfg), s.resume)
+    },
     sessionId: () => session,
     model: () => resolveRunModel(s.cfg, model, s.model),
     result: () => result,
@@ -546,19 +552,19 @@ export function claudeResult(name: string, input: Record<string, any>, a: Extrac
 // ---- codex ---------------------------------------------------------------------------------
 
 /** The rollout log of a codex session: sessions/YYYY/MM/DD/rollout-…-<id>.jsonl (newest days first). */
-function codexRollout(codexHome: string, session: string): string | null {
+async function codexRolloutAsync(codexHome: string, session: string): Promise<string | null> {
   const root = join(codexHome, 'sessions')
-  const desc = (dir: string) => {
+  const desc = async (dir: string): Promise<string[]> => {
     try {
-      return readdirSync(dir).sort().reverse()
+      return (await readdir(dir)).sort().reverse()
     } catch {
       return []
     }
   }
-  for (const y of desc(root))
-    for (const m of desc(join(root, y)))
-      for (const d of desc(join(root, y, m))) {
-        const f = desc(join(root, y, m, d)).find((n) => n.endsWith(`${session}.jsonl`))
+  for (const y of await desc(root))
+    for (const m of await desc(join(root, y)))
+      for (const d of await desc(join(root, y, m))) {
+        const f = (await desc(join(root, y, m, d))).find((n) => n.endsWith(`${session}.jsonl`))
         if (f) return join(root, y, m, d, f)
       }
   return null
@@ -568,17 +574,18 @@ function codexRollout(codexHome: string, session: string): string | null {
  * Context of the session's last request and the model's window, from the last `token_count`
  * event of the rollout log (only its tail is read).
  */
-function codexContext(codexHome: string, session: string): { context: number; window: number | undefined } | null {
-  const file = codexRollout(codexHome, session)
+async function codexContextAsync(codexHome: string, session: string): Promise<{ context: number; window: number | undefined } | null> {
+  const file = await codexRolloutAsync(codexHome, session)
   if (!file) return null
-  let fd: number | null = null
+  let handle: Awaited<ReturnType<typeof open>> | null = null
   try {
-    const size = statSync(file).size
+    handle = await open(file, 'r')
+    const size = (await handle.stat()).size
     const len = Math.min(size, 512 * 1024)
+    if (len <= 0) return null
     const buf = Buffer.alloc(len)
-    fd = openSync(file, 'r')
-    readSync(fd, buf, 0, len, size - len)
-    const lines = buf.toString('utf8').split('\n')
+    const { bytesRead } = await handle.read(buf, 0, len, size - len)
+    const lines = buf.subarray(0, bytesRead).toString('utf8').split('\n')
     for (let i = lines.length - 1; i >= 0; i--) {
       if (!lines[i].includes('"token_count"')) continue
       try {
@@ -595,7 +602,7 @@ function codexContext(codexHome: string, session: string): { context: number; wi
   } catch {
     /* no log, unreadable */
   } finally {
-    if (fd !== null) closeSync(fd)
+    if (handle) await handle.close().catch(() => {})
   }
   return null
 }
@@ -651,19 +658,19 @@ export function codexRolloutEventModel(event: any): string | null {
   return joinSpec(model, effort)
 }
 
-/** Read backwards so busy rollouts do not require loading their full contents into memory. */
-function codexRolloutModel(path: string | null, from: number, resumed: boolean): string | null {
+/** Read backwards asynchronously so busy rollouts never stall the main event loop. */
+async function codexRolloutModelAsync(path: string | null, from: number, resumed: boolean): Promise<string | null> {
   if (!path) return null
-  let fd: number | null = null
+  let handle: Awaited<ReturnType<typeof open>> | null = null
   try {
-    fd = openSync(path, 'r')
-    let end = statSync(path).size
+    handle = await open(path, 'r')
+    let end = (await handle.stat()).size
     let rest = Buffer.alloc(0)
     while (end > from) {
       const start = Math.max(from, end - 128 * 1024)
       const chunk = Buffer.alloc(end - start)
-      readSync(fd, chunk, 0, chunk.length, start)
-      const data = Buffer.concat([chunk, rest])
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, start)
+      const data = Buffer.concat([chunk.subarray(0, bytesRead), rest])
       const partial = start > from
       const firstBreak = partial ? data.indexOf(10) : -1
       rest = partial && firstBreak < 0 ? data : Buffer.from(data.subarray(0, firstBreak + 1))
@@ -685,7 +692,7 @@ function codexRolloutModel(path: string | null, from: number, resumed: boolean):
   } catch {
     // The CLI may exit before creating a rollout.
   } finally {
-    if (fd !== null) closeSync(fd)
+    if (handle) await handle.close().catch(() => {})
   }
   return null
 }
@@ -705,17 +712,13 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number): 
   let thoughtSoFar = ''
   const own = s.cfg.autoApprove === 'cli' ? codexTopKeys(codexHome) : new Set<string>()
   // `exec resume` reports the session's running totals: remember where this turn starts
-  const resumedRollout = s.resume ? codexRollout(codexHome, s.resume) : null
-  const totalsBefore = codexTotalsBefore(resumedRollout)
+  let resumedRollout: string | null = null
+  let totalsBefore: CodexTotals | null = null
   let rolloutStart = 0
-  try {
-    if (resumedRollout) rolloutStart = statSync(resumedRollout).size
-  } catch {
-    // An unavailable rollout should not prevent the run.
-  }
   let reported = false
   let turnStartAt = startedAt
   let turnIndex = 0
+  const pendingReqs: { usage: Usage; startedAt: number; endedAt: number; turnIndex: number; rawUsage: unknown }[] = []
   const policy =
     s.cfg.autoApprove === 'full'
       ? ['-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"']
@@ -824,17 +827,28 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number): 
       if (cur.model) model = joinSpec(cur.model, found.effort) ?? model
     }
   }
-  const useRolloutModel = (): void => {
+  const useRolloutModelAsync = async (): Promise<void> => {
     if (streamModel || !session) return
-    const path = codexRollout(codexHome, session)
-    const reported = codexRolloutModel(path, path === resumedRollout ? rolloutStart : 0, session === s.resume)
-    if (!reported) return
-    const spec = splitSpec(reported, 'codex')
+    const path = await codexRolloutAsync(codexHome, session)
+    const foundModel = await codexRolloutModelAsync(path, path === resumedRollout ? rolloutStart : 0, session === s.resume)
+    if (!foundModel) return
+    const spec = splitSpec(foundModel, 'codex')
     model = joinSpec(spec.model, spec.effort ?? splitSpec(model, 'codex').effort) ?? model
   }
   return {
     args,
     stdin: full(s),
+    prepare: async () => {
+      if (!s.resume) return
+      resumedRollout = await codexRolloutAsync(codexHome, s.resume)
+      if (!resumedRollout) return
+      totalsBefore = await codexTotalsBeforeAsync(resumedRollout)
+      try {
+        rolloutStart = (await stat(resumedRollout)).size
+      } catch {
+        // An unavailable rollout should not prevent the run.
+      }
+    },
     sessionId: () => session,
     model: () => model,
     result: () => result,
@@ -858,22 +872,16 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number): 
           itemEvent('completed', d.item, emit)
           break
         case 'turn.completed': {
-          useRolloutModel()
           reported = true
           const turnUsage = codexTurnUsage(d.usage ?? {}, totalsBefore)
           emit({ t: 'usage', usage: turnUsage })
           turnIndex++
-          emit({
-            t: 'request_usage',
-            model,
-            usage: turnUsage,
-            startedAt: turnStartAt,
-            firstTokenAt: null,
-            endedAt: Date.now(),
-            streaming: false,
-            turnIndex,
-            rawUsage: d.usage
-          })
+          const req = { usage: turnUsage, startedAt: turnStartAt, endedAt: Date.now(), turnIndex, rawUsage: d.usage }
+          if (streamModel || !session) {
+            emit({ t: 'request_usage', model, ...req, firstTokenAt: null, streaming: false })
+          } else {
+            pendingReqs.push(req)
+          }
           result = { ok: true, error: null }
           break
         }
@@ -889,27 +897,36 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number): 
       }
     },
     // Built-in image generation lands in $CODEX_HOME/generated_images/<thread>/: copy new files into the project.
-    finish: (emit) => {
+    finish: async (emit) => {
       if (!session) return
+      await useRolloutModelAsync()
+      for (const req of pendingReqs) {
+        emit({ t: 'request_usage', model, ...req, firstTokenAt: null, streaming: false })
+      }
+      pendingReqs.length = 0
       // stopped / failed turn (no turn.completed): the rollout still has the running totals
       if (!reported) {
-        useRolloutModel()
-        const after = codexTotalsBefore(codexRollout(codexHome, session))
+        const after = await codexTotalsBeforeAsync(await codexRolloutAsync(codexHome, session))
         const u = after ? codexTurnUsage(after, totalsBefore) : null
         if (u && (u.input || u.output || u.cacheRead)) emit({ t: 'usage', usage: u })
       }
       // `exec --json` only reports the turn's summed usage; the session log has the last request
-      const ctx = codexContext(codexHome, session)
+      const ctx = await codexContextAsync(codexHome, session)
       if (ctx) emit({ t: 'usage', usage: { context: ctx.context, contextWindow: ctx.window } })
       const dir = join(codexHome, 'generated_images', session)
-      if (!existsSync(dir)) return
-      for (const f of readdirSync(dir)) {
+      let files: string[]
+      try {
+        files = await readdir(dir)
+      } catch {
+        return
+      }
+      for (const f of files) {
         const src = join(dir, f)
         try {
-          if (!IMAGE_RE.test(f) || statSync(src).mtimeMs < startedAt - 1000) continue
-          mkdirSync(s.outDir, { recursive: true })
+          if (!IMAGE_RE.test(f) || (await stat(src)).mtimeMs < startedAt - 1000) continue
+          await mkdir(s.outDir, { recursive: true })
           const dst = join(s.outDir, basename(f))
-          copyFileSync(src, dst)
+          await copyFile(src, dst)
           emit({ t: 'activity', type: 'write', target: dst, status: 'done', detail: { tool: 'image_generation' } })
           emit({ t: 'output', path: dst })
         } catch {
@@ -925,13 +942,13 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number): 
 export function agyAdapter(s: RunSpec, home = agyHome(s.cfg), runStartedAt = Date.now()): Adapter {
   let session: string | null = s.resume
   /** The conversation's totals before this run (`result.usage` is the conversation's running total); null: unknown. */
-  const totalsBefore: AgyTotals | null = s.resume ? readAgyConversationTotals(s.cfg, s.resume, home) : { input: 0, output: 0, cacheRead: 0, reasoning: 0 }
-  const generationStart = s.resume ? readAgyGenerationCheckpoint(s.cfg, s.resume, home) : -1
+  let totalsBefore: AgyTotals | null = s.resume ? null : { input: 0, output: 0, cacheRead: 0, reasoning: 0 }
+  let generationStart = -1
   let model: string | null = null
   let sessionModel: string | null = null
   const pending: Extract<AgentEvent, { t: 'request_usage' }>[] = []
-  const resolvedModel = () => resolveRunModel(s.cfg, model ?? sessionModel
-    ?? (session ? readAgyLatestModel(s.cfg, session, home, session === s.resume ? generationStart : -1) : null), s.model)
+  let databaseModel: string | null = null
+  const resolvedModel = () => resolveRunModel(s.cfg, model ?? sessionModel ?? databaseModel, s.model)
   const flushRequests = (emit: Emit): void => {
     if (!pending.length) return
     const fallback = resolvedModel()
@@ -967,16 +984,26 @@ export function agyAdapter(s: RunSpec, home = agyHome(s.cfg), runStartedAt = Dat
   return {
     args,
     stdin: null,
+    prepare: async () => {
+      if (!s.resume) return
+      [totalsBefore, generationStart] = await Promise.all([
+        readAgyConversationTotals(s.cfg, s.resume, home),
+        readAgyGenerationCheckpoint(s.cfg, s.resume, home)
+      ])
+    },
     sessionId: () => session,
     model: resolvedModel,
     result: () => result,
     // no result event (stopped, killed): the finished steps' own usage; also pick up agy's native title
-    finish: (emit) => {
+    finish: async (emit) => {
+      if (session && !model && !sessionModel) {
+        databaseModel = await readAgyLatestModel(s.cfg, session, home, session === s.resume ? generationStart : -1)
+      }
       flushRequests(emit)
       const steps = result ? null : stepTotal()
       if (steps) emit({ t: 'usage', usage: { ...steps, context: lastContext || undefined } })
       if (session) {
-        const title = readAgyConversationTitle(s.cfg, session, home)
+        const title = await readAgyConversationTitle(s.cfg, session, home)
         if (title) emit({ t: 'title', title })
       }
     },
@@ -1071,7 +1098,7 @@ export function agyAdapter(s: RunSpec, home = agyHome(s.cfg), runStartedAt = Dat
           emit({ t: 'usage', usage: { ...agyTurnUsage(r.usage ?? {}, totalsBefore, stepTotal()), context: lastContext || undefined } })
           session = r.conversation_id ?? d.conversation_id ?? session
           model = cleanModelName(r.model) ?? cleanModelName(r.usage?.model) ?? cleanModelName(d.model) ?? model
-          flushRequests(emit)
+          if (model || sessionModel || !session) flushRequests(emit)
           result = r.status === 'SUCCESS' ? { ok: true, error: null } : { ok: false, error: String(r.error?.message ?? r.error ?? r.status ?? 'error') }
           if (result.error) emitLimitError(emit, result.error, r, r.error?.code ?? r.code)
           break
@@ -1459,10 +1486,13 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
   }
 
   const done = new Promise<RunResult>((resolve) => {
-    const finish = (ok: boolean, error: string | null): void => {
+    let finished = false
+    const finish = async (ok: boolean, error: string | null): Promise<void> => {
+      if (finished) return
+      finished = true
       if (killTimer) clearTimeout(killTimer)
       try {
-        adapter.finish?.(wrapped)
+        await adapter.finish?.(wrapped)
       } catch (e) {
         onLog(redact(`[finish] ${String(e)}\n`))
       }
@@ -1475,77 +1505,103 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
       if (error && (cfg.apiKey || reasonix) && isInvalidKeyError(error)) error = `${error}\n${t('apikey.checkKey')}`
       resolve({ ok: ok && !stopped, stopped, text: '', sessionId: adapter.sessionId(), model: resolveRunModel(cfg, adapter.model(), spec.model), error: stopped ? null : error, rateLimited })
     }
-    if (!bin) return finish(false, t('main.cliNotInstalled', { kind: cfg.kind }))
-    if (kiro && cfg.apiKey && !env.KIRO_API_KEY) return finish(false, t('main.kiroNoKey'))
-    if (reasonix && !cfg.imported && !managedHome) return finish(false, t('reasonix.noKey'))
+    if (!bin) { void finish(false, t('main.cliNotInstalled', { kind: cfg.kind })); return }
+    if (kiro && cfg.apiKey && !env.KIRO_API_KEY) { void finish(false, t('main.kiroNoKey')); return }
+    if (reasonix && !cfg.imported && !managedHome) { void finish(false, t('reasonix.noKey')); return }
 
-    onLog(redact(`\n── ${cfg.name} · ${spec.model ?? t('wb.defaultModel')} · cwd ${spec.cwd}\n$ ${bin} ${adapter.args.map((a) => (a.length > 80 ? JSON.stringify(a.slice(0, 80) + '…') : JSON.stringify(a))).join(' ')}\n`))
-    try {
-      // detached: own process group, so stop() can take down the CLI's children too
-      child = spawn(bin, adapter.args, { cwd: spec.cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
-    } catch (e) {
-      return finish(false, e instanceof Error ? e.message : String(e))
-    }
-    let out = ''
-    let errTail = ''
-    child.stdout!.setEncoding('utf8')
-    child.stderr!.setEncoding('utf8')
-    const handleLine = (raw: string): void => {
-      const line = raw.trim()
-      if (!line) return
-      if (!line.startsWith('{')) {
-        // Plain-text stdout can carry a CLI warning.
-        wrapped({ t: 'other_event', kind: 'stdout', payload: capText(redact(line), 4096) })
+    const startChild = (): void => {
+      if (stopped) { void finish(false, null); return }
+      onLog(redact(`\n── ${cfg.name} · ${spec.model ?? t('wb.defaultModel')} · cwd ${spec.cwd}\n$ ${bin} ${adapter.args.map((a) => (a.length > 80 ? JSON.stringify(a.slice(0, 80) + '…') : JSON.stringify(a))).join(' ')}\n`))
+      try {
+        // detached: own process group, so stop() can take down the CLI's children too
+        child = spawn(bin, adapter.args, { cwd: spec.cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
+      } catch (e) {
+        void finish(false, e instanceof Error ? e.message : String(e))
         return
       }
-      let obj: unknown
-      try {
-        obj = JSON.parse(line)
-      } catch (e) {
-        onLog(redact(`[parse] ${String(e)}\n`))
-        wrapped({ t: 'other_event', kind: 'unparsed', payload: capText(redact(line), 4096) })
-        return
+      const maxLineChars = 16 * 1024 * 1024
+      let out = ''
+      let discardingLine = false
+      let errTail = ''
+      child.stdout!.setEncoding('utf8')
+      child.stderr!.setEncoding('utf8')
+      const handleLine = (raw: string): void => {
+        const line = raw.trim()
+        if (!line) return
+        if (!line.startsWith('{')) {
+          // Plain-text stdout can carry a CLI warning.
+          wrapped({ t: 'other_event', kind: 'stdout', payload: capText(redact(line), 4096) })
+          return
+        }
+        let obj: unknown
+        try {
+          obj = JSON.parse(line)
+        } catch (e) {
+          onLog(redact(`[parse] ${String(e)}\n`))
+          wrapped({ t: 'other_event', kind: 'unparsed', payload: capText(redact(line), 4096) })
+          return
+        }
+        try {
+          adapter.onLine(reasonix ? redactReasonixPayload(obj, redact) : obj, wrapped)
+        } catch (e) {
+          onLog(redact(`[adapter] ${String(e)}\n`))
+          wrapped({ t: 'other_event', kind: 'adapter-error', payload: capText(`${redact(String(e))}\n${redact(line)}`, 4096) })
+        }
       }
-      try {
-        adapter.onLine(reasonix ? redactReasonixPayload(obj, redact) : obj, wrapped)
-      } catch (e) {
-        onLog(redact(`[adapter] ${String(e)}\n`))
-        wrapped({ t: 'other_event', kind: 'adapter-error', payload: capText(`${redact(String(e))}\n${redact(line)}`, 4096) })
-      }
+      child.stdout!.on('data', (chunk: string) => {
+        // Reasonix may include credentials in provider diagnostics.
+        if (!reasonix && !kiro) onLog(chunk)
+        let start = 0
+        while (start < chunk.length) {
+          const newline = chunk.indexOf('\n', start)
+          const end = newline < 0 ? chunk.length : newline
+          if (!discardingLine) {
+            if (out.length + end - start <= maxLineChars) {
+              out += chunk.slice(start, end)
+              if (newline >= 0) handleLine(out)
+            } else {
+              onLog('[stdout] skipped a line exceeding the buffer limit\n')
+              discardingLine = true
+            }
+          }
+          if (newline < 0) {
+            if (discardingLine) out = ''
+            break
+          }
+          out = ''
+          discardingLine = false
+          start = newline + 1
+        }
+      })
+      child.stderr!.on('data', (chunk: string) => {
+        if (!reasonix && !kiro) onLog(chunk)
+        // Claude Code warns on stderr about every third-party model id; that's not an error.
+        const kept = cfg.apiKey ? chunk.split('\n').filter((l) => !isClaudeModelWarning(l)).join('\n') : chunk
+        errTail = (errTail + kept).slice(kiro ? -65536 : -4000)
+        if (!rateLimited || readRateLimitResetAt(null, kept)) {
+          const line = errTail.split(/\r?\n/).at(-1) ?? ''
+          if (RATE_LIMIT_RE.test(kept) || RATE_LIMIT_RE.test(line)) emitLimitError(wrapped, redact(RATE_LIMIT_RE.test(kept) ? kept : line))
+        }
+      })
+      child.on('error', (e) => void finish(false, e.message))
+      child.on('close', (code, signal) => {
+        if ((reasonix || kiro) && out.trim()) handleLine(out)
+        onLog(`── exited (code ${code}${signal ? `, ${signal}` : ''})\n`)
+        const r = adapter.result()
+        if (r && (!kiro || !r.ok || code === 0)) { void finish(r.ok, r.error); return }
+        const lastErr = errTail.trim().split('\n').filter(Boolean).pop() ?? null
+        void finish(code === 0, code === 0 ? null : lastErr ?? t('main.exitCode', { code: String(code) }))
+      })
+      child.stdin!.on('error', () => {})
+      if (adapter.stdin !== null) child.stdin!.end(adapter.stdin)
+      else child.stdin!.end()
     }
-    child.stdout!.on('data', (chunk: string) => {
-      // Reasonix may include credentials in provider diagnostics.
-      if (!reasonix && !kiro) onLog(chunk)
-      out += chunk
-      let nl: number
-      while ((nl = out.indexOf('\n')) >= 0) {
-        const line = out.slice(0, nl)
-        out = out.slice(nl + 1)
-        handleLine(line)
-      }
-    })
-    child.stderr!.on('data', (chunk: string) => {
-      if (!reasonix && !kiro) onLog(chunk)
-      // Claude Code warns on stderr about every third-party model id; that's not an error.
-      const kept = cfg.apiKey ? chunk.split('\n').filter((l) => !isClaudeModelWarning(l)).join('\n') : chunk
-      errTail = (errTail + kept).slice(kiro ? -65536 : -4000)
-      if (!rateLimited || readRateLimitResetAt(null, kept)) {
-        const line = errTail.split(/\r?\n/).at(-1) ?? ''
-        if (RATE_LIMIT_RE.test(kept) || RATE_LIMIT_RE.test(line)) emitLimitError(wrapped, redact(RATE_LIMIT_RE.test(kept) ? kept : line))
-      }
-    })
-    child.on('error', (e) => finish(false, e.message))
-    child.on('close', (code, signal) => {
-      if ((reasonix || kiro) && out.trim()) handleLine(out)
-      onLog(`── exited (code ${code}${signal ? `, ${signal}` : ''})\n`)
-      const r = adapter.result()
-      if (r && (!kiro || !r.ok || code === 0)) return finish(r.ok, r.error)
-      const lastErr = errTail.trim().split('\n').filter(Boolean).pop() ?? null
-      finish(code === 0, code === 0 ? null : lastErr ?? t('main.exitCode', { code: String(code) }))
-    })
-    child.stdin!.on('error', () => {})
-    if (adapter.stdin !== null) child.stdin!.end(adapter.stdin)
-    else child.stdin!.end()
+
+    if (adapter.prepare) {
+      void adapter.prepare().catch(() => {}).finally(startChild)
+    } else {
+      startChild()
+    }
   })
 
   const kill = (force = false): void => {

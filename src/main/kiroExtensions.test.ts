@@ -21,7 +21,7 @@ function write(path: string, content: string): void {
 }
 
 describe('Kiro extension discovery', () => {
-  it('lists workspace and KIRO_HOME entries in each of the five capability categories', () => {
+  it('lists workspace and KIRO_HOME entries in each of the five capability categories', async () => {
     const project = join(fixture.root, 'project')
     const local = join(project, '.kiro')
     for (const [root, prefix] of [[fixture.kiroHome, 'global'], [local, 'project']]) {
@@ -35,7 +35,7 @@ describe('Kiro extension discovery', () => {
     write(join(local, 'agents', 'helper.md'), '---\nname: helper\n---\n# Helper')
     write(join(local, 'hooks', 'lint.json'), '{"hooks":[{"name":"lint","trigger":"PostToolUse","action":{"type":"command","command":"npm run lint"}}]}')
     write(join(fixture.kiroHome, 'hooks', 'legacy.kiro.hook'), '{"name":"legacy","when":{"type":"agentStop"},"then":{"type":"runCommand","command":"date"}}')
-    const result = extOverview('kiro-test', project, true)
+    const result = await extOverview('kiro-test', project, true)
     expect(result).toMatchObject({
       mcp: expect.arrayContaining([
         expect.objectContaining({ name: 'global', source: 'global', envKeys: ['KIRO_API_KEY'] }),

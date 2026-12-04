@@ -258,7 +258,7 @@ describe('Codex rollout model IDs', () => {
     } }
   })
 
-  it('reads the latest current-turn model when a resumed stream omits it', () => {
+  it('reads the latest current-turn model when a resumed stream omits it', async () => {
     const cfg = makeCodexProfile({ defaultModel: 'saved-selection' })
     const session = 'fixture-resume'
     const dir = join(cfg.configDir, 'sessions/2026/11/26')
@@ -267,9 +267,11 @@ describe('Codex rollout model IDs', () => {
     const old = context('old-model', new Date(Date.parse(timestamp) - 60_000).toISOString())
     writeFileSync(file, JSON.stringify(old) + '\n')
     const adapter = codexAdapter({ ...makeRunSpec(cfg), resume: session }, cfg.configDir, Date.parse(timestamp))
+    await adapter.prepare?.()
     writeFileSync(file, [old, context('openai/new-codex-id'), { type: 'message', text: 'x'.repeat(180_000) }].map((d) => JSON.stringify(d)).join('\n'))
     const emit = vi.fn()
     adapter.onLine({ type: 'turn.completed', usage: { input_tokens: 150, output_tokens: 15 } }, emit)
+    await adapter.finish?.(emit)
     expect(adapter.model()).toBe('openai/new-codex-id')
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ t: 'request_usage', model: 'openai/new-codex-id' }))
   })

@@ -245,7 +245,7 @@ describe('agy ACP runs', () => {
     vi.stubEnv(cacheDebugEnv, '1')
     vi.setSystemTime(1_000)
     const history = [{ id: 'm1', turnId: 'turn', profileId: null, speaker: 'User', time: 1, text: 'First' }]
-    const { run, cli } = await begin({ threadHistory: upsertPersistentThreadHistory(id, ref.threadId, history) })
+    const { run, cli } = await begin({ threadHistory: await upsertPersistentThreadHistory(id, ref.threadId, history) })
     const create = await cli.request('session/new')
     cli.send({ id: create.id, result: { sessionId } })
     const first = await cli.request('session/prompt')
@@ -259,7 +259,7 @@ describe('agy ACP runs', () => {
       const number = index + 2
       const prompt = `Turn ${number}`
       history.push({ ...history[0], id: `m${number}`, text: prompt })
-      const threadHistory = upsertPersistentThreadHistory(id, ref.threadId, history)
+      const threadHistory = await upsertPersistentThreadHistory(id, ref.threadId, history)
       const warm = runAgent({ ...spec, threadHistory, resume: sessionId, prompt }, emit, log)
       const request = await cli.request('session/prompt', number)
       expect(request.params).toEqual({ sessionId, prompt: [{ type: 'text', text: prompt }] })
@@ -303,13 +303,13 @@ describe('agy ACP runs', () => {
 
   it('keeps the history MCP mounted across a warm refresh and sends identical args after retirement', async () => {
     const firstEntry = { id: 'm1', turnId: 'turn', profileId: null, speaker: 'User', time: 1, text: 'First' }
-    const threadHistory = upsertPersistentThreadHistory(id, ref.threadId, [firstEntry])
+    const threadHistory = await upsertPersistentThreadHistory(id, ref.threadId, [firstEntry])
     const read = createThreadHistoryReader(threadHistory.args[1], ref.threadId)
     const { run, cli } = await begin({ threadHistory })
     const create = await cli.request('session/new')
     expect(create.params.mcpServers).toEqual([{
       name: 'agentswitch', command: threadHistory.command, args: threadHistory.args,
-      env: [{ name: 'ELECTRON_RUN_AS_NODE', value: '1' }]
+      env: Object.entries(threadHistory.env).map(([name, value]) => ({ name, value }))
     }])
     cli.send({ id: create.id, result: { sessionId } })
     const first = await cli.request('session/prompt')
@@ -318,7 +318,7 @@ describe('agy ACP runs', () => {
     await run.done
 
     const more = [firstEntry, { ...firstEntry, id: 'm2', text: 'Second' }]
-    const refreshed = upsertPersistentThreadHistory(id, ref.threadId, more)
+    const refreshed = await upsertPersistentThreadHistory(id, ref.threadId, more)
     const warm = runAgent({ ...spec, threadHistory: refreshed, resume: sessionId }, emit, log)
     const second = await cli.request('session/prompt', 2)
     expect(read()).toEqual(more)
@@ -343,7 +343,7 @@ describe('agy ACP runs', () => {
   })
 
   it.each(['new', 'resume'] as const)('retries a rejected %s MCP setup once, then sends the tool-free prompt', async (mode) => {
-    const threadHistory = upsertPersistentThreadHistory(id, ref.threadId, [])
+    const threadHistory = await upsertPersistentThreadHistory(id, ref.threadId, [])
     const promptWithoutThreadHistory = vi.fn(() => 'Tool-free handoff')
     const resume = mode === 'resume' ? sessionId : null
     const { run, cli } = await begin({ threadHistory, promptWithoutThreadHistory, resume })
@@ -372,7 +372,7 @@ describe('agy ACP runs', () => {
       server = fakeAgy(opts, false)
       return server.process
     })
-    const threadHistory = upsertPersistentThreadHistory(id, ref.threadId, [])
+    const threadHistory = await upsertPersistentThreadHistory(id, ref.threadId, [])
     const { run, cli } = await begin({ threadHistory, promptWithoutThreadHistory: () => 'Tool-free handoff' })
     const prompt = await sendPrompt(cli)
     expect(prompt.params.prompt[0].text).toBe('Tool-free handoff')
@@ -381,7 +381,7 @@ describe('agy ACP runs', () => {
   })
 
   it.each(['different thread', 'missing refresh'] as const)('does not prompt a mounted old session after %s', async (reason) => {
-    const threadHistory = upsertPersistentThreadHistory(id, ref.threadId, [])
+    const threadHistory = await upsertPersistentThreadHistory(id, ref.threadId, [])
     const { run, cli } = await begin({ threadHistory })
     const create = await cli.request('session/new')
     cli.send({ id: create.id, result: { sessionId } })
@@ -389,7 +389,7 @@ describe('agy ACP runs', () => {
     cli.send({ id: first.id, result })
     await run.done
 
-    const nextHistory = reason === 'different thread' ? upsertPersistentThreadHistory(id, 'other-thread', []) : undefined
+    const nextHistory = reason === 'different thread' ? await upsertPersistentThreadHistory(id, 'other-thread', []) : undefined
     const freshPrompt = vi.fn(() => 'Fresh handoff')
     const next = runAgent({ ...spec, threadHistory: nextHistory, freshPrompt, resume: sessionId }, emit, log)
     const nextSetup = await cli.request('session/new', 2)

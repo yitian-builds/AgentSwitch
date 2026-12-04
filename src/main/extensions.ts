@@ -1,8 +1,10 @@
+import { open, realpath, stat } from 'node:fs/promises'
+import { limitConcurrency } from './ioLimit'
 import { i18nState, t } from './i18n'
 import { translate, type Locale, type MsgKey } from '@shared/i18n'
 import { JSON_SCHEMA, load as parseYaml } from 'js-yaml'
 import { getCachedTranslation, needsTranslation } from './extensionTranslationCache'
-import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { parse as parseToml } from 'smol-toml'
@@ -480,19 +482,21 @@ const allowWriteRule = (p: string): void => {
 const PREVIEW_MAX = 64 * 1024
 const RULE_WRITE_MAX = 512 * 1024
 
-export function readExtFile(path: string): ExtFileText {
-  const p = resolve(path)
-  if (!allowed.has(p) || !isFile(p)) throw new Error('not available')
-  const bytes = statSync(p).size
-  let fd: number | null = null
-  try {
-    fd = openSync(p, 'r')
-    const buf = Buffer.alloc(Math.min(bytes, PREVIEW_MAX))
-    const n = readSync(fd, buf, 0, buf.length, 0)
-    return { text: buf.subarray(0, n).toString('utf8'), bytes, truncated: bytes > PREVIEW_MAX }
-  } finally {
-    if (fd !== null) closeSync(fd)
-  }
+export function readExtFile(path: string): Promise<ExtFileText> {
+  return ruleReads(async () => {
+    const p = resolve(path)
+    if (!allowed.has(p)) throw new Error('not available')
+    const file = await open(p, constants.O_RDONLY | constants.O_NONBLOCK)
+    try {
+      const info = await file.stat()
+      if (!info.isFile()) throw new Error('not available')
+      const buf = Buffer.alloc(Math.min(info.size, PREVIEW_MAX))
+      const { bytesRead } = await file.read(buf, 0, buf.length, 0)
+      return { text: buf.toString('utf8', 0, bytesRead), bytes: info.size, truncated: info.size > bytesRead }
+    } finally {
+      await file.close()
+    }
+  })
 }
 
 export const canRevealExtFile = (path: string): boolean => allowed.has(resolve(path)) && existsSync(resolve(path))
@@ -507,24 +511,29 @@ export function openExtFile(path: string): string {
   return target
 }
 
-export function readExtDetail(path: string): ExtDetail {
-  const p = resolve(path)
-  const target = openExtFile(p)
-  const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  try {
-    const file = fstatSync(fd)
-    const visible = statSync(p)
-    if (!file.isFile() || visible.dev !== file.dev || visible.ino !== file.ino || realKey(p) !== target) throw new Error('not available')
-    const buf = Buffer.alloc(Math.min(file.size, DETAIL_MAX))
-    const bytesRead = readSync(fd, buf, 0, buf.length, 0)
-    const truncated = file.size > bytesRead
-    // StringDecoder omits an incomplete UTF-8 character at the clipping boundary.
-    const raw = truncated ? new StringDecoder('utf8').write(buf.subarray(0, bytesRead)) : buf.subarray(0, bytesRead).toString('utf8')
-    const body = splitFrontmatter(raw)?.body ?? raw
-    return { path: p, display: tilde(p), raw, body, bytes: file.size, truncated }
-  } finally {
-    closeSync(fd)
-  }
+export function readExtDetail(path: string): Promise<ExtDetail> {
+  return ruleReads(async () => {
+    const p = resolve(path)
+    const target = allowedDetails.get(p)
+    if (!target || !allowed.has(p)) throw new Error('not available')
+    if (await realpath(p).catch(() => null) !== target) throw new Error('not available')
+    const fd = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      const file = await fd.stat()
+      const visible = await stat(p)
+      if (!file.isFile() || visible.dev !== file.dev || visible.ino !== file.ino ||
+          await realpath(p).catch(() => null) !== target) throw new Error('not available')
+      const buf = Buffer.alloc(Math.min(file.size, DETAIL_MAX))
+      const { bytesRead } = await fd.read(buf, 0, buf.length, 0)
+      const truncated = file.size > bytesRead
+      // StringDecoder omits an incomplete UTF-8 character at the clipping boundary.
+      const raw = truncated ? new StringDecoder('utf8').write(buf.subarray(0, bytesRead)) : buf.toString('utf8', 0, bytesRead)
+      const body = splitFrontmatter(raw)?.body ?? raw
+      return { path: p, display: tilde(p), raw, body, bytes: file.size, truncated }
+    } finally {
+      await fd.close()
+    }
+  })
 }
 
 /** Resolves and allow-lists the canonical global or project rule file for an account. */
@@ -624,15 +633,7 @@ function ruleFile(p: string, scope: RuleScope, extra: Partial<RuleFile> = {}): R
   } catch {
     return null
   }
-  let lines = 0
-  if (bytes) {
-    try {
-      const text = bytes > 2 * 1024 * 1024 ? readHead(p) : readFileSync(p, 'utf8')
-      lines = text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
-    } catch {
-      /* unreadable: size only */
-    }
-  }
+  const lines = 0
   allow(p, true)
   if (scope === 'global' || scope === 'project') allowWriteRule(p)
   return { path: p, display: tilde(p), scope, bytes, lines, ...extra }
@@ -650,14 +651,8 @@ const realKey = (p: string): string => {
  * Claude memory imports: `@path` lines (outside code fences) are loaded too. One level is
  * expanded; files already listed (or importing each other) appear once.
  */
-function claudeImports(rule: RuleFile, seen: Set<string>): RuleFile[] {
+function claudeImports(rule: RuleFile, seen: Set<string>, text: string): RuleFile[] {
   if (!rule.bytes || rule.bytes > 512 * 1024) return []
-  let text = ''
-  try {
-    text = readFileSync(rule.path, 'utf8')
-  } catch {
-    return []
-  }
   const out: RuleFile[] = []
   let fence = false
   for (const line of text.split('\n')) {
@@ -868,7 +863,7 @@ function scanClaude(dir: string, cwd: string | null, ctx: Ctx): Scan {
   for (const pl of active) addAgents(claudeAgents(manifestPaths(pl.path, pl.manifest.agents, 'agents'), 'plugin', pl.name))
 
   // rules: managed, user, then project files from the repo root down to the folder
-  const { rules, seen, add } = ruleList()
+  const { rules, add } = ruleList()
   add(join(MANAGED, 'CLAUDE.md'), 'managed')
   add(join(dir, 'CLAUDE.md'), 'global')
   for (const f of mdFiles(join(dir, 'rules'))) add(f, 'global')
@@ -876,7 +871,6 @@ function scanClaude(dir: string, cwd: string | null, ctx: Ctx): Scan {
     for (const f of ['CLAUDE.md', join('.claude', 'CLAUDE.md'), 'CLAUDE.local.md']) add(join(p, f), 'project')
     for (const f of mdFiles(join(p, '.claude', 'rules'))) add(f, 'project')
   }
-  for (const r of [...rules]) rules.splice(rules.indexOf(r) + 1, 0, ...claudeImports(r, seen))
 
   // hooks: managed, user, project settings, enabled plugins
   const hooks: HookItem[] = []
@@ -1388,6 +1382,7 @@ function scan(id: ProfileId, cwd: string | null, refresh: boolean): { scan: Scan
     Object.assign(item, inferExtPack(item, root, locked))
   }
   const entry = { at: Date.now(), scan: result, errors: ctx.errors }
+  if (cache.size >= 32 && !cache.has(key)) cache.delete(cache.keys().next().value!)
   cache.set(key, entry)
   return entry
 }
@@ -1454,7 +1449,46 @@ export function listMcp(id: ProfileId, cwd: string | null, refresh = false): Mcp
   return { servers: s.mcp, configDir: tilde(s.configDir), project: cwd ? tilde(cwd) : null, errors, remoteNote: s.remoteNote }
 }
 
-export function extOverview(id: ProfileId, cwd: string | null, refresh = false, locale = i18nState().locale): ExtOverview {
+const ruleReads = limitConcurrency(4)
+
+function readRuleText(rule: RuleFile): Promise<string> {
+  return ruleReads(async () => {
+    if (!rule.bytes) return ''
+    const file = await open(rule.path, constants.O_RDONLY | constants.O_NONBLOCK)
+    try {
+      const info = await file.stat()
+      if (!info.isFile()) return ''
+      const buffer = Buffer.alloc(info.size > 2 * 1024 * 1024 ? 16 * 1024 : info.size)
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
+      return buffer.toString('utf8', 0, bytesRead)
+    } finally {
+      await file.close()
+    }
+  }).catch(() => '')
+}
+
+function ruleLineCount(rule: RuleFile, text: string): RuleFile {
+  let lines = Number(!!text && !text.endsWith('\n'))
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) lines++
+  return { ...rule, lines }
+}
+
+async function overviewRules(source: RuleFile[], claude: boolean): Promise<RuleFile[]> {
+  if (!claude) return Promise.all(source.map(async (rule) => ruleLineCount(rule, await readRuleText(rule))))
+  const seen = new Set(source.map(({ path }) => realKey(path)))
+  const rules: RuleFile[] = []
+  // Process in display order so duplicate imports keep their original owner.
+  for (const rule of source) {
+    const text = await readRuleText(rule)
+    rules.push(ruleLineCount(rule, text))
+    for (const imported of claudeImports(rule, seen, text)) {
+      rules.push(ruleLineCount(imported, await readRuleText(imported)))
+    }
+  }
+  return rules
+}
+
+export async function extOverview(id: ProfileId, cwd: string | null, refresh = false, locale = i18nState().locale): Promise<ExtOverview> {
   const { scan: s, errors } = scan(id, cwd, refresh)
   const pluginRank = (p: PluginItem) => (p.enabled ? 0 : 1)
   const localize = descriptionLocalizer(locale)
@@ -1464,7 +1498,7 @@ export function extOverview(id: ProfileId, cwd: string | null, refresh = false, 
     plugins: [...s.plugins].sort((a, b) => pluginRank(a) - pluginRank(b) || a.name.localeCompare(b.name)).map((item) => localize.apply(item)),
     ...localize.summary(),
     mcp: s.mcp,
-    rules: s.rules,
+    rules: await overviewRules(s.rules, getConfig(id).kind === 'claude'),
     hooks: s.hooks,
     configDir: tilde(s.configDir),
     project: cwd ? tilde(cwd) : null,

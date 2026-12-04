@@ -129,6 +129,18 @@ describe('Git graph parsing', () => {
 })
 
 describe('Git workbench operations', () => {
+  it('coalesces concurrent status reads and invalidates cached status after a mutation', async () => {
+    clearGitCommandLog()
+    await writeFile(join(repo, 'status-singleflight.txt'), 'untracked')
+    const reports = await Promise.all(Array.from({ length: 8 }, () => gitStatus(repo, true)))
+    expect(reports[0]).toMatchObject({ ok: true, repo: true, untracked: 1, staged: 0 })
+    expect(reports.every((report) => JSON.stringify(report) === JSON.stringify(reports[0]))).toBe(true)
+    const entries = await gitCommandLog()
+    expect(entries.filter((entry) => JSON.stringify(entry).includes('porcelain'))).toHaveLength(1)
+    expect(await gitMutate(repo, { kind: 'stage', path: 'status-singleflight.txt' })).toMatchObject({ ok: true })
+    expect(await gitStatus(repo, true)).toMatchObject({ ok: true, repo: true, untracked: 0, staged: 1 })
+  })
+
   beforeEach(async () => {
     temp = await mkdtemp(join(tmpdir(), 'agentswitch-git-'))
     repo = join(temp, 'repo')

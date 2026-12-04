@@ -1,13 +1,13 @@
-import { existsSync } from 'node:fs'
+import { access } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
+import { queryHistory } from '../historySqlite'
 import { parseRateLimitDuration, parseRateLimitTimestamp, readRateLimitResetAt } from '@shared/rateLimit'
 import { cleanModelName } from '@shared/modelSpec'
 import { cleanTitle } from '@shared/markers'
 import { expandHome } from '../profiles'
 import type { ProfileConfig } from '@shared/types'
 import { RATE_LIMIT_RE } from '../agentRunner'
-import { agyConversationDb, pbAll, withDb } from '../history'
+import { agyConversationDb, pbAll } from '../history'
 import type { AgyTotals } from '../usageDelta'
 import { t } from '../i18n'
 import { sanitize } from './stderr'
@@ -21,98 +21,87 @@ export interface AgyOutcome {
   resetAt?: number | null
 }
 
-export function readAgyConversationTitle(cfg: ProfileConfig, id: string, home = expandHome(cfg.configDir)): string | null {
+export async function readAgyConversationTitle(cfg: ProfileConfig, id: string, home = expandHome(cfg.configDir)): Promise<string | null> {
   if (!/^[\w-]+$/.test(id)) return null
-  const dbPath = join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db')
-  if (!existsSync(dbPath)) return null
-  try {
-    const row = withDb(dbPath, (db) => db.prepare('select title from conversation_summaries where conversation_id = ?').get(id) as { title?: unknown } | undefined)
-    return cleanTitle(row?.title)
-  } catch {
-    return null
-  }
+  const path = join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db')
+  const rows = await queryHistory<[{ title?: unknown } | null]>(path, [
+    { sql: 'select title from conversation_summaries where conversation_id = ?', args: [id], first: true }
+  ])
+  return cleanTitle(rows?.[0]?.title)
 }
 
 /** Generation rows from a resumed conversation must not supply the previous turn's model. */
-export function readAgyGenerationCheckpoint(cfg: ProfileConfig, sessionId: string, home: string): number {
+export async function readAgyGenerationCheckpoint(cfg: ProfileConfig, sessionId: string, home: string): Promise<number> {
   if (!/^[\w-]+$/.test(sessionId)) return -1
   const path = agyConversationDb({ ...cfg, configDir: home }, sessionId)
-  return withDb(path, (db) => Number(db.prepare('select max(idx) as idx from gen_metadata').get()?.idx ?? -1)) ?? -1
+  const rows = await queryHistory<[{ idx?: number } | null]>(path, [
+    { sql: 'select max(idx) as idx from gen_metadata', first: true }
+  ])
+  return Number(rows?.[0]?.idx ?? -1)
 }
 
-export function readAgyLatestModel(cfg: ProfileConfig, sessionId: string, home = expandHome(cfg.configDir), after = -1): string | null {
+type GenerationRows = [{ data: Uint8Array | null }[]]
+
+export async function readAgyLatestModel(cfg: ProfileConfig, sessionId: string, home = expandHome(cfg.configDir), after = -1): Promise<string | null> {
   if (!/^[\w-]+$/.test(sessionId)) return null
   const path = agyConversationDb({ ...cfg, configDir: home }, sessionId)
-  return withDb(path, (db) => {
-    const stmt = db.prepare('select data from gen_metadata where idx > ? order by idx desc')
-    for (const { data } of stmt.iterate(after)) {
-      if (!(data instanceof Uint8Array)) continue
-      const value = pbAll(Buffer.from(data), [1, 19])[0]
-      const model = Buffer.isBuffer(value) ? cleanModelName(value.toString('utf8')) : null
-      if (model) return model
-    }
-    return null
-  })
+  const rows = await queryHistory<GenerationRows>(path, [
+    { sql: 'select data from gen_metadata where idx > ? order by idx desc', args: [after] }
+  ])
+  for (const { data } of rows?.[0] ?? []) {
+    if (!data) continue
+    const value = pbAll(Buffer.from(data), [1, 19])[0]
+    const model = Buffer.isBuffer(value) ? cleanModelName(value.toString('utf8')) : null
+    if (model) return model
+  }
+  return null
 }
 
-/**
- * Running usage totals of an agy conversation: gen_metadata has one row per model call, its
- * protobuf 1.4 the call's usage (2 uncached input · 3 output incl. thinking · 5 cache read ·
- * 9 thinking, see usage.ts agyFileDays). null: no db / unreadable.
- */
-export function readAgyConversationTotals(cfg: ProfileConfig, id: string, home = expandHome(cfg.configDir)): AgyTotals | null {
+/** Sum the usage of the model calls recorded before the current turn. */
+export async function readAgyConversationTotals(cfg: ProfileConfig, id: string, home = expandHome(cfg.configDir)): Promise<AgyTotals | null> {
   if (!/^[\w-]+$/.test(id)) return null
   const path = agyConversationDb({ ...cfg, configDir: home }, id)
-  if (!existsSync(path)) return null
-  try {
-    const rows = withDb(path, (db) => db.prepare('select data from gen_metadata').all() as { data: Uint8Array | null }[])
-    if (!rows) return null
-    const t: AgyTotals = { input: 0, output: 0, cacheRead: 0, reasoning: 0 }
-    for (const r of rows) {
-      if (!r.data) continue
-      const b = Buffer.from(r.data)
-      const int = (f: number): number => {
-        const v = pbAll(b, [1, 4, f])[0]
-        return typeof v === 'number' ? v : 0
-      }
-      t.input += int(2)
-      t.output += int(3)
-      t.cacheRead += int(5)
-      t.reasoning += int(9)
+  const rows = await queryHistory<GenerationRows>(path, [{ sql: 'select data from gen_metadata' }])
+  if (!rows) return null
+  const totals: AgyTotals = { input: 0, output: 0, cacheRead: 0, reasoning: 0 }
+  for (const { data } of rows[0]) {
+    if (!data) continue
+    const b = Buffer.from(data)
+    const int = (field: number): number => {
+      const value = pbAll(b, [1, 4, field])[0]
+      return typeof value === 'number' ? value : 0
     }
-    return t
-  } catch {
-    return null
+    totals.input += int(2)
+    totals.output += int(3)
+    totals.cacheRead += int(5)
+    totals.reasoning += int(9)
   }
+  return totals
 }
 
 export function agyOutcomeReader(cfg: ProfileConfig, id: string, onLog: (text: string) => void, home = expandHome(cfg.configDir)) {
   const path = /^[\w-]+$/.test(id) ? agyConversationDb({ ...cfg, configDir: home }, id) : null
-
-  function read<T>(query: (db: DatabaseSync) => T): T | null {
-    if (!path || !existsSync(path)) return null
-    try {
-      const result = withDb(path, query)
-      if (result !== null) return result
-    } catch {
-      // The result still has a stop reason if the database is unavailable.
-    }
-    onLog(`[ACP] Could not read agy session steps (${id})\n`)
-    return null
-  }
+  const exists = (file: string) => access(file).then(() => true, () => false)
 
   return {
-    checkpoint(): number | null {
+    async checkpoint(): Promise<number | null> {
       if (!path) return null
-      if (!existsSync(path)) return -1
-      return read((db) => {
-        const row = db.prepare('select max(idx) as idx from steps').get()
-        return Number(row?.idx ?? -1)
-      })
+      if (!await exists(path)) return -1
+      const rows = await queryHistory<[{ idx?: number } | null]>(path, [
+        { sql: 'select max(idx) as idx from steps', first: true }
+      ])
+      if (rows) return Number(rows[0]?.idx ?? -1)
+      onLog(`[ACP] Could not read agy session steps (${id})\n`)
+      return null
     },
-    after(start: number | null): AgyOutcome | null {
-      if (start === null) return null
-      const last = read((db) => db.prepare('select step_type, substr(step_payload, 1, ?) as payload from steps where idx > ? order by idx desc limit 1').get(MAX_PAYLOAD, start) ?? {})
+    async after(start: number | null): Promise<AgyOutcome | null> {
+      if (!path || start === null || !await exists(path)) return null
+      const rows = await queryHistory<[{ step_type: number; payload: Uint8Array | string | null } | null]>(path, [{
+        sql: 'select step_type, substr(step_payload, 1, ?) as payload from steps where idx > ? order by idx desc limit 1',
+        args: [MAX_PAYLOAD, start], first: true
+      }])
+      if (!rows) onLog(`[ACP] Could not read agy session steps (${id})\n`)
+      const last = rows?.[0]
       if (last?.step_type !== ERROR_MESSAGE) return null
       const payload = last.payload instanceof Uint8Array ? Buffer.from(last.payload).toString('utf8') : String(last.payload ?? '')
       return interpretError(payload, home)

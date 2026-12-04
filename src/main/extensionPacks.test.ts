@@ -35,7 +35,7 @@ function link(path: string, target: string): void {
 }
 
 describe('extension pack membership', () => {
-  it('uses plugin, builtin and project identity before global repository or directory fallback', () => {
+  it('uses plugin, builtin and project identity before global repository or directory fallback', async () => {
     const repo = { source: 'Owner/Workflow-Library', pluginName: 'quality' }
     expect(inferExtPack({ source: 'project', plugin: 'Superpowers', category: 'Review' }, '/work/Frost', repo))
       .toEqual({ packId: 'plugin:superpowers', packName: 'Superpowers', packKind: 'plugin', category: 'Review' })
@@ -50,7 +50,7 @@ describe('extension pack membership', () => {
     expect(formatRepoPackName('remotion-dev/skills')).toBe('remotion-dev/skills')
   })
 
-  it('validates repository records and normalizes a terminal .git suffix', () => {
+  it('validates repository records and normalizes a terminal .git suffix', async () => {
     const lock = parseSkillLock({ skills: {
       useful: { source: 'owner/library.git', sourceType: 'github', pluginName: ' lint ' },
       'bad/path': { source: 'owner/library' },
@@ -62,14 +62,14 @@ describe('extension pack membership', () => {
     expect(parseSkillLock({ skills: [] }).size).toBe(0)
   })
 
-  it('parses optional categories and normalizes, deduplicates and limits tags', () => {
+  it('parses optional categories and normalizes, deduplicates and limits tags', async () => {
     expect(parseLocalizedFrontmatter(markdown('α', 'category: 画像\ngroup: redundant\ntags: [ai, 翻訳, ai, 4, false, a, b, c, d, e, f, g]\n')).labels)
       .toEqual({ category: '画像', tags: ['ai', '翻訳', 'a', 'b', 'c', 'd', 'e', 'f'] })
     expect(parseLocalizedFrontmatter(markdown('beta', 'group: Publishing\ntags: "test, review, test"\n')).labels)
       .toEqual({ category: 'Publishing', tags: ['test', 'review'] })
   })
 
-  it('combines symlink aliases of the same repository and separates project, plugin, directory and personal packs', () => {
+  it('combines symlink aliases of the same repository and separates project, plugin, directory and personal packs', async () => {
     const root = join(fixture.root, 'Snowbound')
     const nested = join(root, 'src')
     mkdirSync(join(root, '.git'), { recursive: true })
@@ -97,7 +97,7 @@ describe('extension pack membership', () => {
     write(join(claude, 'settings.json'), JSON.stringify({ enabledPlugins: { 'fixture@test': true } }))
     write(join(codex, 'skills', '.system', 'built', 'SKILL.md'), markdown('built'))
 
-    const overview = extOverview('claude-test', nested, true, 'en')
+    const overview = await extOverview('claude-test', nested, true, 'en')
     const skills = new Map(overview.skills.map((item) => [item.name, item]))
     for (const name of ['workflow-first', 'workflow-second']) {
       expect(skills.get(name)).toMatchObject({ packId: 'repo:owner/skills', packName: 'owner/skills', packKind: 'plugin' })
@@ -115,31 +115,31 @@ describe('extension pack membership', () => {
 })
 
 describe('extension detail authorization', () => {
-  it('rejects unlisted paths, directories and a symlink retargeted after discovery', () => {
+  it('rejects unlisted paths, directories and a symlink retargeted after discovery', async () => {
     const outside = write(join(fixture.root, 'unlisted.md'), '# unlisted')
     const skillDir = join(claude, 'skills', 'linked')
     const original = write(join(fixture.root, 'source.md'), markdown('linked'))
     const alias = join(skillDir, 'SKILL.md')
     link(alias, original)
     listSkills('claude-test', null, true, 'en')
-    expect(() => readExtDetail(outside)).toThrow('not available')
-    expect(() => readExtDetail(skillDir)).toThrow('not available')
+    await expect(readExtDetail(outside)).rejects.toThrow('not available')
+    await expect(readExtDetail(skillDir)).rejects.toThrow('not available')
     expect(openExtFile(alias)).toBe(realpathSync(original))
-    expect(readExtDetail(alias).body).toBe('# linked\n')
+    expect((await readExtDetail(alias)).body).toBe('# linked\n')
     rmSync(alias)
     link(alias, outside)
-    expect(() => readExtDetail(alias)).toThrow('not available')
+    await expect(readExtDetail(alias)).rejects.toThrow('not available')
     expect(() => openExtFile(alias)).toThrow('not available')
   })
 
-  it('returns the full on-demand body up to 128 KiB and never splits a UTF-8 character', () => {
+  it('returns the full on-demand body up to 128 KiB and never splits a UTF-8 character', async () => {
     const head = '\uFEFF---\r\nname: long\r\ndescription: Long doc\r\n---\r\n'
     const sizeLimit = 128 * 1024
     const contents = head + 'a'.repeat(sizeLimit - Buffer.byteLength(head) - 2) + '文字 Beyond the limit'
     const path = write(join(claude, 'skills', 'long', 'SKILL.md'), contents)
-    expect(() => readExtDetail(path)).toThrow('not available')
+    await expect(readExtDetail(path)).rejects.toThrow('not available')
     listSkills('claude-test', null, true, 'en')
-    const result = readExtDetail(path)
+    const result = await readExtDetail(path)
     expect(result).toMatchObject({ path, display: path, bytes: Buffer.byteLength(contents), truncated: true })
     expect(result.raw.startsWith(head)).toBe(true)
     expect(result.body).toBe(contents.slice(head.length, contents.indexOf('文')))

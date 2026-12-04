@@ -99,6 +99,7 @@ export interface Activity {
   target: string
   status?: 'running' | 'done' | 'error'
   detail?: ActivityDetail
+  detailDeferred?: true
   /** When it started running (live progress line). */
   startedAt?: number
 }
@@ -135,7 +136,7 @@ export interface AssistantMessage {
   thinking: Thinking | null
   usage: Usage | null
   /** Structured CLI events no adapter rule handles (kept visible, never dropped). */
-  others: { kind: string; payload: string }[]
+  others: { kind: string; payload: string; payloadLength?: number }[]
   /** Absolute paths of files this step produced. */
   outputs: string[]
   outputFiles?: OutputFileRef[]
@@ -191,6 +192,8 @@ export interface Thread {
   preview?: boolean
   /** Messages parsed from the CLI history (never persisted: re-read on demand). */
   history?: Message[]
+  /** Renderer-only marker for a thread that still needs its messages loaded. */
+  messageCount?: number
   historyState?: 'loading' | 'error'
   /** Handoff document waiting to be injected into the target account's first message. */
   handoff?: { to: ProfileId; path: string; from: string } | null
@@ -228,17 +231,30 @@ export interface ChatState {
   activeId: string | null
 }
 
-export type StoredThread = Omit<Thread, 'history' | 'historyState'>
+export type StoredThread = Omit<Thread, 'history' | 'historyState' | 'messageCount'>
 
 export interface ChatIndex {
   activeId: string | null
   order: string[]
 }
 
+export interface ChatThreadPatch {
+  fields: Partial<Omit<StoredThread, 'messages'>> & { id: string }
+  unset?: (keyof Omit<StoredThread, 'messages' | 'id'>)[]
+  messages?: Message[]
+  order?: string[]
+}
+
 export interface ChatChanges {
   upserts: StoredThread[]
   deletes: string[]
+  patches?: ChatThreadPatch[]
   index?: ChatIndex
+}
+
+export interface ChatBodyPage {
+  bytes: Uint8Array
+  cursor: string | null
 }
 
 export interface OpenChats extends ChatState {
@@ -247,6 +263,6 @@ export interface OpenChats extends ChatState {
   migrationComplete: boolean
 }
 
-export function storedThread({ history: _history, historyState: _historyState, ...thread }: Thread): StoredThread {
+export function storedThread({ history: _history, historyState: _historyState, messageCount: _messageCount, ...thread }: Thread): StoredThread {
   return thread
 }

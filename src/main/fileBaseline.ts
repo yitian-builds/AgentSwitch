@@ -1,8 +1,10 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { constants } from 'node:fs'
+import { open, readdir } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { LEGACY_PROJECT_DIR } from './legacy'
 import { createTwoFilesPatch } from 'diff'
 import { t } from './i18n'
+import { limitConcurrency } from './ioLimit'
 
 /**
  * Text-content baseline of a project, taken before each step, so file changes reported by
@@ -21,15 +23,27 @@ const BINARY_EXT = /\.(png|jpe?g|gif|webp|ico|icns|pdf|zip|gz|tgz|bz2|xz|7z|rar|
 
 const isText = (buf: Buffer): boolean => !buf.subarray(0, 8000).includes(0)
 
-function readText(p: string): string | null {
-  try {
-    const st = statSync(p)
-    if (!st.isFile() || st.size > MAX_FILE || BINARY_EXT.test(p)) return null
-    const buf = readFileSync(p)
-    return isText(buf) ? buf.toString('utf8') : null
-  } catch {
-    return null
-  }
+const readBaseline = limitConcurrency(4)
+
+async function readText(path: string): Promise<string | null> {
+  if (BINARY_EXT.test(path)) return null
+  return readBaseline(async () => {
+    try {
+      const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+      try {
+        const stat = await file.stat()
+        if (!stat.isFile() || stat.size > MAX_FILE) return null
+        const buffer = Buffer.alloc(stat.size)
+        const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
+        const data = buffer.subarray(0, bytesRead)
+        return isText(data) ? data.toString('utf8') : null
+      } finally {
+        await file.close()
+      }
+    } catch {
+      return null
+    }
+  })
 }
 
 export class FileBaseline {
@@ -37,40 +51,42 @@ export class FileBaseline {
   /** Paths that existed at snapshot time (text or not) — new files diff against ''. */
   private existed = new Set<string>()
 
-  constructor(private root: string) {
+  constructor(private root: string) {}
+
+  async capture(): Promise<void> {
     let total = 0
-    const walk = (dir: string, depth: number): void => {
+    const walk = async (dir: string, depth: number): Promise<void> => {
       if (depth > 8) return
       let entries: import('node:fs').Dirent[]
       try {
-        entries = readdirSync(dir, { withFileTypes: true })
+        entries = await readdir(dir, { withFileTypes: true })
       } catch {
         return
       }
       for (const e of entries) {
         const p = join(dir, e.name)
         if (e.isDirectory()) {
-          if (!SKIP_DIRS.has(e.name)) walk(p, depth + 1)
+          if (!SKIP_DIRS.has(e.name)) await walk(p, depth + 1)
           continue
         }
         if (!e.isFile()) continue
         this.existed.add(p)
         if (this.files.size >= MAX_FILES || total >= MAX_TOTAL) continue
-        const t = readText(p)
-        if (t === null) continue
-        this.files.set(p, t)
-        total += t.length
+        const text = await readText(p)
+        if (text === null) continue
+        this.files.set(p, text)
+        total += Buffer.byteLength(text)
       }
     }
-    walk(root, 0)
+    await walk(this.root, 0)
   }
 
   /**
    * Unified diff of `abs` against the baseline, then advances the baseline so a later edit
    * of the same file shows only its own change. null: binary / too large / not tracked.
    */
-  diff(abs: string): string | null {
-    const after = readText(abs)
+  async diff(abs: string): Promise<string | null> {
+    const after = await readText(abs)
     let before = this.files.get(abs)
     if (before === undefined) {
       if (this.existed.has(abs)) {
@@ -92,8 +108,8 @@ export class FileBaseline {
   }
 
   /** Record the current content without producing a diff (the CLI shipped its own patch). */
-  touch(abs: string): void {
-    const t = readText(abs)
+  async touch(abs: string): Promise<void> {
+    const t = await readText(abs)
     if (t !== null) this.files.set(abs, t)
     this.existed.add(abs)
   }

@@ -21,7 +21,7 @@ function write(path: string, content: string): void {
 }
 
 describe('Reasonix extension discovery', () => {
-  it('lists global and project skills, runAs subagents, MCP servers, rules, and hooks', () => {
+  it('lists global and project skills, runAs subagents, MCP servers, rules, and hooks', async () => {
     const project = join(fixture.root, 'project')
 
     // Global skills & subagents
@@ -61,7 +61,7 @@ describe('Reasonix extension discovery', () => {
       JSON.stringify({ hooks: { PostToolUse: [{ command: 'npm run lint', match: 'Write|Edit' }] } })
     )
 
-    const result = extOverview('reasonix-test', project, true)
+    const result = await extOverview('reasonix-test', project, true)
 
     expect(result.skills).toEqual(
       expect.arrayContaining([

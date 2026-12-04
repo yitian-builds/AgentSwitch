@@ -474,7 +474,7 @@ describe('OAuth provider quota integration', () => {
       }
     } }))
     const usage = await import('./usage')
-    expect(usage.refreshCodexQuota(cfg.id)).toBe(true)
+    expect(await usage.refreshCodexQuota(cfg.id)).toBe(true)
     expect(usage.snapshot().accounts[cfg.id].quota?.limited).toBe(false)
     expect(usage.getAccountQuotaRateLimit(cfg)).toBeNull()
   })

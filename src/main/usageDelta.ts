@@ -1,4 +1,5 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
+import { access, open, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Usage } from '@shared/types'
 
@@ -22,6 +23,21 @@ export function readTail(path: string, size = 512 * 1024): string {
     return buf.toString('utf8')
   } finally {
     closeSync(fd)
+  }
+}
+
+/** Async non-blocking tail reader so large CLI session logs never stall the main event loop. */
+export async function readTailAsync(path: string, size = 512 * 1024): Promise<string> {
+  const file = await open(path, 'r')
+  try {
+    const total = (await file.stat()).size
+    const len = Math.min(total, size)
+    if (len <= 0) return ''
+    const buf = Buffer.alloc(len)
+    const { bytesRead } = await file.read(buf, 0, len, total - len)
+    return buf.subarray(0, bytesRead).toString('utf8')
+  } finally {
+    await file.close()
   }
 }
 
@@ -61,12 +77,37 @@ export function claudeSessionLog(configDir: string, session: string): string | n
   return null
 }
 
+export async function claudeSessionLogAsync(configDir: string, session: string): Promise<string | null> {
+  const root = join(configDir, 'projects')
+  let dirs: string[] = []
+  try {
+    dirs = await readdir(root)
+  } catch {
+    return null
+  }
+  for (const d of dirs) {
+    const f = join(root, d, `${session}.jsonl`)
+    if (await access(f).then(() => true, () => false)) return f
+  }
+  return null
+}
+
 /** Cumulative cost of a claude session before the next run (null: unknown / new session). */
 export function claudeCostBefore(configDir: string, session: string | null): number | null {
   if (!session) return null
   try {
     const f = claudeSessionLog(configDir, session)
     return f ? lastClaudeSessionCost(readTail(f)) : null
+  } catch {
+    return null
+  }
+}
+
+export async function claudeCostBeforeAsync(configDir: string, session: string | null): Promise<number | null> {
+  if (!session) return null
+  try {
+    const f = await claudeSessionLogAsync(configDir, session)
+    return f ? lastClaudeSessionCost(await readTailAsync(f)) : null
   } catch {
     return null
   }
@@ -100,6 +141,15 @@ export function codexTotalsBefore(rollout: string | null): CodexTotals | null {
   if (!rollout) return null
   try {
     return lastCodexTotals(readTail(rollout))
+  } catch {
+    return null
+  }
+}
+
+export async function codexTotalsBeforeAsync(rollout: string | null): Promise<CodexTotals | null> {
+  if (!rollout) return null
+  try {
+    return lastCodexTotals(await readTailAsync(rollout))
   } catch {
     return null
   }

@@ -18,6 +18,7 @@ const fixture: Thread = {
 
 const api = {
   open: vi.fn<() => Promise<OpenChats>>(),
+  loadThread: vi.fn(),
   onEvent: vi.fn<(callback: (event: ChatEvent) => void) => void>(),
   send: vi.fn<(request: RunRequest) => Promise<void>>(),
   active: vi.fn(),
@@ -42,6 +43,7 @@ const send = (text: string, id = fixture.id) => chat.send(id, { ...input, text }
 
 async function open(thread: Thread = fixture) {
   api.open.mockResolvedValue({ threads: [thread], activeId: thread.id, session: 1, hasBackup: true, migrationComplete: true })
+  api.loadThread.mockImplementation(async (id: string) => id === thread.id ? thread : null)
   chat = await import('./chat')
   await vi.waitFor(() => expect(api.pendingPermissions).toHaveBeenCalled())
 }
@@ -247,8 +249,10 @@ describe('chat task summary', () => {
     const expected = { text: '已定位原因，接下来修复', updatedAt }
     expect(chat.getThread(ids.threadId)?.taskSummary).toEqual(expected)
     expect(chat.getThread(ids.threadId)?.messages.at(-1)).toMatchObject({ content: '已找到原因。' })
-    await vi.advanceTimersByTimeAsync(400)
-    expect(api.save.mock.lastCall?.[2].upserts).toEqual([expect.objectContaining({ id: ids.threadId, taskSummary: expected })])
+    await vi.advanceTimersByTimeAsync(900)
+    expect(api.save.mock.lastCall?.[2].patches).toEqual([expect.objectContaining({
+      fields: expect.objectContaining({ id: ids.threadId, taskSummary: expected })
+    })])
     expect(sent()).toEqual(['继续检查'])
   })
 

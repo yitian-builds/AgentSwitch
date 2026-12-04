@@ -1,9 +1,12 @@
+import { open, readdir, readFile, stat } from 'node:fs/promises'
+import { queryHistory } from './historySqlite'
+import { limitConcurrency } from './ioLimit'
 import {
   activeQuotaLimitResetAt, DEFAULT_RATE_LIMIT_TTL_MS, isQuotaLimitedAt, isQuotaWindowCurrent, isQuotaWindowExhausted,
   parseRateLimitTimestamp, quotaWindowLimitResetAt, readRateLimitResetAt, resolveRateLimitUntil, shouldClearRateLimitFromQuota, type RateLimitState
 } from '@shared/rateLimit'
 import { app, net } from 'electron'
-import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -12,7 +15,7 @@ import type { AccountBalance, AccountQuota, AccountUsage, BalanceErrorKind, Dail
 import { codexRolloutEventModel, runAgent } from './agentRunner'
 import { codexConfigDir, codexDefaultModel, readCodexConfig, resolveRunModel } from './models'
 import { cleanModelName } from '@shared/modelSpec'
-import { agyConversationDb, claudePath, codexRollout, importedCutoffs, listHistory, pbAll, rolloutPaths, toMs, withDb } from './history'
+import { agyConversationDb, claudePath, codexRollout, importedCutoffs, listHistory, pbAll, rolloutPaths, toMs } from './history'
 import builtinPrices from './prices.builtin.json'
 import { cleanRate, costOf, findRate, isLong, mergePriceTables, parseLiteLLM, PRICE_SOURCES, refreshPriceCache, type Match, type PriceCache, type PriceCacheEntry, type PriceFetch, type PriceTable, type PriceTables } from './pricing'
 import { claudeSessionLog } from './usageDelta'
@@ -886,34 +889,28 @@ export function recordLimited(profileId: ProfileId): void {
 
 // ---- codex rate limits (rollout token_count) ------------------------------------------------------
 
-function tail(path: string, bytes: number): string {
-  const size = statSync(path).size
-  const fd = openSync(path, 'r')
+async function tail(path: string, bytes: number): Promise<string> {
+  const fd = await open(path, 'r')
   try {
+    const { size } = await fd.stat()
     const len = Math.min(size, bytes)
     const buf = Buffer.alloc(len)
-    readSync(fd, buf, 0, len, size - len)
-    return buf.toString('utf8')
+    const { bytesRead } = await fd.read(buf, 0, len, size - len)
+    return buf.toString('utf8', 0, bytesRead)
   } finally {
-    closeSync(fd)
+    await fd.close()
   }
 }
 
 /** Newest rollout files first (sessions/YYYY/MM/DD/rollout-<ISO>-<id>.jsonl). */
-function newestRollouts(home: string, max: number): string[] {
+async function newestRollouts(home: string, max: number): Promise<string[]> {
   const out: string[] = []
-  const desc = (dir: string): string[] => {
-    try {
-      return readdirSync(dir).sort().reverse()
-    } catch {
-      return []
-    }
-  }
+  const desc = (dir: string) => readdir(dir).then((files) => files.sort().reverse(), () => [])
   const root = join(home, 'sessions')
-  for (const y of desc(root))
-    for (const m of desc(join(root, y)))
-      for (const d of desc(join(root, y, m))) {
-        for (const f of desc(join(root, y, m, d))) {
+  for (const y of await desc(root))
+    for (const m of await desc(join(root, y)))
+      for (const d of await desc(join(root, y, m))) {
+        for (const f of await desc(join(root, y, m, d))) {
           if (f.endsWith('.jsonl')) out.push(join(root, y, m, d, f))
           if (out.length >= max) return out
         }
@@ -936,14 +933,25 @@ function codexReachedWindow(reached: unknown, primary: QuotaWindow | null, secon
 }
 
 /** Latest rate_limits any rollout of this CODEX_HOME recorded (zero API calls). */
-export function refreshCodexQuota(profileId: ProfileId, preserveError = false): boolean {
+const rolloutIo = limitConcurrency(4)
+const rolloutChecks = new Map<ProfileId, Promise<boolean>>()
+
+export function refreshCodexQuota(profileId: ProfileId, preserveError = false): Promise<boolean> {
+  const current = rolloutChecks.get(profileId)
+  if (current) return current
+  const request = rolloutIo(() => readCodexQuota(profileId, preserveError)).finally(() => rolloutChecks.delete(profileId))
+  rolloutChecks.set(profileId, request)
+  return request
+}
+
+async function readCodexQuota(profileId: ProfileId, preserveError: boolean): Promise<boolean> {
   if (!hasProfile(profileId) || quotaPaused.has(profileId) || !hasSubscriptionQuota(getConfig(profileId))) return false
   const home = resolveProfileDir(getConfig(profileId))
   let best: { at: number; rl: any } | null = null
-  for (const f of newestRollouts(home, 8)) {
+  for (const f of await newestRollouts(home, 8)) {
     let text = ''
     try {
-      text = tail(f, 512 * 1024)
+      text = await tail(f, 512 * 1024)
     } catch {
       continue
     }
@@ -963,7 +971,7 @@ export function refreshCodexQuota(profileId: ProfileId, preserveError = false): 
       }
     }
   }
-  if (!best || best.at < (codexRolloutCutoff.get(profileId) ?? 0)) return false
+  if (!hasProfile(profileId) || quotaPaused.has(profileId) || !best || best.at < (codexRolloutCutoff.get(profileId) ?? 0)) return false
   const primary = codexWindow(best.rl.primary)
   const secondary = codexWindow(best.rl.secondary)
   const wins = [primary, secondary].filter((w): w is QuotaWindow => !!w)
@@ -1598,16 +1606,16 @@ export async function codexFileDays(path: string, since: number, cut: number): P
  * every row); unknown layouts simply count nothing.
  * Time: 1.20 {last_step_index} -> steps.step_payload 5.1.1 (seconds).
  */
-function agyFileDays(path: string, since: number, cut: number, fallbackTs: number): Days {
+async function agyFileDays(path: string, since: number, cut: number, fallbackTs: number): Promise<Days> {
   const days: Days = {}
-  const rows =
-    withDb(path, (db) => ({
-      gens: db.prepare('select data from gen_metadata order by idx').all() as { data: Uint8Array | null }[],
-      steps: db.prepare('select idx, step_payload from steps').all() as { idx: number; step_payload: Uint8Array | null }[]
-    })) ?? null
+  const rows = await queryHistory<[{ data: Uint8Array | null }[], { idx: number; step_payload: Uint8Array | null }[]]>(path, [
+    { sql: 'select data from gen_metadata order by idx' },
+    { sql: 'select idx, step_payload from steps' }
+  ])
   if (!rows) return days
+  const [gens, steps] = rows
   const stepTime = new Map<number, number>()
-  for (const s of rows.steps) {
+  for (const s of steps) {
     if (!s.step_payload) continue
     const sec = pbAll(Buffer.from(s.step_payload), [5, 1, 1])[0]
     if (typeof sec === 'number' && sec > 1e9) stepTime.set(s.idx, sec * 1000)
@@ -1616,7 +1624,7 @@ function agyFileDays(path: string, since: number, cut: number, fallbackTs: numbe
     const v = pbAll(b, [1, 4, f])[0]
     return typeof v === 'number' ? v : 0
   }
-  for (const g of rows.gens) {
+  for (const g of gens) {
     if (!g.data) continue
     const b = Buffer.from(g.data)
     let ts = fallbackTs
@@ -1641,19 +1649,19 @@ function agyFileDays(path: string, since: number, cut: number, fallbackTs: numbe
  * AgentSwitch's own sessions as the CLIs logged them, for the v3 upgrade (see migrate): each
  * thread's native session per account, from its import time if it was imported.
  */
-function ownSessionFiles(): { path: string; profileId: ProfileId; kind: string; since: number }[] {
+async function ownSessionFiles(): Promise<{ path: string; profileId: ProfileId; kind: string; since: number }[]> {
   const dir = join(app.getPath('userData'), 'threads')
   const out = new Map<string, { path: string; profileId: ProfileId; kind: string; since: number }>()
   let files: string[] = []
   try {
-    files = readdirSync(dir)
+    files = await readdir(dir)
   } catch {
     return []
   }
   for (const f of files) {
     let j: NativeSessions
     try {
-      j = JSON.parse(readFileSync(join(dir, f), 'utf8'))
+      j = JSON.parse(await readFile(join(dir, f), 'utf8'))
     } catch {
       continue
     }
@@ -1664,12 +1672,12 @@ function ownSessionFiles(): { path: string; profileId: ProfileId; kind: string; 
       try {
         if (cfg.kind === 'claude') {
           path = claudeSessionLog(resolveProfileDir(cfg), sid)
-        } else if (cfg.kind === 'codex') path = codexRollout(cfg, sid)
+        } else if (cfg.kind === 'codex') path = await codexRollout(cfg, sid)
         else if (cfg.kind === 'gemini') path = agyConversationDb(cfg, sid)
       } catch {
         path = null
       }
-      if (!path || !existsSync(path)) continue
+      if (!path || !await stat(path).catch(() => null)) continue
       // accounts sharing one session store (symlinked projects/) list the same file: count it once
       path = safeRealpath(path)
       const since = (j.imported ?? []).includes(sid) ? n(j.importedAt?.[sid]) : 0
@@ -1688,17 +1696,17 @@ const needsCodexAttribution = (entry: FileEntry): boolean =>
 async function readLegacy(): Promise<void> {
   const alreadyDone = stats.legacyDone
   const since30 = Date.now() - CLAUDE_DAYS * DAY
-  for (const f of ownSessionFiles()) {
+  for (const f of await ownSessionFiles()) {
     const previous = stats.legacy[f.path]
     if (alreadyDone && (f.kind !== 'codex' || !previous || !needsCodexAttribution(previous))) continue
     try {
-      const st = statSync(f.path)
+      const st = await stat(f.path)
       const days =
         f.kind === 'claude'
           ? await claudeFileDays(f.path, Math.max(f.since, since30), stats.legacyUntil)
           : f.kind === 'codex'
             ? await codexFileDays(f.path, f.since, stats.legacyUntil)
-            : agyFileDays(f.path, f.since, stats.legacyUntil, st.mtimeMs)
+            : await agyFileDays(f.path, f.since, stats.legacyUntil, st.mtimeMs)
       if (!hasProfile(f.profileId)) continue
       stats.legacy[f.path] = { mtime: st.mtimeMs, size: st.size, profileId: f.profileId, days, ...(f.kind === 'codex' ? { modelAttribution: CODEX_MODEL_ATTRIBUTION } : {}) }
       changed()
@@ -1730,8 +1738,8 @@ export function runBackfill(): Promise<void> {
     try {
       migrate()
       if (!stats.legacyDone || Object.values(stats.legacy).some((f) => f.profileId.startsWith('codex-') && needsCodexAttribution(f))) await readLegacy()
-      const entries = listHistory(true)
-      const cuts = importedCutoffs()
+      const entries = await listHistory(true)
+      const cuts = await importedCutoffs()
       const since = Date.now() - CLAUDE_DAYS * DAY
       const seen = new Set<string>()
       const pathOf = (e: (typeof entries)[number]): string | null => {
@@ -1743,18 +1751,17 @@ export function runBackfill(): Promise<void> {
       }
       for (const e of entries) {
         const path = pathOf(e)
-        if (!path || !existsSync(path)) continue
-        let st: { mtimeMs: number; size: number }
-        try {
-          const f = statSync(path)
-          st = { mtimeMs: f.mtimeMs, size: f.size }
-          // agy writes through the WAL: its mtime/size reflect new turns before a checkpoint
-          if (e.kind === 'gemini' && existsSync(path + '-wal')) {
-            const w = statSync(path + '-wal')
-            st = { mtimeMs: Math.max(f.mtimeMs, w.mtimeMs), size: f.size + w.size }
+        if (!path) continue
+        const file = await stat(path).catch(() => null)
+        if (!file) continue
+        const st = { mtimeMs: file.mtimeMs, size: file.size }
+        // agy writes through the WAL: its mtime/size reflect new turns before a checkpoint
+        if (e.kind === 'gemini') {
+          const wal = await stat(path + '-wal').catch(() => null)
+          if (wal) {
+            st.mtimeMs = Math.max(st.mtimeMs, wal.mtimeMs)
+            st.size += wal.size
           }
-        } catch {
-          continue
         }
         if (e.kind === 'claude' && st.mtimeMs < since) continue
         seen.add(path)
@@ -1762,7 +1769,7 @@ export function runBackfill(): Promise<void> {
         if (prev && prev.mtime === st.mtimeMs && prev.size === st.size && prev.profileId === e.profileId && (e.kind !== 'codex' || !needsCodexAttribution(prev))) continue
         const cut = cuts.get(e.nativeId) ?? 0
         try {
-          const days = e.kind === 'claude' ? await claudeFileDays(path, since, cut) : e.kind === 'codex' ? await codexFileDays(path, 0, cut) : agyFileDays(path, 0, cut, e.updatedAt || st.mtimeMs)
+          const days = e.kind === 'claude' ? await claudeFileDays(path, since, cut) : e.kind === 'codex' ? await codexFileDays(path, 0, cut) : await agyFileDays(path, 0, cut, e.updatedAt || st.mtimeMs)
           if (!hasProfile(e.profileId)) continue
           stats.files[path] = { mtime: st.mtimeMs, size: st.size, profileId: e.profileId, days, ...(e.kind === 'codex' ? { modelAttribution: CODEX_MODEL_ATTRIBUTION } : {}) }
           changed()
@@ -1773,7 +1780,7 @@ export function runBackfill(): Promise<void> {
       }
       // sessions that became AgentSwitch's own (or vanished from the list) no longer count as history
       const listed = new Set(entries.map(pathOf).filter(Boolean))
-      for (const p of Object.keys(stats.files)) if (!listed.has(p) && !seen.has(p) && existsSync(p)) delete stats.files[p]
+      for (const p of Object.keys(stats.files)) if (!listed.has(p) && !seen.has(p) && (await stat(p).then(() => true, () => false))) delete stats.files[p]
     } finally {
       backfill = 'done'
       backfillRunning = null
@@ -2001,7 +2008,7 @@ export function refreshKiroUsage(id: ProfileId, opts?: { force?: boolean }): Pro
 
 /** Trigger provider-specific post-run quota refresh (kept inside the usage/quota adapter layer). */
 export function refreshPostRunQuota(cfg: { id: ProfileId; kind: ProfileKind }, ok: boolean): void {
-  if (cfg.kind === 'codex') refreshCodexQuota(cfg.id)
+  if (cfg.kind === 'codex') void refreshCodexQuota(cfg.id)
   else if (cfg.kind === 'gemini' && ok) void refreshAgyQuota(cfg.id)
   else if (cfg.kind === 'kiro' && ok) void refreshKiroUsage(cfg.id, { force: false })
   else if (hasProfile(cfg.id) && isDeepSeekBalanceAccount(getConfig(cfg.id))) void refreshDeepSeekBalance(cfg.id)
@@ -2031,7 +2038,7 @@ export async function refreshUsage(probe: boolean): Promise<UsageSnapshot> {
       .filter((c) => c.kind === 'codex')
       .map(async (c) => {
         const ok = isLoggedIn(c.id) ? await refreshCodexLive(c.id) : false
-        if (!ok && quotaErrors[c.id]?.kind !== 'auth_expired') refreshCodexQuota(c.id, !!quotaErrors[c.id])
+        if (!ok && quotaErrors[c.id]?.kind !== 'auth_expired') await refreshCodexQuota(c.id, !!quotaErrors[c.id])
       })
   )
   const agyTask = Promise.all(configs.filter((c) => c.kind === 'gemini').map((c) => refreshAgyQuota(c.id)))
@@ -2079,7 +2086,7 @@ export async function refreshUsage(probe: boolean): Promise<UsageSnapshot> {
 
 /** Startup: passive quota checks + backfill in the background, after the window is up. */
 export function startUsage(): void {
-  for (const c of listConfigs()) if (c.kind === 'codex') refreshCodexQuota(c.id)
+  for (const c of listConfigs()) if (c.kind === 'codex') void refreshCodexQuota(c.id)
   setTimeout(() => {
     for (const c of listConfigs()) {
       if (isDeepSeekBalanceAccount(c)) {

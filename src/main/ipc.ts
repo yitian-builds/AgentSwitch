@@ -68,6 +68,10 @@ import { secrets } from './secrets'
 import { permissions } from './acp/permissions'
 import { agyAcpPool, kiroAcpPool } from './acp/pool'
 import { ptyModeAllowed } from './apiKey'
+import { capChatProcessEvent, createIpcBatch, isChatDelta, mergeChatDelta, mergePtyData } from './ipcBatch'
+import { limitConcurrency } from './ioLimit'
+import { storedThread } from '@shared/chat'
+import { ChatTransport } from './chatTransport'
 import { ChatStore } from './chatStore'
 import { createCliUpdateHandler } from './cliUpdate'
 import type { ApiKeyConfig } from '@shared/types'
@@ -110,14 +114,14 @@ import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind, setK
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
 import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags } from './gitOps'
 import { invalidateFileIndex, searchProjectFiles, setFileSearchCacheStore } from './fileSearch'
-import { allowFile, allowRoot, attachmentsDir, fileAccessSnapshot, isAllowedEditorAttachment, isAllowedEditorWorkspace, isAllowedPath } from './fileProtocol'
+import { allowFile, allowedAttachmentPath, allowRoot, attachmentsDir, fileAccessSnapshot, isAllowedEditorAttachment, isAllowedEditorWorkspace, isAllowedPath } from './fileProtocol'
 import { EditorFileWatcher, WorkspaceSingleWatcher, listEditorDir, readEditorFile, resolveAuthorizedEditorPath, saveEditorFile, statEditorFile } from './editorFiles'
 import { IoLatencyObserver } from './ioLatency'
 import { WorkspaceCacheStore } from './workspaceCache'
 import { WorkspaceTextSearcher } from './workspaceSearch'
 import type { EditorActionResult, EditorListDirRequest, EditorReadRequest, EditorSaveRequest, EditorStatRequest, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
-import { closeSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
+import { constants, existsSync, realpathSync, statSync } from 'node:fs'
+import { mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, sep } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { AttachmentText, FileSearchRequest, OnboardingState, RunRequest } from '@shared/types'
@@ -242,9 +246,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     return hasProfile(id) ? getConfig(id).name : id
   }
 
+  const ptyData = createIpcBatch((event) => send(IPC.ptyData, event), mergePtyData, (event) => event.sessionId)
+  const chatEvents = createIpcBatch((event) => send(IPC.chatEvent, event), mergeChatDelta, (event) => event.threadId)
   const ptys = new PtyManager({
-    onData: (e) => send(IPC.ptyData, e),
+    onData: ptyData.push,
     onExit: (e) => {
+      ptyData.flush(e.sessionId)
       const installKind = kindOfInstallSession(e.sessionId)
       if (installKind) {
         const source = installSources.get(installKind) ?? 'install'
@@ -255,13 +262,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
       if (e.mode === 'login') finishLogin(e.sessionId, e.exitCode === 0)
       send(IPC.ptyExit, e)
     },
-    onUrl: (e) => send(IPC.ptyUrl, e),
+    onUrl: (e) => { ptyData.flush(e.sessionId); send(IPC.ptyUrl, e) },
     onStateChange: () => broadcast()
   })
 
   const orchestrator = new Orchestrator(
     (e) => {
-      send(IPC.chatEvent, e)
+      const bounded = capChatProcessEvent(e)
+      if (bounded) chatEvents.push(bounded, isChatDelta(bounded))
       if (e.kind === 'agent' && e.event.t === 'permission') {
         const window = getWindow()
         if (!window || window.isDestroyed() || !window.isFocused()) app.dock?.bounce('informational')
@@ -656,7 +664,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     workspaceSearcher.cancel()
   })
   ipcMain.handle(IPC.gitChanges, (_e, dir: unknown, split: unknown) => gitChanges(dir, split === true))
-  ipcMain.handle(IPC.gitStatus, (_e, dir: unknown) => gitStatus(dir))
+  ipcMain.handle(IPC.gitStatus, (_e, dir: unknown) => gitStatus(dir, true))
   ipcMain.handle(IPC.gitLog, (_e, dir: unknown, limit?: unknown) => gitLog(dir, limit))
   ipcMain.handle(IPC.gitGraph, (_e, dir: unknown, options?: unknown) => gitGraph(dir, options))
   ipcMain.handle(IPC.gitCommitDetail, (_e, dir: unknown, hash: unknown, metadataOnly: unknown) => gitCommitDetail(dir, hash, metadataOnly === true))
@@ -688,13 +696,47 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   // ---- models / chat ------------------------------------------------------------------
   ipcMain.handle(IPC.modelsList, (_e, id: unknown, refresh?: boolean) => listModels(assertId(id), refresh === true))
   const chatStore = new ChatStore(app.getPath('userData'))
-  ipcMain.handle(IPC.chatStoreOpen, (_e, legacy: unknown, aliasOnly: unknown) => {
+  const chatTransport = new ChatTransport()
+  let stageCleanup: ReturnType<typeof setTimeout> | undefined
+  let searchSequence = 0
+  ipcMain.handle(IPC.chatStoreOpen, async (_e, legacy: unknown, aliasOnly: unknown) => {
     if ((legacy !== null && typeof legacy !== 'string') || typeof aliasOnly !== 'boolean') throw new Error('bad request')
-    const opened = chatStore.open(legacy, aliasOnly)
+    const opened = await chatStore.open(legacy, aliasOnly)
     for (const dir of new Set(opened.threads.map((thread) => thread.projectDir))) {
-      if (typeof dir === 'string' && isAbsolute(dir) && cwdExists(dir)) allowRoot(dir)
+      if (typeof dir === 'string' && isAbsolute(dir) && (await stat(dir).catch(() => null))?.isDirectory()) allowRoot(dir)
     }
-    return opened
+    clearTimeout(stageCleanup)
+    // Give Local Storage migration a chance to merge any queued attachments before cleanup.
+    if (opened.hasBackup || legacy === null) {
+      stageCleanup = setTimeout(() => {
+        void cleanStaging(chatStore.queuedAttachmentPaths()).catch(() => {})
+      }, 30_000)
+      stageCleanup.unref()
+    }
+    const active = opened.threads.find((thread) => thread.id === opened.activeId && thread.messageCount === undefined)
+    const body = active ? await chatTransport.encode(_e.sender.id, storedThread(active)) : null
+    return { ...opened, threads: active ? opened.threads.filter((thread) => thread !== active) : opened.threads, body,
+      activePosition: active ? opened.threads.indexOf(active) : -1 }
+  })
+  ipcMain.handle(IPC.chatLoadThread, async (e, id: unknown, full: unknown) => {
+    if (typeof id !== 'string' || id.length > 1024) throw new Error('bad chat id')
+    const thread = await chatStore.loadThread(id, full === true)
+    return thread ? chatTransport.encode(e.sender.id, thread) : null
+  })
+  ipcMain.handle(IPC.chatLoadPage, (e, cursor: unknown) => {
+    if (typeof cursor !== 'string') throw new Error('bad chat cursor')
+    return chatTransport.read(e.sender.id, cursor)
+  })
+  ipcMain.handle(IPC.chatLoadActivityDetail, (_e, id: unknown, messageId: unknown, index: unknown, kind: unknown) => {
+    if (typeof id !== 'string' || typeof messageId !== 'string' || typeof index !== 'number' ||
+        !Number.isSafeInteger(index) || index < 0 || (kind !== 'activity' && kind !== 'other')) throw new Error('bad chat detail')
+    return chatStore.detail(id, messageId, index, kind)
+  })
+  ipcMain.handle(IPC.chatVerifyLegacyBackup, (_e, digest: unknown) =>
+    typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest) ? chatStore.matchesLegacyBackup(digest) : false)
+  ipcMain.handle(IPC.chatSearch, (_e, query: unknown) => {
+    const seq = ++searchSequence
+    return typeof query === 'string' && query.trim() ? chatStore.search(query.slice(0, 500), () => seq === searchSequence) : []
   })
   ipcMain.handle(IPC.chatStoreSave, (_e, session: unknown, revision: unknown, changes: unknown) => chatStore.save(session, revision, changes))
   ipcMain.handle(IPC.chatStoreSaveImportBatch, async (e, session: unknown, revision: unknown, changes: unknown) => {
@@ -708,7 +750,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     }
   })
   ipcMain.on(IPC.chatStoreFlush, (e, session: unknown, revision: unknown, changes: unknown) => {
-    e.returnValue = chatStore.save(session, revision, changes)
+    e.returnValue = chatStore.flush(session, revision, changes)
   })
   ipcMain.handle(IPC.chatSend, (_e, req: RunRequest) => {
     if (!req || typeof req.threadId !== 'string' || typeof req.turnId !== 'string' || typeof req.text !== 'string') throw new Error('bad request')
@@ -725,7 +767,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
       }]
     }) : []
     for (const { path } of attachments) allowFile(path)
-    orchestrator.start({
+    return orchestrator.start({
       threadId: req.threadId,
       turnId: req.turnId,
       projectDir: typeof req.projectDir === 'string' ? req.projectDir : null,
@@ -902,34 +944,32 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   })
   /** Pasted (in-memory) attachments get a real file so CLIs can read them. */
   const stageDir = join(app.getPath('userData'), 'staging')
-  try {
-    const files = readdirSync(stageDir)
-    // Queued messages can still need pasted files after the normal staging lifetime.
-    const queuedPaths = new Set(chatStore.load().threads.flatMap((thread) =>
-      thread.queuedMessages?.flatMap((message) => message.attachments.map((attachment) => attachment.path)) ?? []
-    ))
-    for (const f of files) {
-      const p = join(stageDir, f)
-      if (!queuedPaths.has(p) && Date.now() - statSync(p).mtimeMs > 3 * 86400_000) rmSync(p, { force: true })
+  const attachmentIo = limitConcurrency(4)
+  const cleanStaging = async (queuedPaths: Set<string>) => {
+    const entries = await readdir(stageDir, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (!entry.isFile()) continue
+      const path = join(stageDir, entry.name)
+      if (queuedPaths.has(path)) continue
+      const info = await stat(path).catch(() => null)
+      if (info && Date.now() - info.mtimeMs > 3 * 86400_000) await rm(path, { force: true }).catch(() => {})
     }
-  } catch {
-    /* no staging dir yet */
   }
-  ipcMain.handle(IPC.attachStage, (_e, name: unknown, data: unknown) => {
+  ipcMain.handle(IPC.attachStage, (_e, name: unknown, data: unknown) => attachmentIo(async () => {
     if (!(data instanceof Uint8Array) && !(data instanceof ArrayBuffer)) throw new Error('bad data')
     const buf = Buffer.from(data instanceof ArrayBuffer ? new Uint8Array(data) : data)
     if (buf.length > STAGE_MAX) throw new Error(t('main.attachTooLarge'))
-    mkdirSync(stageDir, { recursive: true })
+    await mkdir(stageDir, { recursive: true })
     const safe = String(name || 'file').replace(/[^\w.\-\u4e00-\u9fa5]/g, '_').slice(-80) || 'file'
     const p = join(stageDir, `${randomBytes(4).toString('hex')}-${safe}`)
-    writeFileSync(p, buf)
+    await writeFile(p, buf, { flag: 'wx', mode: 0o600 })
     allowFile(p)
     return p
-  })
-  ipcMain.handle(IPC.attachRegister, (_e, path: unknown): string | null => {
+  }))
+  ipcMain.handle(IPC.attachRegister, async (_e, path: unknown): Promise<string | null> => {
     if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) return null
     try {
-      if (!statSync(path).isFile()) return null
+      if (!(await stat(path)).isFile()) return null
       allowFile(path)
       return path
     } catch {
@@ -937,21 +977,22 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     }
   })
   /** Text preview of an attached file: allow-listed paths only, 64 KB, binary detected. */
-  ipcMain.handle(IPC.attachRead, (_e, p: unknown): AttachmentText => {
-    if (typeof p !== 'string' || !isAllowedPath(p)) throw new Error('not available')
-    const st = statSync(p)
-    if (!st.isFile()) throw new Error('not available')
-    const fd = openSync(p, 'r')
+  ipcMain.handle(IPC.attachRead, (_e, p: unknown) => attachmentIo(async (): Promise<AttachmentText> => {
+    const real = typeof p === 'string' ? await allowedAttachmentPath(p) : null
+    if (!real) throw new Error('not available')
+    const fd = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
+      const st = await fd.stat()
+      if (!st.isFile()) throw new Error('not available')
       const buf = Buffer.alloc(Math.min(st.size, 64 * 1024))
-      const n = readSync(fd, buf, 0, buf.length, 0)
-      const head = buf.subarray(0, n)
+      const { bytesRead } = await fd.read(buf, 0, buf.length, 0)
+      const head = buf.subarray(0, bytesRead)
       const binary = head.subarray(0, 8000).includes(0)
-      return { text: binary ? '' : head.toString('utf8'), bytes: st.size, truncated: st.size > n, binary }
+      return { text: binary ? '' : head.toString('utf8'), bytes: st.size, truncated: st.size > bytesRead, binary }
     } finally {
-      closeSync(fd)
+      await fd.close()
     }
-  })
+  }))
 
   // ---- system -----------------------------------------------------------------------
   ipcMain.handle(IPC.clipboardWrite, (_e, text: string) => clipboard.writeText(String(text)))
@@ -1254,10 +1295,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     }
     await active.completed
   })
-  ipcMain.handle(IPC.pathsExist, (_e, paths: unknown): Record<string, boolean> => {
+  ipcMain.handle(IPC.pathsExist, async (_e, paths: unknown): Promise<Record<string, boolean>> => {
     if (!Array.isArray(paths)) return {}
-    return Object.fromEntries([...new Set(paths.slice(0, 200))].flatMap((path) =>
-      typeof path === 'string' ? [[path, isAbsolute(path) && existsSync(path)]] : []))
+    const unique = [...new Set(paths.slice(0, 200).filter((path): path is string => typeof path === 'string'))]
+    return Object.fromEntries(await Promise.all(unique.map((path) => attachmentIo(async () =>
+      [path, isAbsolute(path) && await stat(path).then(() => true, () => false)] as const))))
   })
   ipcMain.handle(IPC.showInFolder, (_e, p: unknown) => {
     if (typeof p !== 'string' || !p.trim()) return

@@ -26,7 +26,7 @@ export type TransferWorkerMessage =
   | { result: TransferJobs[keyof TransferJobs]['result'] }
   | { error: string; code?: string }
 
-function canonical(path: string | null): string | null {
+function canonical(path: string | null | undefined): string | null {
   if (!path || !isAbsolute(path)) return null
   try { return realpathSync(path) } catch { return null }
 }
@@ -44,7 +44,7 @@ async function run(job: TransferJob, onProgress: (progress: TransferUpdate) => v
     onProgress({ phase: 'preparing', current: 0, total: job.bundle?.threads?.length ?? 0, percent: 0 })
     const candidates = new Set([
       attachmentStoragePath(job.userData), job.stageDir, join(job.userData, 'workspaces'),
-      ...threads.load().threads.flatMap((thread) => [thread.projectDir, thread.workdir])
+      ...job.bundle.threads.flatMap(({ thread, sourceWorkdir }) => [thread.projectDir, sourceWorkdir])
     ])
     const roots = [...job.access.roots]
     for (const path of candidates) {
@@ -57,7 +57,7 @@ async function run(job: TransferJob, onProgress: (progress: TransferUpdate) => v
     })
   }
   onProgress({ phase: 'validating', current: 0, total: 0, percent: 0 })
-  const known = new Set(threads.load().threads.map((thread) => thread.projectDir))
+  const known = new Set((await threads.listSummaries()).threads.map((thread) => thread.projectDir))
   const canReadPath = canRead(job.access)
   const projectMap = Object.fromEntries(Object.entries(job.request.projectMap).filter(([, path]) => {
     if (typeof path !== 'string') return false

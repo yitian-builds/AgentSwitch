@@ -1,7 +1,9 @@
 import { resolveRateLimitUntil, type RateLimitState } from '@shared/rateLimit'
 import { app } from 'electron'
 import { randomBytes } from 'node:crypto'
-import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { constants, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { copyFile, open, readdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { limitConcurrency } from './ioLimit'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { LEGACY_USER_DATA } from './legacy'
 import type { AgentEvent, ChatEvent, Usage, ProfileConfig, ProfileId, ResolvedRunAttachment, RunAgentRef, RunRequest, StepStatus } from '@shared/types'
@@ -99,6 +101,7 @@ interface Step {
 }
 
 interface Turn {
+  taskWrite: Promise<void>
   req: RunRequest
   cwd: string
   runDir: string
@@ -211,34 +214,38 @@ const handoffPrompt = (target: string): string =>
 
 // ---- file snapshots (fallback detection of produced files) ------------------------------------
 
-function snapshot(root: string, extra: string[], filter: ReturnType<typeof createOutputFilter>): Map<string, string> {
-  const out = new Map<string, string>()
-  const walk = (dir: string, depth: number): void => {
-    if (out.size >= SNAPSHOT_MAX_FILES || depth > 8) return
-    let entries: import('node:fs').Dirent[]
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const e of entries) {
-      if (out.size >= SNAPSHOT_MAX_FILES) return
-      const p = join(dir, e.name)
-      if (e.isDirectory()) {
-        if (!extra.includes(p) && !filter.shouldSkipDir(p)) walk(p, depth + 1)
-      } else if (e.isFile() && !filter.shouldIgnoreFile(p)) {
-        try {
-          const st = statSync(p)
-          out.set(p, `${st.mtimeMs}:${st.size}`)
-        } catch {
-          /* vanished */
+const snapshotIo = limitConcurrency(4)
+
+async function snapshot(root: string, extra: string[], filter: ReturnType<typeof createOutputFilter>): Promise<Map<string, string>> {
+  return snapshotIo(async () => {
+    const out = new Map<string, string>()
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      if (out.size >= SNAPSHOT_MAX_FILES || depth > 8) return
+      let entries: import('node:fs').Dirent[]
+      try {
+        entries = await readdir(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const e of entries) {
+        if (out.size >= SNAPSHOT_MAX_FILES) return
+        const p = join(dir, e.name)
+        if (e.isDirectory()) {
+          if (!extra.includes(p) && !filter.shouldSkipDir(p)) await walk(p, depth + 1)
+        } else if (e.isFile() && !filter.shouldIgnoreFile(p)) {
+          try {
+            const st = await stat(p)
+            out.set(p, `${st.mtimeMs}:${st.size}`)
+          } catch {
+            /* vanished */
+          }
         }
       }
     }
-  }
-  walk(root, 0)
-  for (const d of extra) if (existsSync(d)) walk(d, 0)
-  return out
+    await walk(root, 0)
+    for (const dir of extra) await walk(dir, 0)
+    return out
+  })
 }
 
 // ---- prompt building ------------------------------------------------------------------------
@@ -305,6 +312,26 @@ function mentionTasks(req: RunRequest): { ref: RunAgentRef; task: string }[] {
     seg = seg.replace(PUNCT, '').replace(/^(然后|再|并且|最后|接着)?(让|由|请)?/, '').replace(/(然后|再|并且|最后|接着)?(让|由|请)?$/, '').replace(PUNCT, '')
     return { ref: m.ref, task: seg || '协助完成用户的请求' }
   })
+}
+
+const copyAttachment = limitConcurrency(4)
+
+async function readHandoffPreview(path: string | null | undefined): Promise<string> {
+  if (!path) return ''
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    try {
+      if (!(await file.stat()).isFile()) return ''
+      const buffer = Buffer.alloc(HANDOFF_DOC_CHARS * 4 + 4)
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
+      const text = buffer.toString('utf8', 0, bytesRead)
+      return text.length > HANDOFF_DOC_CHARS ? text.slice(0, HANDOFF_DOC_CHARS) + '\n…（已截断，完整内容见文件）' : text
+    } finally {
+      await file.close()
+    }
+  } catch {
+    return ''
+  }
 }
 
 export class Orchestrator {
@@ -388,7 +415,7 @@ export class Orchestrator {
     return true
   }
 
-  start(req: RunRequest): void {
+  async start(req: RunRequest): Promise<void> {
     if (this.turns.has(req.threadId)) throw new Error(t('main.busy'))
     if (!hasProfile(req.driver.profileId)) throw new Error(t('main.noDriver'))
 
@@ -406,16 +433,30 @@ export class Orchestrator {
     mkdirSync(join(runDir, 'attachments'), { recursive: true })
     mkdirSync(outDir, { recursive: true })
 
-    const { attachments, archivedAttachments, serializedText, body } = this.resolveAttachments(req, cwd, runDir)
-
     let resolveDone!: () => void
     const done = new Promise<void>((resolve) => { resolveDone = resolve })
     const checkpoint = this.checkpoints.begin(req.threadId, req.turnId, cwd).catch(() => {})
     const turn: Turn = {
-      req, cwd, runDir, outDir, attachments, serializedText, done, resolveDone, checkpoint,
+      req, cwd, runDir, outDir, attachments: [], serializedText: req.text, done, resolveDone, checkpoint, taskWrite: Promise.resolve(),
       steps: [], idx: 0, current: null, stopped: false, paused: null, retryBudget: MAX_RETRIES, counter: 0, named: []
     }
     this.turns.set(req.threadId, turn)
+    let resolved: Awaited<ReturnType<Orchestrator['resolveAttachments']>>
+    try {
+      resolved = await this.resolveAttachments(req, cwd, runDir)
+    } catch (error) {
+      if (turn.stopped) return
+      this.end(turn, 'error')
+      throw error
+    }
+    if (turn.stopped) return
+    if (!hasProfile(req.driver.profileId)) {
+      this.end(turn, 'error')
+      throw new Error(t('main.noDriver'))
+    }
+    const { attachments, archivedAttachments, serializedText, body } = resolved
+    turn.attachments = attachments
+    turn.serializedText = serializedText
     this.emit({ kind: 'turn-start', threadId: req.threadId, turnId: req.turnId, cwd,
       ...(archivedAttachments.length && { archivedAttachments }) })
 
@@ -451,28 +492,28 @@ export class Orchestrator {
     void checkpoint.then(() => this.next(turn))
   }
 
-  private resolveAttachments(req: RunRequest, cwd: string, runDir: string) {
+  private async resolveAttachments(req: RunRequest, cwd: string, runDir: string) {
     const archivedAttachments: { from: string; to: string }[] = []
     const files = new Map<string, ResolvedRunAttachment>()
     const references: ResolvedRunAttachment[] = []
-    const realFile = (path: string | undefined): string | null => {
+    const realFile = async (path: string | undefined): Promise<string | null> => {
       if (!path || !isAbsolute(path)) return null
       try {
-        const real = realpathSync(path)
-        return statSync(real).isFile() ? real : null
+        const real = await realpath(path)
+        return (await stat(real)).isFile() ? real : null
       } catch {
         return null
       }
     }
     if (!req.attachments.length) return { attachments: [], archivedAttachments, serializedText: req.text, body: req.text }
-    const realCwd = realpathSync(cwd)
+    const realCwd = await realpath(cwd)
     const stageDir = join(app.getPath('userData'), 'staging')
     let staging = stageDir
-    try { staging = realpathSync(stageDir) } catch { /* No in-memory uploads have been staged yet. */ }
+    try { staging = await realpath(stageDir) } catch { /* No in-memory uploads have been staged yet. */ }
 
     for (const input of req.attachments) {
       if (!isAbsolute(input.path) || input.path.includes('\0')) continue
-      const real = realFile(input.path) ?? realFile(input.fallbackPath)
+      const real = await realFile(input.path) ?? await realFile(input.fallbackPath)
       const key = real ?? resolve(input.path)
       const label = attachmentRefLabel(input)
       let attachment = files.get(key)
@@ -492,7 +533,7 @@ export class Orchestrator {
             while (existsSync(target)) {
               target = join(runDir, 'attachments', `${basename(name, extname(name))}-${uid().slice(0, 4)}${extname(name)}`)
             }
-            copyFileSync(key, target, constants.COPYFILE_EXCL)
+            await copyAttachment(() => copyFile(key, target, constants.COPYFILE_EXCL))
             absPath = target
           } catch (error) {
             this.log(req.driver.profileId, `[attachments] archive ${input.path}: ${String(error)}\n`)
@@ -548,7 +589,7 @@ export class Orchestrator {
     if (!turn) return
     turn.stopped = true
     if (turn.current) turn.current.kill(force)
-    else this.end(turn, 'stopped')
+    else if (turn.steps[turn.idx]?.status !== 'running') this.end(turn, 'stopped')
   }
 
   abortProfile(id: ProfileId): void {
@@ -610,7 +651,7 @@ export class Orchestrator {
     return step
   }
 
-  private writeTask(turn: Turn): void {
+  private writeTask(turn: Turn): Promise<void> {
     const task = {
       turnId: turn.req.turnId,
       threadId: turn.req.threadId,
@@ -632,17 +673,16 @@ export class Orchestrator {
         files: s.outputs
       }))
     }
-    try {
-      writeFileSync(join(turn.runDir, 'task.json'), JSON.stringify(task, null, 2))
-    } catch {
+    const contents = JSON.stringify(task, null, 2)
+    turn.taskWrite = turn.taskWrite.then(() => writeFile(join(turn.runDir, 'task.json'), contents)).catch(() => {
       /* project dir may have become read-only */
-    }
+    })
+    return turn.taskWrite
   }
 
   private end(turn: Turn, status: 'done' | 'stopped' | 'error'): void {
     if (turn.ending || this.turns.get(turn.req.threadId) !== turn) return
-    this.writeTask(turn)
-    turn.ending = turn.checkpoint
+    turn.ending = Promise.all([turn.checkpoint, this.writeTask(turn)])
       .then(() => this.checkpoints.finish(turn.req.threadId, turn.req.turnId))
       .catch(() => {})
       .then(() => {
@@ -672,7 +712,7 @@ export class Orchestrator {
    */
   private sentSystem = new Map<string, { fixed: string; turns: number }>()
 
-  private prompt(turn: Turn, step: Step, recap: string, resuming: boolean): StepPrompt {
+  private prompt(turn: Turn, step: Step, recap: string, resuming: boolean, handoffPreview: string): StepPrompt {
     const cfg = getConfig(step.profileId)
     const caps = getProviderCapabilities(cfg.kind)
     const rel = (p: string): string => relative(turn.cwd, p) || '.'
@@ -727,14 +767,7 @@ export class Orchestrator {
       return stepPrompt(parts, sys, turnLines)
     }
     if (turn.req.handoffDoc) {
-      let doc = ''
-      try {
-        doc = readFileSync(turn.req.handoffDoc, 'utf8')
-      } catch {
-        /* missing: path is still given */
-      }
-      if (doc.length > HANDOFF_DOC_CHARS) doc = doc.slice(0, HANDOFF_DOC_CHARS) + '\n…（已截断，完整内容见文件）'
-      parts.push(`## 交接文档（前一个模型写给你的，文件：${turn.req.handoffDoc}）`, doc || '（文件读取失败，请自行打开上面的路径）', '', '请先阅读交接文档，在此基础上继续。', '')
+      parts.push(`## 交接文档（前一个模型写给你的，文件：${turn.req.handoffDoc}）`, handoffPreview || '（文件读取失败，请自行打开上面的路径）', '', '请先阅读交接文档，在此基础上继续。', '')
     }
     const prev = turn.steps.slice(0, turn.steps.indexOf(step)).filter((s) => s.status === 'done')
     if (prev.length) {
@@ -813,16 +846,13 @@ export class Orchestrator {
     }
     const cfg = getConfig(step.profileId)
     const ids = { threadId: turn.req.threadId, turnId: turn.req.turnId, stepId: step.id }
-    step.status = 'running'
-    this.writeTask(turn)
-    this.emit({ kind: 'step-start', ...ids })
-    this.busy.set(cfg.id, (this.busy.get(cfg.id) ?? 0) + 1)
-    this.onState()
-
     const allowDirs = [turn.outDir]
     let outputFilter = createOutputFilter(turn.cwd, { allowDirs })
-    const before = snapshot(turn.cwd, allowDirs, outputFilter)
     const baseline = new FileBaseline(turn.cwd)
+    const [handoffPreview, before] = await Promise.all([
+      readHandoffPreview(turn.req.handoffDoc), snapshot(turn.cwd, allowDirs, outputFilter), baseline.capture()
+    ])
+    if (turn.stopped || turn.ending) return
     const reported = new Set<string>()
     const written = new Set<string>()
     const { transcript, threadId, sessionScope } = turn.req
@@ -841,23 +871,37 @@ export class Orchestrator {
     let threadHistory: ThreadHistoryConfig | undefined
     if (acp && historySupported) {
       try {
-        threadHistory = upsertPersistentThreadHistory(cfg.id, threadId, transcript)
+        threadHistory = await upsertPersistentThreadHistory(cfg.id, threadId, transcript)
       } catch (error) {
         this.log(cfg.id, `[thread history] ${String(error)}\n`)
       }
     }
     let recap = budgetedHandoff(entries, budget, !resume, acp ? !!threadHistory : historySupported)
-    let history: ReturnType<typeof createThreadHistory> | undefined
+    let history: Awaited<ReturnType<typeof createThreadHistory>> | undefined
     if (!acp && recap.readable) {
       try {
-        history = createThreadHistory(threadId, transcript)
+        history = await createThreadHistory(threadId, transcript)
         threadHistory = history.config
       } catch (error) {
         this.log(cfg.id, `[thread history] ${String(error)}\n`)
         recap = budgetedHandoff(entries, budget, !resume, false)
       }
     }
-    const { prompt, system: fixed } = this.prompt(turn, step, recap.text, !!resume)
+    if (turn.stopped || turn.ending) {
+      await history?.dispose().catch(() => {})
+      return
+    }
+    await this.writeTask(turn)
+    if (turn.stopped || turn.ending) {
+      await history?.dispose().catch(() => {})
+      return
+    }
+    step.status = 'running'
+    void this.writeTask(turn)
+    this.emit({ kind: 'step-start', ...ids })
+    this.busy.set(cfg.id, (this.busy.get(cfg.id) ?? 0) + 1)
+    this.onState()
+    const { prompt, system: fixed } = this.prompt(turn, step, recap.text, !!resume, handoffPreview)
     const inline = usesInlineSystemPrompt(cfg.kind, cfg.agyTransport)
     const sent = inline && resume ? this.sentSystem.get(resume) : undefined
     // the resumed session already holds the fixed instructions (this turn's lines are in the prompt)
@@ -871,6 +915,7 @@ export class Orchestrator {
     const stepStreaming = cfg.kind !== 'codex'
     const providerLabel = resolveProviderLabel(cfg)
     const allowNativeTitle = turn.req.wantTitle === true && (step.kind === 'own' || step.kind === 'summary')
+    let fileUpdates = Promise.resolve()
     const emit = (event: AgentEvent): void => {
       if (turn.abortedProfile === cfg.id) return
       if (event.t === 'quota') return recordQuota(cfg.id, event.quota, 'claude-stream')
@@ -924,11 +969,19 @@ export class Orchestrator {
           written.add(abs)
           // finished edits without a CLI-supplied patch: diff against the pre-step baseline
           if (event.status !== 'running') {
-            if (event.detail?.diff) baseline.touch(abs)
-            else {
-              const diff = baseline.diff(abs)
-              if (diff) event = { ...event, detail: { ...event.detail, diff } }
-            }
+            const activity = event
+            fileUpdates = fileUpdates.then(async () => {
+              let diff: string | null = null
+              if (activity.detail?.diff) await baseline.touch(abs)
+              else diff = await baseline.diff(abs)
+              if (turn.abortedProfile !== cfg.id) {
+                this.emit({
+                  kind: 'agent', ...ids,
+                  event: diff ? { ...activity, detail: { ...activity.detail, diff } } : activity
+                })
+              }
+            }).catch((error) => this.log(cfg.id, `[file changes] ${String(error)}\n`))
+            return
           }
         }
         if (event.t === 'output') {
@@ -954,12 +1007,12 @@ export class Orchestrator {
         prompt,
         promptWithoutThreadHistory: acp && recap.readable ? () => {
           const fallback = budgetedHandoff(entries, budget, !resume, false)
-          return this.prompt(turn, step, fallback.text, !!resume).prompt
+          return this.prompt(turn, step, fallback.text, !!resume, handoffPreview).prompt
         } : undefined,
         freshPrompt: resume && (acp || cfg.kind === 'kiro') ? (hasHistory = !!threadHistory) => {
           const freshEntries = unseenTranscript(numberedTranscript, cfg.id, false)
           const freshRecap = budgetedHandoff(freshEntries, budget, true, hasHistory && !!threadHistory)
-          return this.prompt(turn, step, freshRecap.text, false).prompt
+          return this.prompt(turn, step, freshRecap.text, false, handoffPreview).prompt
         } : undefined,
         system,
         freshSystem: cfg.kind === 'kiro' ? fixed ?? undefined : undefined,
@@ -974,13 +1027,14 @@ export class Orchestrator {
       (text) => { if (turn.abortedProfile !== cfg.id) this.log(cfg.id, text) }
     )
     turn.current = handle
-    const r = await handle.done.finally(() => {
+    const r = await handle.done.finally(async () => {
       try {
-        history?.dispose()
+        await history?.dispose()
       } catch (error) {
         this.log(cfg.id, `[thread history] ${String(error)}\n`)
       }
     })
+    await fileUpdates
     turn.current = null
     if (turn.abortedProfile === cfg.id) {
       step.status = 'stopped'
@@ -1062,7 +1116,7 @@ export class Orchestrator {
 
     // files changed on disk but not reported by the CLI's own events
     outputFilter = createOutputFilter(turn.cwd, { allowDirs })
-    const after = snapshot(turn.cwd, allowDirs, outputFilter)
+    const after = await snapshot(turn.cwd, allowDirs, outputFilter)
     let extra = 0
     for (const [p, sig] of after) {
       if (before.get(p) === sig || reported.has(p) || extra >= 30) continue
@@ -1071,12 +1125,13 @@ export class Orchestrator {
       emit({ t: 'output', path: p })
     }
 
+    await fileUpdates
     if (pendingText === '<') this.emit({ kind: 'agent', ...ids, event: { t: 'text', delta: pendingText } })
     const marks = readMarks(step.text)
     const reply = stripMarks(step.text)
     try {
-      writeFileSync(join(turn.runDir, `step-${step.n}.md`), reply)
-      writeFileSync(join(turn.runDir, `step-${step.n}.files.json`), JSON.stringify(step.outputs, null, 2))
+      await writeFile(join(turn.runDir, `step-${step.n}.md`), reply)
+      await writeFile(join(turn.runDir, `step-${step.n}.files.json`), JSON.stringify(step.outputs, null, 2))
     } catch {
       /* ignore */
     }
@@ -1102,7 +1157,7 @@ export class Orchestrator {
         const dir = join(turn.cwd, '.agentswitch', 'handoffs')
         mkdirSync(dir, { recursive: true })
         const file = join(dir, `${turn.req.turnId.replace(/[^\w-]/g, '')}.md`)
-        writeFileSync(file, reply.trim() + '\n')
+        await writeFile(file, reply.trim() + '\n')
         this.emit({ kind: 'handoff', threadId: turn.req.threadId, turnId: turn.req.turnId, path: file, to, ok: true })
       } catch (e) {
         this.emit({ kind: 'handoff', threadId: turn.req.threadId, turnId: turn.req.turnId, path: '', to, ok: false, error: String(e) })

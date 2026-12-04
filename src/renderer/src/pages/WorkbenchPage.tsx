@@ -308,9 +308,21 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     }, 650)
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }, [])
+  const messages = useMemo(() => threadMessages(thread), [thread?.messages, thread?.history])
+  const [messageWindow, setMessageWindow] = useState({ threadId, count: 30 })
+  const firstVisible = Math.max(0, messages.length - (messageWindow.threadId === threadId ? messageWindow.count : 30))
+  const prependOffset = useRef<{ threadId: string | undefined; height: number; top: number } | null>(null)
+  const pendingJump = useRef<string | null>(null)
+  const showEarlier = () => {
+    const el = scroller.current
+    if (!firstVisible || !el || prependOffset.current) return
+    stick.current = false
+    prependOffset.current = { threadId, height: el.scrollHeight, top: el.scrollTop }
+    setMessageWindow({ threadId, count: messages.length - firstVisible + 30 })
+  }
   const [flashingAnchorId, setFlashingAnchorId] = useState<string | null>(null)
   const flashTimerRef = useRef<number | null>(null)
-  const jumpToTurn = useCallback((anchorId: string) => {
+  const scrollToTurn = useCallback((anchorId: string) => {
     const el = scroller.current
     if (!el) return
     const target = el.querySelector<HTMLElement>(`[data-turn-anchor="${CSS.escape(anchorId)}"]`)
@@ -328,12 +340,32 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       }, 850)
     })
   }, [])
+  const jumpToTurn = useCallback((anchorId: string) => {
+    const index = messages.findIndex((message) => message.id === anchorId)
+    if (index >= 0 && index < firstVisible) {
+      pendingJump.current = anchorId
+      stick.current = false
+      setMessageWindow({ threadId, count: messages.length - index + 2 })
+      return
+    }
+    scrollToTurn(anchorId)
+  }, [firstVisible, messages, scrollToTurn, threadId])
+  useLayoutEffect(() => {
+    const jump = pendingJump.current
+    if (jump) {
+      pendingJump.current = null
+      scrollToTurn(jump)
+    }
+    const previous = prependOffset.current
+    prependOffset.current = null
+    const el = scroller.current
+    if (previous && previous.threadId === threadId && el) el.scrollTop = previous.top + el.scrollHeight - previous.height
+  }, [firstVisible, scrollToTurn, threadId])
   useEffect(() => () => {
     if (scrollTimer.current) window.clearTimeout(scrollTimer.current)
     if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current)
   }, [])
-  const messages = useMemo(() => threadMessages(thread), [thread])
-  const showWizard = messages.length === 0 && shouldShowZeroAccountWizard(loaded, profiles)
+  const showWizard = thread?.messageCount === undefined && messages.length === 0 && shouldShowZeroAccountWizard(loaded, profiles)
   const wasInWizard = useRef(false)
   useEffect(() => {
     if (showWizard) wasInWizard.current = true
@@ -346,7 +378,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       }
     }
   }, [showWizard, profiles, threadId, toast])
-  const filePaths = useMemo(() => messages.flatMap((msg) => {
+  const filePaths = useMemo(() => messages.slice(firstVisible).flatMap((msg) => {
     if (msg.role === 'user') return msg.attachments.flatMap((a) => attachmentPaths(a, projectDir))
     if (msg.role !== 'assistant') return []
     const rawFiles = outputRefsForMessage(msg, projectDir, sourceProjectDir)
@@ -354,7 +386,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     return prepareOutputFilePills(rawFiles, projectDir)
       .slice(0, 12)
       .flatMap(({ file }) => resolveOutputFileCandidates(file, projectDir))
-  }), [messages, projectDir, sourceProjectDir])
+  }), [messages, firstVisible, projectDir, sourceProjectDir])
   const [readerOpen, setReaderOpen] = useState(false)
   const codeEditor = useCodeEditor(projectDir, developer || readerOpen)
   const openDocument = useCallback((path: string) => {
@@ -646,7 +678,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const startWithHistory = () => {
     if (!thread || !driverP) return
     stick.current = true
-    continueInNewThread(thread.id, { profileId: driverP.id, model: driverModel }, participants)
+    void continueInNewThread(thread.id, { profileId: driverP.id, model: driverModel }, participants).catch(() => toast({ kind: 'error', title: t('chat.loadFailed') }))
   }
   useLayoutEffect(() => {
     const el = scroller.current
@@ -664,7 +696,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     setAtBottom(true)
     const el = scroller.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [thread?.id])
+    setMessageWindow({ threadId, count: 30 })
+  }, [threadId])
 
   const [composerSeed, setComposerSeed] = useState<{ seq: number; text: string; atts: Attachment[]; quote: MessageQuote | null; append?: boolean } | null>(null)
   const [fileRefSeed, setFileRefSeed] = useState<FileRefSeed | null>(null)
@@ -891,7 +924,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
         <div
           ref={scroller}
           data-scroller
-          className="min-h-0 flex-1 overflow-y-auto"
+          className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
           onWheel={() => {
             scrollingToBottom.current = false
           }}
@@ -904,6 +937,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             }
             stick.current = near
             setAtBottom(near)
+            if (!near && el.scrollTop < 80) showEarlier()
           }}
         >
           <div className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col px-3.5 pt-2 @min-[640px]/chat-pane:px-5 @min-[720px]/chat-pane:pl-9 @min-[1040px]/chat-pane:pr-6 @min-[1160px]/chat-pane:pl-6" style={{ paddingBottom: 24 }}>
@@ -942,7 +976,9 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                 </button>
               </div>
             )}
-            {messages.length === 0 ? (
+            {thread?.messageCount !== undefined ? (
+              <div className="py-6 text-center text-[12px] text-ink-3" role="status">{t('chat.loading')}</div>
+            ) : messages.length === 0 ? (
               showWizard ? <ZeroAccountWizard /> : loaded && (
                 <StarterScenes mode={uiMode} profiles={sorted} driverId={driverP?.id ?? null}
                   onPick={(prompt, leadId) => {
@@ -955,12 +991,17 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
               )
             ) : (
               <div className="space-y-6">
+                {firstVisible > 0 && (
+                  <button type="button" className="mx-auto block rounded-lg px-3 py-1.5 text-[12px] text-ink-2 tabular-nums hover:bg-fill" onClick={showEarlier}>
+                    {t('chat.loadEarlier', { n: firstVisible })}
+                  </button>
+                )}
                 <MarkdownBase.Provider value={markdownBase}>
                   {(() => {
                     const threadBusy = isThreadBusy(thread)
                     const rewindBlocked = !thread || threadBusy || !!thread.pause || (thread.queuedMessages?.length ?? 0) > 0
                     const activeThreadId = thread?.id ?? null
-                    return messages.map((m) => {
+                    return messages.slice(firstVisible).map((m) => {
                       if (m.role === 'system') return <SystemDivider key={m.id} msg={m} />
                       if (m.role === 'user') {
                         const canRewind = !!thread && editableIds.has(m.id) && m.kind !== 'handoff'
@@ -989,7 +1030,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                           latest={m.id === lastReplyId}
                           onQuote={m.content.trim() ? onQuote : undefined}
                           checkpoint={checkpoint}
-                          threadId={checkpoint ? activeThreadId : null}
+                          threadId={activeThreadId}
                           threadBusy={checkpoint ? threadBusy : false}
                           onCheckpointChange={checkpoint ? onCheckpointChange : undefined}
                         />
@@ -1205,7 +1246,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
               <TaskSummaryBar thread={thread} />
             </>
           }
-          queue={thread?.queuedMessages?.length ? <QueuedMessages key={thread.id} thread={thread} confirmBusy={confirmExternalBusy} /> : null}
+          queue={thread?.messageCount === undefined && thread?.queuedMessages?.length ? <QueuedMessages key={thread.id} thread={thread} confirmBusy={confirmExternalBusy} /> : null}
           suggestion={thread && !isThreadBusy(thread) ? thread.suggestedInput : null}
           history={inputHistory}
           seed={composerSeed}
@@ -1807,7 +1848,7 @@ const AssistantBlock = memo(function AssistantBlock({
           {msg.thinking && <ThinkingCard t={msg.thinking} live={streaming} />}
           <div ref={detailsRef}>
             {(msg.activity.length > 0 || (msg.others?.length ?? 0) > 0) && (
-              <ActivityBar uiMode={uiMode} items={msg.activity} others={msg.others ?? []} permissions={inlinePermissions} live={streaming && (!plainLanguage ? !msg.content : msg.activity.some((activity) => activity.status === 'running'))} openSeq={detailsSeq} />
+              <ActivityBar threadId={threadId} messageId={msg.id} uiMode={uiMode} items={msg.activity} others={msg.others ?? []} permissions={inlinePermissions} live={streaming && (!plainLanguage ? !msg.content : msg.activity.some((activity) => activity.status === 'running'))} openSeq={detailsSeq} />
             )}
           </div>
           {standalonePermissions?.map((permission) => <PermissionCard key={permission.requestId} permission={permission} uiMode={uiMode} />)}

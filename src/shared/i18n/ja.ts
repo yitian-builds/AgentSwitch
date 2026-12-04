@@ -724,6 +724,7 @@ export const ja: Dict = {
   'md.clickZoom': 'クリックで拡大',
   'md.imageBroken': '画像をプレビューできません',
 
+  'chat.loadEarlier': '以前のメッセージを読み込む（残り {n} 件）',
   'chat.loading': 'チャットを開いています…',
   'chat.loadFailed': 'チャットを開けませんでした。アプリを開き直してください。',
   'chat.closeTitle': '未保存のチャット内容',

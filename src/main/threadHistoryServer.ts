@@ -2,6 +2,20 @@ import { isAbsolute } from 'node:path'
 import { createInterface } from 'node:readline'
 import { createThreadHistoryReader, readThreadPage, searchThread, threadTools } from './threadHistoryTools'
 
+// A CLI may outlive AgentSwitch while still holding the child's stdin open.
+const parentPid = process.ppid
+const appPid = Number(process.env.AGENTSWITCH_HISTORY_OWNER_PID)
+const checkOwner = setInterval(() => {
+  if (process.ppid !== parentPid) process.exit(0)
+  for (const pid of [parentPid, appPid]) {
+    if (!Number.isSafeInteger(pid) || pid <= 1) continue
+    try { process.kill(pid, 0) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') process.exit(0)
+    }
+  }
+}, 2_000)
+checkOwner.unref()
+
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 const [path, threadId, mode] = process.argv.slice(2)
 if (!path || !isAbsolute(path) || !threadId) throw new Error('Expected an absolute history path and a conversation ID')
@@ -10,7 +24,15 @@ const readHistory = createThreadHistoryReader(path, threadId)
 const snapshot = mode === '--refresh' ? undefined : readHistory()
 const send = (message: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
 
-createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', (line) => {
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity })
+const close = () => {
+  clearInterval(checkOwner)
+  process.exitCode = 0
+}
+input.once('close', close)
+process.stdin.once('end', close)
+process.stdin.once('close', close)
+input.on('line', (line) => {
   let request
   try {
     request = JSON.parse(line)

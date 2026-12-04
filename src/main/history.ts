@@ -1,17 +1,18 @@
+import { access, mkdir, open, readdir, readFile, realpath, stat, writeFile, type FileHandle } from 'node:fs/promises'
 import { app } from 'electron'
-import { closeSync, copyFileSync, createReadStream, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { createReadStream, readFileSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { LEGACY_USER_DATA } from './legacy'
 import { createInterface } from 'node:readline'
 import { createTwoFilesPatch } from 'diff'
-import { DatabaseSync } from 'node:sqlite'
+import { queryHistory } from './historySqlite'
 import type { AgentEvent, HistoryActivity, HistoryEntry, HistoryMessage, HistoryStat, HistoryThread, ProfileConfig, ProfileId } from '@shared/types'
 import { agyTool, capJson, capText, claudeResult, claudeTool, createdDiff, unwrapShell } from './agentRunner'
 import { expandHome, listConfigs } from './profiles'
 import { getProviderCapabilities } from '@shared/providerCapabilities'
 import { t } from './i18n'
 import { nativeSessionEntries, type NativeSessions } from './historyResume'
+import { limitConcurrency } from './ioLimit'
 
 /**
  * Local CLI history (strictly read-only): claude ~/.claude/projects/*.jsonl, codex
@@ -57,87 +58,57 @@ const isDir = (p: string | null): boolean => {
 /** CLI sessions of chats deleted in AgentSwitch (userData/deleted-sessions.json): never listed again. */
 export function deletedSessions(): Set<string> {
   try {
-    const j = JSON.parse(readFileSync(join(app.getPath('userData'), 'deleted-sessions.json'), 'utf8'))
-    return new Set(Array.isArray(j) ? j.filter((x: unknown): x is string => typeof x === 'string') : [])
+    return parseDeletedSessions(readFileSync(join(app.getPath('userData'), 'deleted-sessions.json'), 'utf8'))
   } catch {
     return new Set()
   }
 }
 
-export function ownSessions(): Set<string> {
-  const out = deletedSessions()
-  const dir = join(app.getPath('userData'), 'threads')
-  let files: string[] = []
+function parseDeletedSessions(text: string): Set<string> {
   try {
-    files = readdirSync(dir)
+    const rows: unknown = JSON.parse(text)
+    return new Set(Array.isArray(rows) ? rows.filter((x): x is string => typeof x === 'string') : [])
   } catch {
-    return out
+    return new Set()
   }
-  for (const f of files) {
+}
+
+async function* sessionMaps(): AsyncGenerator<NativeSessions> {
+  const dir = join(app.getPath('userData'), 'threads')
+  const files = await readdir(dir, { withFileTypes: true }).catch(() => [])
+  for (const file of files) {
+    if (!file.isFile()) continue
     try {
-      const j = JSON.parse(readFileSync(join(dir, f), 'utf8')) as NativeSessions
-      const imp = new Set(j.imported ?? [])
-      for (const [, sid] of nativeSessionEntries(j)) if (!imp.has(sid)) out.add(sid)
+      yield JSON.parse(await readFile(join(dir, file.name), 'utf8')) as NativeSessions
     } catch {
       /* skip */
     }
+  }
+}
+
+async function ownSessions(): Promise<Set<string>> {
+  const text = await readFile(join(app.getPath('userData'), 'deleted-sessions.json'), 'utf8').catch(() => '')
+  const out = parseDeletedSessions(text)
+  for await (const map of sessionMaps()) {
+    if (!map) continue
+    const imported = new Set(map.imported ?? [])
+    for (const [, sid] of nativeSessionEntries(map)) if (!imported.has(sid)) out.add(sid)
   }
   return out
 }
 
 /** Imported native sessions -> import time: later turns are AgentSwitch's own (counted as runs). */
-export function importedCutoffs(): Map<string, number> {
+export async function importedCutoffs(): Promise<Map<string, number>> {
   const out = new Map<string, number>()
-  const dir = join(app.getPath('userData'), 'threads')
-  let files: string[] = []
-  try {
-    files = readdirSync(dir)
-  } catch {
-    return out
-  }
-  for (const f of files) {
-    try {
-      const j = JSON.parse(readFileSync(join(dir, f), 'utf8')) as { imported?: string[]; importedAt?: Record<string, number> }
-      for (const sid of j.imported ?? []) out.set(sid, Math.min(out.get(sid) ?? Infinity, j.importedAt?.[sid] ?? 0))
-    } catch {
-      /* skip */
-    }
+  for await (const map of sessionMaps()) {
+    for (const sid of map?.imported ?? []) out.set(sid, Math.min(out.get(sid) ?? Infinity, map.importedAt?.[sid] ?? 0))
   }
   return out
 }
 
 // ---- sqlite (read-only) ---------------------------------------------------------------------------
 
-export function withDb<T>(path: string, fn: (db: DatabaseSync) => T): T | null {
-  if (!existsSync(path)) return null
-  try {
-    const db = new DatabaseSync(path, { readOnly: true })
-    try {
-      return fn(db)
-    } finally {
-      db.close()
-    }
-  } catch {
-    // e.g. WAL db without a -shm we may create: read a private copy instead
-    let tmp: string | null = null
-    try {
-      tmp = mkdtempSync(join(tmpdir(), 'agentswitch-hist-'))
-      const dst = join(tmp, basename(path))
-      copyFileSync(path, dst)
-      for (const ext of ['-wal', '-shm']) if (existsSync(path + ext)) copyFileSync(path + ext, dst + ext)
-      const db = new DatabaseSync(dst, { readOnly: false })
-      try {
-        return fn(db)
-      } finally {
-        db.close()
-      }
-    } catch {
-      return null
-    } finally {
-      if (tmp) rmSync(tmp, { recursive: true, force: true })
-    }
-  }
-}
+const historyIoGate = limitConcurrency(4)
 
 // ---- claude -----------------------------------------------------------------------------------------
 
@@ -155,10 +126,10 @@ interface ClaudeMeta {
 
 const indexFile = (): string => join(app.getPath('userData'), 'history-index.v1.json')
 let claudeIndex: Record<string, ClaudeMeta> | null = null
-function loadIndex(): Record<string, ClaudeMeta> {
+async function loadIndexAsync(): Promise<Record<string, ClaudeMeta>> {
   if (claudeIndex) return claudeIndex
   try {
-    claudeIndex = JSON.parse(readFileSync(indexFile(), 'utf8'))
+    claudeIndex = JSON.parse(await readFile(indexFile(), 'utf8'))
   } catch {
     claudeIndex = {}
   }
@@ -168,10 +139,11 @@ function loadIndex(): Record<string, ClaudeMeta> {
 /** Records that never matter for display (big request caches etc.); they start with `{"type":`. */
 const CLAUDE_SKIP_RE = /^\{"type":"(api-request|file-history|attachment|deferred|data-flow|tools-used|mcp_|agent_listing|skill_listing|prompt_snapshot|cost-state|hook_|queue-operation|atis-latch|mode"|permission-mode|last-prompt)/
 
-function readSlice(fd: number, pos: number, len: number): string {
+async function readSliceAsync(file: FileHandle, pos: number, len: number): Promise<string> {
+  if (len <= 0) return ''
   const buf = Buffer.alloc(len)
-  const n = readSync(fd, buf, 0, len, pos)
-  return buf.subarray(0, n).toString('utf8')
+  const { bytesRead } = await file.read(buf, 0, len, pos)
+  return buf.subarray(0, bytesRead).toString('utf8')
 }
 
 function userText(content: unknown): string {
@@ -197,12 +169,12 @@ function cleanClaudeUser(raw: string): string {
   return t
 }
 
-function scanClaude(path: string, size: number, mtime: number): ClaudeMeta {
+async function scanClaude(path: string, size: number, mtime: number): Promise<ClaudeMeta> {
   const m: ClaudeMeta = { size, mtime, sessionId: basename(path, '.jsonl'), title: null, firstPrompt: null, cwd: null, accountUuid: null, createdAt: 0, updatedAt: mtime }
-  let fd: number | null = null
+  let file: FileHandle | null = null
   try {
-    fd = openSync(path, 'r')
-    const chunks = size <= HEAD + TAIL ? [readSlice(fd, 0, size)] : [readSlice(fd, 0, HEAD), readSlice(fd, size - TAIL, TAIL)]
+    file = await open(path, 'r')
+    const chunks = size <= HEAD + TAIL ? [await readSliceAsync(file, 0, size)] : [await readSliceAsync(file, 0, HEAD), await readSliceAsync(file, size - TAIL, TAIL)]
     let custom: string | null = null
     let ai: string | null = null
     let summary: string | null = null
@@ -237,19 +209,19 @@ function scanClaude(path: string, size: number, mtime: number): ClaudeMeta {
   } catch {
     /* unreadable: listed with fallbacks */
   } finally {
-    if (fd !== null) closeSync(fd)
+    if (file) await file.close().catch(() => {})
   }
   if (!m.createdAt) m.createdAt = mtime
   return m
 }
 
 /** sessionId -> { profile, first prompt, project } from each account's own history.jsonl. */
-function claudeOwners(profiles: ProfileConfig[]): Map<string, { profileId: ProfileId; display: string; project: string | null }> {
+async function claudeOwners(profiles: ProfileConfig[]): Promise<Map<string, { profileId: ProfileId; display: string; project: string | null }>> {
   const out = new Map<string, { profileId: ProfileId; display: string; project: string | null }>()
   for (const p of profiles) {
     let text = ''
     try {
-      text = readFileSync(join(expandHome(p.configDir), 'history.jsonl'), 'utf8')
+      text = await readFile(join(expandHome(p.configDir), 'history.jsonl'), 'utf8')
     } catch {
       continue
     }
@@ -267,7 +239,7 @@ function claudeOwners(profiles: ProfileConfig[]): Map<string, { profileId: Profi
 }
 
 /** oauthAccount.accountUuid per profile (from .claude.json; no secrets read). */
-function claudeAccountIds(profiles: ProfileConfig[]): Map<string, ProfileId> {
+async function claudeAccountIds(profiles: ProfileConfig[]): Promise<Map<string, ProfileId>> {
   const out = new Map<string, ProfileId>()
   for (const p of profiles) {
     const dir = expandHome(p.configDir)
@@ -275,7 +247,7 @@ function claudeAccountIds(profiles: ProfileConfig[]): Map<string, ProfileId> {
     const cands = [join(dir, '.claude.json'), ...(dir.replace(/\/$/, '') === join(home, '.claude') ? [join(home, '.claude.json')] : [])]
     for (const f of cands) {
       try {
-        const id = JSON.parse(readFileSync(f, 'utf8'))?.oauthAccount?.accountUuid
+        const id = JSON.parse(await readFile(f, 'utf8'))?.oauthAccount?.accountUuid
         if (typeof id === 'string') {
           out.set(id, p.id)
           break
@@ -288,60 +260,63 @@ function claudeAccountIds(profiles: ProfileConfig[]): Map<string, ProfileId> {
   return out
 }
 
-function listClaude(profiles: ProfileConfig[], own: Set<string>, userData: string): HistoryEntry[] {
+async function listClaude(profiles: ProfileConfig[], own: Set<string>, userData: string): Promise<HistoryEntry[]> {
   if (!profiles.length) return []
-  const owners = claudeOwners(profiles)
-  const accounts = claudeAccountIds(profiles)
+  const [owners, accounts, index] = await Promise.all([claudeOwners(profiles), claudeAccountIds(profiles), loadIndexAsync()])
   // accounts sharing one projects dir (e.g. ~/.claude2/projects -> ~/.claude/projects)
   const groups = new Map<string, ProfileConfig[]>()
   for (const p of profiles) {
     try {
-      const real = realpathSync(join(expandHome(p.configDir), 'projects'))
+      const real = await realpath(join(expandHome(p.configDir), 'projects'))
       groups.set(real, [...(groups.get(real) ?? []), p])
     } catch {
       /* no projects dir */
     }
   }
-  const index = loadIndex()
   const seen = new Set<string>()
   const out: HistoryEntry[] = []
   let dirty = false
+  const candidates: { path: string; group: ProfileConfig[] }[] = []
   for (const [root, group] of groups) {
     let dirs: string[] = []
     try {
-      dirs = readdirSync(root)
+      dirs = await readdir(root)
     } catch {
       continue
     }
     for (const d of dirs) {
       let files: string[] = []
       try {
-        files = readdirSync(join(root, d)).filter((f) => f.endsWith('.jsonl')) // depth 2 only: subagent files live deeper
+        files = (await readdir(join(root, d))).filter((f) => f.endsWith('.jsonl')) // depth 2 only: subagent files live deeper
       } catch {
         continue
       }
-      for (const f of files) {
-        const path = join(root, d, f)
-        let st: ReturnType<typeof statSync>
+      for (const f of files) candidates.push({ path: join(root, d, f), group })
+    }
+  }
+  await Promise.all(
+    candidates.map(({ path, group }) =>
+      historyIoGate(async () => {
+        let st
         try {
-          st = statSync(path)
+          st = await stat(path)
         } catch {
-          continue
+          return
         }
-        if (!st.isFile()) continue
+        if (!st.isFile()) return
         let meta = index[path]
         if (!meta || meta.size !== st.size || meta.mtime !== st.mtimeMs) {
-          meta = scanClaude(path, st.size, st.mtimeMs)
+          meta = await scanClaude(path, st.size, st.mtimeMs)
           index[path] = meta
           dirty = true
         }
         seen.add(path)
         const sid = meta.sessionId
-        if (own.has(sid)) continue
+        if (own.has(sid)) return
         const owner = owners.get(sid)
-        if (meta.firstPrompt && OWN_PROMPT_RE.test(meta.firstPrompt)) continue
-        if (!meta.firstPrompt && !meta.title && !owner?.display) continue // empty session
-        if (meta.cwd && isOwnDir(meta.cwd, userData)) continue
+        if (meta.firstPrompt && OWN_PROMPT_RE.test(meta.firstPrompt)) return
+        if (!meta.firstPrompt && !meta.title && !owner?.display) return // empty session
+        if (meta.cwd && isOwnDir(meta.cwd, userData)) return
         const profileId = owner?.profileId ?? (meta.accountUuid ? accounts.get(meta.accountUuid) : undefined) ?? group[0].id
         out.push({
           key: `${profileId}:${sid}`,
@@ -353,9 +328,9 @@ function listClaude(profiles: ProfileConfig[], own: Set<string>, userData: strin
           createdAt: meta.createdAt,
           updatedAt: meta.updatedAt
         })
-      }
-    }
-  }
+      })
+    )
+  )
   for (const k of Object.keys(index))
     if (!seen.has(k)) {
       delete index[k]
@@ -363,7 +338,7 @@ function listClaude(profiles: ProfileConfig[], own: Set<string>, userData: strin
     }
   if (dirty)
     try {
-      writeFileSync(indexFile(), JSON.stringify(index))
+      await writeFile(indexFile(), JSON.stringify(index))
     } catch {
       /* cache only */
     }
@@ -438,9 +413,9 @@ async function parseClaude(path: string): Promise<HistoryMessage[]> {
 
 // ---- codex ------------------------------------------------------------------------------------------
 
-function codexDb(home: string): string | null {
+async function codexDbAsync(home: string): Promise<string | null> {
   try {
-    const f = readdirSync(home)
+    const f = (await readdir(home))
       .map((n) => /^state_(\d+)\.sqlite$/.exec(n))
       .filter((m): m is RegExpExecArray => !!m)
       .sort((a, b) => Number(b[1]) - Number(a[1]))[0]
@@ -453,18 +428,23 @@ function codexDb(home: string): string | null {
 export const rolloutPaths = new Map<string, string>() // codex thread id -> rollout file
 
 /** Rollout file of a codex thread (any thread, AgentSwitch's own included). */
-export function codexRollout(p: ProfileConfig, threadId: string): string | null {
+export async function codexRollout(p: ProfileConfig, threadId: string): Promise<string | null> {
   const known = rolloutPaths.get(threadId)
   if (known) return known
-  const db = codexDb(expandHome(p.configDir))
-  const row = db ? withDb(db, (d) => d.prepare('select rollout_path from threads where id = ?').get(threadId) as { rollout_path?: unknown } | undefined) : null
+  const db = await codexDbAsync(expandHome(p.configDir))
+  const found = db ? await queryHistory<[{ rollout_path?: unknown } | null]>(db, [
+    { sql: 'select rollout_path from threads where id = ?', args: [threadId], first: true }
+  ]) : null
+  const row = found?.[0]
   return typeof row?.rollout_path === 'string' ? row.rollout_path : null
 }
 
-function listCodex(p: ProfileConfig, own: Set<string>, userData: string): HistoryEntry[] {
+async function listCodex(p: ProfileConfig, own: Set<string>, userData: string): Promise<HistoryEntry[]> {
   const home = expandHome(p.configDir)
-  const db = codexDb(home)
-  const rows: Record<string, any>[] = (db ? withDb(db, (d) => d.prepare('select * from threads where coalesce(archived, 0) = 0').all() as Record<string, any>[]) : null) ?? []
+  const db = await codexDbAsync(home)
+  const rows = (db ? await queryHistory<[Record<string, any>[]]>(db, [
+    { sql: 'select * from threads where coalesce(archived, 0) = 0' }
+  ]) : null)?.[0] ?? []
   const out: HistoryEntry[] = []
   for (const r of rows) {
     const id = String(r.id ?? '')
@@ -476,7 +456,7 @@ function listCodex(p: ProfileConfig, own: Set<string>, userData: string): Histor
     const cwd = typeof r.cwd === 'string' && r.cwd ? fileUri(r.cwd) : null
     if ((!!cwd && isOwnDir(cwd, userData))) continue
     const rollout = typeof r.rollout_path === 'string' ? r.rollout_path : null
-    if (!rollout || !existsSync(rollout)) continue
+    if (!rollout || !(await access(rollout).then(() => true, () => false))) continue
     if (r.has_user_event === 0 && !first) continue
     rolloutPaths.set(id, rollout)
     out.push({
@@ -696,9 +676,11 @@ const agyDir = (p: ProfileConfig): string => join(expandHome(p.configDir), '.gem
 export const agyConversationDb = (p: ProfileConfig, id: string): string => join(agyDir(p), 'conversations', `${id}.db`)
 const agyPreview = new Map<string, string>()
 
-function listAgy(p: ProfileConfig, own: Set<string>, userData: string): HistoryEntry[] {
+async function listAgy(p: ProfileConfig, own: Set<string>, userData: string): Promise<HistoryEntry[]> {
   const dir = agyDir(p)
-  const rows = withDb(join(dir, 'conversation_summaries.db'), (d) => d.prepare('select * from conversation_summaries').all() as Record<string, any>[]) ?? []
+  const rows = (await queryHistory<[Record<string, any>[]]>(join(dir, 'conversation_summaries.db'), [
+    { sql: 'select * from conversation_summaries' }
+  ]))?.[0] ?? []
   const out: HistoryEntry[] = []
   for (const r of rows) {
     const id = String(r.conversation_id ?? '')
@@ -708,7 +690,8 @@ function listAgy(p: ProfileConfig, own: Set<string>, userData: string): HistoryE
     if (OWN_PROMPT_RE.test(preview)) continue
     if (!preview && !r.title && !Number(r.step_count ?? 0)) continue // empty conversation
     const db = join(dir, 'conversations', `${id}.db`)
-    if (!existsSync(db)) continue
+    const dbStat = await stat(db).catch(() => null)
+    if (!dbStat) continue
     let cwd: string | null = null
     try {
       const ws = JSON.parse(String(r.workspace_uris || '[]'))
@@ -717,12 +700,7 @@ function listAgy(p: ProfileConfig, own: Set<string>, userData: string): HistoryE
       /* none */
     }
     if ((!!cwd && isOwnDir(cwd, userData))) continue
-    let created = 0
-    try {
-      created = statSync(db).birthtimeMs
-    } catch {
-      /* ignore */
-    }
+    const created = dbStat.birthtimeMs || 0
     agyPreview.set(id, preview)
     out.push({
       key: `${p.id}:${id}`,
@@ -749,8 +727,10 @@ function agyDiff(file: string, args: Record<string, any>): string | undefined {
   return undefined
 }
 
-function parseAgy(p: ProfileConfig, id: string): HistoryMessage[] {
-  const rows = withDb(join(agyDir(p), 'conversations', `${id}.db`), (d) => d.prepare('select idx, step_type, step_payload from steps order by idx').all() as { idx: number; step_type: number; step_payload: Uint8Array | null }[]) ?? []
+async function parseAgy(p: ProfileConfig, id: string): Promise<HistoryMessage[]> {
+  const rows = (await queryHistory<[{ idx: number; step_type: number; step_payload: Uint8Array | null }[]]>(agyConversationDb(p, id), [
+    { sql: 'select idx, step_type, step_payload from steps order by idx' }
+  ]))?.[0] ?? []
   const msgs: HistoryMessage[] = []
   let cur: Extract<HistoryMessage, { role: 'assistant' }> | null = null
   const calls = new Map<string, { msg: Extract<HistoryMessage, { role: 'assistant' }>; i: number; name: string; args: any }>()
@@ -809,38 +789,46 @@ function parseAgy(p: ProfileConfig, id: string): HistoryMessage[] {
 
 let cache: { at: number; entries: HistoryEntry[] } | null = null
 
-export function listHistory(force = false): HistoryEntry[] {
+let listHistoryInFlight: Promise<HistoryEntry[]> | null = null
+
+export async function listHistory(force = false): Promise<HistoryEntry[]> {
   if (!force && cache && Date.now() - cache.at < 20_000) return cache.entries
-  const own = ownSessions()
-  const userData = app.getPath('userData')
-  const cfgs = listConfigs()
-  const entries: HistoryEntry[] = []
-  const safe = (fn: () => HistoryEntry[]): void => {
-    try {
-      entries.push(...fn())
-    } catch {
-      /* one source failing never blocks the others */
+  if (listHistoryInFlight) return listHistoryInFlight
+  listHistoryInFlight = (async () => {
+    const own = await ownSessions()
+    const userData = app.getPath('userData')
+    const cfgs = listConfigs()
+    const entries: HistoryEntry[] = []
+    const safe = async (fn: () => Promise<HistoryEntry[]>): Promise<void> => {
+      try {
+        entries.push(...(await fn()))
+      } catch {
+        /* one source failing never blocks the others */
+      }
     }
-  }
-  safe(() => listClaude(cfgs.filter((c) => c.kind === 'claude'), own, userData))
-  for (const c of cfgs) {
-    if (!getProviderCapabilities(c.kind).supportsLocalHistory) continue
-    if (c.kind === 'codex') safe(() => listCodex(c, own, userData))
-    if (c.kind === 'gemini') safe(() => listAgy(c, own, userData))
-  }
-  entries.sort((a, b) => b.updatedAt - a.updatedAt)
-  cache = { at: Date.now(), entries }
-  return entries
+    await safe(() => listClaude(cfgs.filter((c) => c.kind === 'claude'), own, userData))
+    for (const c of cfgs) {
+      if (!getProviderCapabilities(c.kind).supportsLocalHistory) continue
+      if (c.kind === 'codex') await safe(() => listCodex(c, own, userData))
+      if (c.kind === 'gemini') await safe(() => listAgy(c, own, userData))
+    }
+    entries.sort((a, b) => b.updatedAt - a.updatedAt)
+    cache = { at: Date.now(), entries }
+    return entries
+  })().finally(() => {
+    listHistoryInFlight = null
+  })
+  return listHistoryInFlight
 }
 
 export function claudePath(entry: HistoryEntry): string | null {
-  const meta = Object.entries(loadIndex()).find(([, m]) => m.sessionId === entry.nativeId)
+  const meta = Object.entries(claudeIndex ?? {}).find(([, m]) => m.sessionId === entry.nativeId)
   return meta ? meta[0] : null
 }
 
 export async function openHistory(key: string): Promise<HistoryThread> {
-  let entry = (cache?.entries ?? listHistory()).find((e) => e.key === key)
-  if (!entry) entry = listHistory(true).find((e) => e.key === key)
+  let entry = (cache?.entries ?? (await listHistory())).find((e) => e.key === key)
+  if (!entry) entry = (await listHistory(true)).find((e) => e.key === key)
   if (!entry) throw new Error(t('main.historyMissing'))
   const cfg = listConfigs().find((c) => c.id === entry!.profileId)
   let messages: HistoryMessage[] = []
@@ -852,7 +840,7 @@ export async function openHistory(key: string): Promise<HistoryThread> {
     } else if (entry.kind === 'codex') {
       const p = rolloutPaths.get(entry.nativeId)
       if (p) messages = await parseCodex(p)
-    } else if (entry.kind === 'gemini' && cfg) messages = parseAgy(cfg, entry.nativeId)
+    } else if (entry.kind === 'gemini' && cfg) messages = await parseAgy(cfg, entry.nativeId)
   } catch (e) {
     notice = t('main.parseInterrupted', { error: String(e instanceof Error ? e.message : e) })
   }
@@ -875,10 +863,10 @@ export const cwdExists = isDir
 const sourceFiles = new Map<string, string[]>() // history key -> files the CLI writes the session to
 
 /** Size + newest mtime of a session's source files (Claude .jsonl, Codex rollout, agy .db and -wal). */
-export function historyStat(key: string): HistoryStat | null {
+export async function historyStat(key: string): Promise<HistoryStat | null> {
   let files = sourceFiles.get(key)
   if (!files) {
-    const entry = (cache?.entries ?? listHistory()).find((e) => e.key === key) ?? listHistory(true).find((e) => e.key === key)
+    const entry = (cache?.entries ?? (await listHistory())).find((e) => e.key === key) ?? (await listHistory(true)).find((e) => e.key === key)
     if (!entry) return null
     const cfg = listConfigs().find((c) => c.id === entry.profileId)
     const main = entry.kind === 'claude' ? claudePath(entry) : entry.kind === 'codex' ? (rolloutPaths.get(entry.nativeId) ?? null) : entry.kind === 'gemini' && cfg ? agyConversationDb(cfg, entry.nativeId) : null
@@ -891,7 +879,7 @@ export function historyStat(key: string): HistoryStat | null {
   let found = false
   for (const f of files) {
     try {
-      const s = statSync(f)
+      const s = await stat(f)
       mtimeMs = Math.max(mtimeMs, s.mtimeMs)
       size += s.size
       found = true
@@ -903,12 +891,14 @@ export function historyStat(key: string): HistoryStat | null {
 }
 
 /** Handoff document export (fallback when the source account can't write one). */
-export function writeHandoff(cwd: string, turnId: string, markdown: string): string {
+export async function writeHandoff(cwd: string, turnId: string, markdown: string): Promise<string> {
   const dir = join(cwd, '.agentswitch', 'handoffs')
-  mkdirSync(dir, { recursive: true })
+  await mkdir(dir, { recursive: true })
   const base = join(cwd, '.agentswitch')
-  if (!existsSync(join(base, '.gitignore'))) writeFileSync(join(base, '.gitignore'), '*\n')
+  await writeFile(join(base, '.gitignore'), '*\n', { flag: 'wx' }).catch((error) => {
+    if (error.code !== 'EEXIST') throw error
+  })
   const file = join(dir, `${turnId.replace(/[^\w-]/g, '')}.md`)
-  writeFileSync(file, markdown)
+  await writeFile(file, markdown)
   return file
 }

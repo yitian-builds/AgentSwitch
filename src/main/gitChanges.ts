@@ -1,4 +1,6 @@
-import { constants, openSync, readSync, closeSync, fstatSync, realpathSync } from 'node:fs'
+import { open, realpath, type FileHandle } from 'node:fs/promises'
+import { limitConcurrency } from './ioLimit'
+import { constants } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
 import type { FileChange, FileChangePreview, FileChanges, GitCommitDetail, GitCommitFile, GitResult, GitStashDetail } from '@shared/types'
 import { git, gitFailure, gitWorktree, isInside, isStashRef, parseGitCommitFields, parseGitParents, parseStatus, resolveRef, verifyCommitHash } from './gitOps'
@@ -14,17 +16,18 @@ const cut = (d: string): { diff: string; truncated: boolean } =>
   d.length > MAX_DIFF ? { diff: d.slice(0, MAX_DIFF) + '\n… (diff truncated)', truncated: true } : { diff: d, truncated: false }
 
 /** Synthetic all-added diff for an untracked file. */
-function untrackedDiff(root: string, abs: string, rel: string): { diff: string; added: number; binary: boolean; truncated: boolean } {
-  let fd: number | null = null
+const untrackedIo = limitConcurrency(4)
+const untrackedDiff = (root: string, abs: string, rel: string) => untrackedIo(async () => {
+  let fd: FileHandle | undefined
   try {
-    if (!isInside(root, realpathSync(dirname(abs)))) return { diff: '', added: 0, binary: false, truncated: false }
-    fd = openSync(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const info = fstatSync(fd)
+    if (!isInside(root, await realpath(dirname(abs)))) return { diff: '', added: 0, binary: false, truncated: false }
+    fd = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const info = await fd.stat()
     if (!info.isFile()) return { diff: '', added: 0, binary: false, truncated: false }
     const size = info.size
     const n = Math.min(size, MAX_UNTRACKED_READ)
     const buffer = Buffer.alloc(n)
-    const buf = buffer.subarray(0, readSync(fd, buffer, 0, n, 0))
+    const buf = buffer.subarray(0, (await fd.read(buffer, 0, n, 0)).bytesRead)
     if (buf.subarray(0, 8192).includes(0)) return { diff: '', added: 0, binary: true, truncated: false }
     const text = buf.toString('utf8')
     const lines = text.replace(/\n$/, '').split('\n')
@@ -41,9 +44,9 @@ function untrackedDiff(root: string, abs: string, rel: string): { diff: string; 
     if (!['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
     return { diff: '', added: 0, binary: false, truncated: false }
   } finally {
-    if (fd !== null) closeSync(fd)
+    await fd?.close()
   }
-}
+})
 
 type DiffStats = Pick<FileChangePreview, 'added' | 'removed' | 'binary' | 'diff' | 'truncated'>
 
@@ -139,7 +142,7 @@ export async function gitChanges(dir: unknown, split = false): Promise<FileChang
       continue
     }
     if (xy === '??') {
-      const u = untrackedDiff(root, join(root, p), rel)
+      const u = await untrackedDiff(root, join(root, p), rel)
       const change = preview('U', { ...u, removed: 0 })
       files.push({ path: rel, abs, staged, unstaged, ...change, ...(split ? { unstagedChange: change } : {}) })
       continue

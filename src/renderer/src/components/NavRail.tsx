@@ -1,9 +1,9 @@
 import { usePopoverLayer } from './common'
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { HistoryEntry, HistoryThread, ProfileKind } from '@shared/types'
 import { useAppActions, useAppData, useAppDrawer, useAppLayout, useAppOverlays } from '../state/AppContext'
-import { activeThread, archiveThread, chatMarkdown, clearUnread, deleteThread, importedThreadOf, isThreadBusy, openHistory, renameThread, selectThread, stop, togglePin, unarchiveThread, useChat, type Thread } from '../state/chat'
+import { activeThread, archiveThread, chatMarkdown, clearUnread, deleteThread, ensureThreadLoaded, importedThreadOf, isThreadBusy, openHistory, renameThread, selectThread, stop, togglePin, unarchiveThread, useChat, type Thread } from '../state/chat'
 import { TRAFFIC_LIGHT_SAFE_LEFT_PX } from '../lib/editorLayout'
 import { useEscape } from '../lib/escStack'
 import { clampMenuPosition } from '../lib/floatingPosition'
@@ -63,6 +63,18 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
   const [searchOpen, setSearchOpen] = useState(false)
   const searchToggle = useRef<HTMLButtonElement>(null)
   const q = query.trim().toLowerCase()
+  const [bodySearch, setBodySearch] = useState<{ query: string; ids: Set<string> } | null>(null)
+  useEffect(() => {
+    if (tab !== 'threads' || q.length < 2) return
+    let current = true
+    const timer = window.setTimeout(() => {
+      void window.agentswitch.chat.search(q).then((ids) => {
+        if (current) setBodySearch({ query: q, ids: new Set(ids) })
+      }).catch(() => {})
+    }, 300)
+    return () => { current = false; window.clearTimeout(timer) }
+  }, [q, tab])
+  const bodyMatches = bodySearch?.query === q ? bodySearch.ids : undefined
   const search = useRef<HTMLInputElement>(null)
   // The native menu can reveal the search field even when it is currently unmounted.
   useEffect(() => {
@@ -88,10 +100,10 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
   const [collapsedProjects, setCollapsedProjects] = useState(loadCollapsedProjects)
 
   const { groups, archivedThreads } = useMemo(
-    () => getSidebarGroups(chat.threads, { activeThreadId: chat.activeId, expandedProjects, collapsedProjects, query: q }),
-    [chat.threads, chat.activeId, expandedProjects, collapsedProjects, q]
+    () => getSidebarGroups(chat.threads, { activeThreadId: chat.activeId, expandedProjects, collapsedProjects, query: q, bodyMatches }),
+    [chat.threads, chat.activeId, expandedProjects, collapsedProjects, q, bodyMatches]
   )
-  const timeGroups = developer ? null : getTimeGroupedThreads(chat.threads, q, Date.now())
+  const timeGroups = useMemo(() => developer ? null : getTimeGroupedThreads(chat.threads, q, Date.now(), bodyMatches), [developer, chat.threads, q, bodyMatches])
   const showArchived = archivedOpen || (!!q && archivedThreads.length > 0) || !!current?.archived
 
   const setProjectCollapsed = (dir: string, collapsed: boolean) => {
@@ -111,7 +123,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
     })
   }
 
-  const remove = async (th: Thread) => {
+  const remove = useCallback(async (th: Thread) => {
     let purgeCli = false
     const ok = await confirm({
       title: t('del.title', { title: th.title }),
@@ -131,19 +143,20 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
     })
     if (r?.failed.length) toast({ kind: 'warn', title: t('del.trashFailed', { n: r.failed.length }) })
     else if (r?.trashed.length) toast({ kind: 'success', title: t('del.trashed', { n: r.trashed.length }) })
-  }
+  }, [confirm, toast])
 
+  const openThread = useCallback((id: string) => {
+    selectThread(id)
+    navigate('workbench')
+  }, [navigate])
   const renderThread = (th: Thread) => (
     <ThreadRow
       key={th.id}
       t={th}
       active={th.id === current?.id}
-      onOpen={() => {
-        selectThread(th.id)
-        navigate('workbench')
-      }}
-      onDelete={() => void remove(th)}
-      onNewHere={() => start(th.projectDir ?? null)}
+      onOpen={openThread}
+      onDelete={remove}
+      onNewHere={start}
     />
   )
 
@@ -677,7 +690,9 @@ function MoreButton({ open, active, onToggle }: { open: boolean; active: boolean
   )
 }
 
-function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: { t: Thread; active: boolean; onOpen: () => void; onDelete: () => void; onNewHere: () => void }) {
+const ThreadRow = memo(function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: {
+  t: Thread; active: boolean; onOpen: (id: string) => void; onDelete: (thread: Thread) => void; onNewHere: (dir: string | null) => void
+}) {
   const developer = getThreadMenuDisclosure(useSettings().uiMode).projectActions
   const { byId } = useAppData()
   const { toast } = useAppActions()
@@ -726,7 +741,7 @@ function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: { t: Thread; 
         />
       ) : (
         <button
-          onClick={onOpen}
+          onClick={() => onOpen(th.id)}
           onDoubleClick={() => setEditing(true)}
           aria-current={active || undefined}
           title={developer ? undefined : th.title}
@@ -796,8 +811,11 @@ function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: { t: Thread; 
           {th.unread && <MenuItem onClick={() => clearUnread(th.id)}>{t('nav.markRead')}</MenuItem>}
           <MenuItem
             onClick={() => {
-              void window.agentswitch.sys.copy(chatMarkdown(th))
-              toast({ kind: 'success', title: t('nav.copiedChat') })
+              void ensureThreadLoaded(th.id).then(async (thread) => {
+                if (!thread) return
+                await window.agentswitch.sys.copy(chatMarkdown(thread))
+                toast({ kind: 'success', title: t('nav.copiedChat') })
+              }).catch(() => toast({ kind: 'error', title: t('chat.loadFailed') }))
             }}
           >
             {t('nav.copyChat')}
@@ -805,7 +823,7 @@ function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: { t: Thread; 
           {developer && (
             <>
               <MenuSep />
-              <MenuItem onClick={onNewHere}>{th.projectDir ? t('nav.newInProject', { name: baseName(th.projectDir) }) : t('nav.newNoProject')}</MenuItem>
+              <MenuItem onClick={() => onNewHere(th.projectDir ?? null)}>{th.projectDir ? t('nav.newInProject', { name: baseName(th.projectDir) }) : t('nav.newNoProject')}</MenuItem>
               {th.projectDir && (
                 <>
                   <MenuItem onClick={() => void window.agentswitch.sys.showInFolder(th.projectDir!)}>{t('common.showInFinder')}</MenuItem>
@@ -828,14 +846,14 @@ function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: { t: Thread; 
             </>
           )}
           <MenuSep />
-          <MenuItem danger onClick={onDelete}>
+          <MenuItem danger onClick={() => onDelete(th)}>
             {t('nav.deleteChat')}
           </MenuItem>
         </RowMenu>
       )}
     </div>
   )
-}
+})
 
 type MenuAt = { x: number; y: number; alignRight?: boolean; flipY?: number }
 /** Closes the open row menu (an item was chosen). */

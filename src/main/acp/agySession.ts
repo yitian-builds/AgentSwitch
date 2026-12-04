@@ -469,8 +469,9 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
       if (!conn.process.alive) throw new Error(await conn.process.exited)
 
       const reader = agyOutcomeReader(spec.cfg, id, log, conn.home)
-      const start = reader.checkpoint()
-      const generationStart = readAgyGenerationCheckpoint(spec.cfg, id, conn.home)
+      const [start, generationStart] = await Promise.all([
+        reader.checkpoint(), readAgyGenerationCheckpoint(spec.cfg, id, conn.home)
+      ])
       if (stopped) return result(false)
       const promptAt = Date.now()
       const previousPromptAt = session.lastPromptAt
@@ -481,7 +482,7 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
       const endedAt = Date.now()
       session.lastPromptAt = endedAt
       model = resolveRunModel(spec.cfg, cleanModelName(response?.model) ?? cleanModelName(response?.usage?.model)
-        ?? updateModel ?? modelOf(session.options) ?? readAgyLatestModel(spec.cfg, id, conn.home, generationStart), spec.model)
+        ?? updateModel ?? modelOf(session.options) ?? await readAgyLatestModel(spec.cfg, id, conn.home, generationStart), spec.model)
       if (response?.usage && cacheDebugEnabled()) {
         const prefix = agyPrefixHash(session.system, hasThreadHistory)
         const system = appendSystem ? 'append' : 'inline'
@@ -514,10 +515,12 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
         })
       }
       if (!events.hasTitle()) {
-        const title = readAgyConversationTitle(spec.cfg, id, conn.home)
+        const title = await readAgyConversationTitle(spec.cfg, id, conn.home)
+        if (stopped) return result(false)
         if (title) emit({ t: 'title', title })
       }
-      const outcome = reader.after(start)
+      const outcome = await reader.after(start)
+      if (stopped) return result(false)
       if (!outcome) return result(true)
       if (outcome.rateLimited) emit({ t: 'rate_limited', resetAt: outcome.resetAt, reason: 'rate_limited' })
       return result(false, outcome.error, outcome.rateLimited)

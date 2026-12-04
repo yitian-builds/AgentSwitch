@@ -38,9 +38,9 @@ describe('ChatWrites', () => {
     const batch = writes.snapshot()!
     const next = withThreads({ ...a, title: 'Second' }, b)
     writes.track(edited, next)
-    expect(batch.changes.upserts.map((t) => t.title)).toEqual(['First'])
+    expect(batch.changes.patches).toEqual([{ fields: { id: 'a', title: 'First' } }])
     batch.acknowledge()
-    expect(writes.snapshot()?.changes).toEqual({ upserts: [{ ...a, title: 'Second' }], deletes: [], index: undefined })
+    expect(writes.snapshot()?.changes).toEqual({ upserts: [], patches: [{ fields: { id: 'a', title: 'Second' } }], deletes: [], index: undefined })
     writes.snapshot()?.acknowledge()
     expect(writes.snapshot()).toBeNull()
   })
@@ -71,7 +71,7 @@ describe('opening chats', () => {
     expect(storage.removeItem).not.toHaveBeenCalled()
     await expect(openChats(storage, open)).resolves.toEqual(result)
     expect(open).toHaveBeenLastCalledWith('legacy JSON')
-    expect(storage.removeItem).toHaveBeenCalledExactlyOnceWith('agentswitch.threads.v2')
+    expect(storage.removeItem.mock.calls).toEqual([['agentmux.threads.v2'], ['agentswitch.threads.v2']])
   })
 
   it('keeps the old key after a partial migration, even when two chats are available', async () => {
@@ -84,7 +84,7 @@ describe('opening chats', () => {
     expect(storage.removeItem).not.toHaveBeenCalled()
   })
 
-  it('consults the AgentMux key only until a backup exists and keeps the original key', async () => {
+  it('consults the AgentMux key only until a backup exists and clears it after verified migration', async () => {
     const storage = { getItem: vi.fn((key) => key.startsWith('agentmux.') ? 'AgentMux JSON' : null), removeItem: vi.fn() }
     const empty = { ...withThreads(), hasBackup: false, migrationComplete: false, session: 1 }
     const migrated = { ...withThreads(thread('a')), hasBackup: true, migrationComplete: true, session: 2 }
@@ -93,8 +93,8 @@ describe('opening chats', () => {
     expect(open).toHaveBeenLastCalledWith('AgentMux JSON', true)
     storage.getItem.mockClear()
     await expect(openChats(storage, open)).resolves.toEqual(migrated)
-    expect(storage.getItem).toHaveBeenCalledExactlyOnceWith('agentswitch.threads.v2')
-    expect(storage.removeItem).not.toHaveBeenCalled()
+    expect(storage.getItem.mock.calls.map(([key]) => key)).toEqual(['agentswitch.threads.v2', 'agentmux.threads.v2'])
+    expect(storage.removeItem).toHaveBeenCalledWith('agentmux.threads.v2')
   })
 
   it('restores the loaded selection, drops viewed-only history and resets a saved pause', () => {
@@ -124,4 +124,24 @@ describe('opening chats', () => {
     }))
     expect(restored.viewedOnly).toEqual([viewed])
   })
+})
+
+it('includes reverts in a flush while the previous write could already have reached disk', () => {
+  const original = withThreads(thread('a'))
+  const edited = withThreads({ ...original.threads[0], title: 'Edited' })
+  const writes = new ChatWrites()
+  writes.track(original, edited)
+  writes.snapshot()
+  writes.track(edited, original)
+  expect(writes.snapshot()?.changes.patches).toEqual([{ fields: { id: 'a', title: 'a' } }])
+})
+
+it('retains a legacy alias that does not match the existing verified backup', async () => {
+  const storage = { getItem: vi.fn((key) => key.startsWith('agentmux.') ? 'another history' : null), removeItem: vi.fn() }
+  const result = { ...withThreads(thread('a')), hasBackup: true, migrationComplete: false, session: 1 }
+  const verify = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+  await openChats(storage, vi.fn().mockResolvedValue(result), verify)
+  expect(storage.removeItem).not.toHaveBeenCalled()
+  await openChats(storage, vi.fn().mockResolvedValue(result), verify)
+  expect(storage.removeItem).toHaveBeenCalledExactlyOnceWith('agentmux.threads.v2')
 })
