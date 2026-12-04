@@ -7,6 +7,7 @@ import { defaultContextWindowFor, getProviderCapabilities } from '@shared/provid
 import type { ModelOption, ProfileId, ProfileState } from '@shared/types'
 import { AnchoredPopover } from '../components/AnchoredPopover'
 import { ComposerAddMenu, insertComposerTrigger } from '../components/ComposerAddMenu'
+import { ComposerToolbar } from '../components/ComposerToolbar'
 import { QuickSkillsButton, QuickSkillsPopover } from '../components/Extensions'
 import { FileSearchMenu } from '../components/FileSearchMenu'
 import { recordRecentCapability, useOverview, usePins, useRecentCapabilities } from '../state/extensions'
@@ -3296,56 +3297,61 @@ function Composer({
             />
           </div>
 
-          <div className="flex min-w-0 shrink-0 items-center gap-0.5 px-2.5 whitespace-nowrap pt-1 pb-3 @min-[560px]/chat-pane:gap-1 @min-[560px]/chat-pane:px-3">
-            <DriverPicker driver={driver} onPick={(id) => onDriver(id, null)} />
-            {driver && <ModelCapsule account={driver} model={driverModel} onPick={(m) => onDriver(driver.id, m)} />}
-            <QuotaDot driver={driver} model={driverModel} onSwitch={(id) => onDriver(id, null)} />
-            <QuickSkillsButton
-              uiMode="developer"
-              open={!!slash}
-              onToggle={() => {
-                setAddMenuOpen(false)
-                if (slash?.mode === 'picker') {
-                  dismissQuickSkills()
-                  ta.current?.focus({ preventScroll: true })
-                  return
-                }
-                setMention(null)
-                setFile(null)
-                setSlash({ mode: 'picker', query: '', index: 0 })
-              }}
-            />
-            <ComposerAddMenu
-              uiMode={uiMode}
-              hasProject={!!projectDir}
-              showSkills
-              showMcp={developer && extensionsEnabled && (!overview.data || overview.data.mcp.length > 0)}
-              open={addMenuOpen}
-              onOpenChange={(nextOpen) => {
-                setAddMenuOpen(nextOpen)
-                if (nextOpen) {
+          <ComposerToolbar
+            driverPicker={<DriverPicker driver={driver} onPick={(id) => onDriver(id, null)} />}
+            quotaDot={<QuotaDot driver={driver} model={driverModel} onSwitch={(id) => onDriver(id, null)} />}
+            modelCapsule={driver && <ModelCapsule account={driver} model={driverModel} onPick={(m) => onDriver(driver.id, m)} />}
+            quickSkills={
+              <QuickSkillsButton
+                uiMode="developer"
+                open={!!slash}
+                onToggle={() => {
+                  setAddMenuOpen(false)
+                  if (slash?.mode === 'picker') {
+                    dismissQuickSkills()
+                    ta.current?.focus({ preventScroll: true })
+                    return
+                  }
                   setMention(null)
                   setFile(null)
-                  setSlash(null)
-                }
-              }}
-              onPickFiles={() => fileInput.current?.click()}
-              onPickFolders={() => void addFolders()}
-              onPasteClipboardImage={() => void pasteClipboardImage()}
-              onReferenceFile={() => insertTriggerFromAddMenu('#')}
-              onMentionModel={() => insertTriggerFromAddMenu('@')}
-              onOpenSkills={() => {
-                setMention(null)
-                setFile(null)
-                setSlash({ mode: 'picker', query: '', index: 0, category: 'skills' })
-              }}
-              onOpenMcp={() => {
-                setMention(null)
-                setFile(null)
-                setSlash({ mode: 'picker', query: '', index: 0, category: 'mcp' })
-              }}
-              onRestoreFocus={() => ta.current?.focus({ preventScroll: true })}
-            />
+                  setSlash({ mode: 'picker', query: '', index: 0 })
+                }}
+              />
+            }
+            addMenu={
+              <ComposerAddMenu
+                uiMode={uiMode}
+                hasProject={!!projectDir}
+                showSkills
+                showMcp={developer && extensionsEnabled && (!overview.data || overview.data.mcp.length > 0)}
+                open={addMenuOpen}
+                onOpenChange={(nextOpen) => {
+                  setAddMenuOpen(nextOpen)
+                  if (nextOpen) {
+                    setMention(null)
+                    setFile(null)
+                    setSlash(null)
+                  }
+                }}
+                onPickFiles={() => fileInput.current?.click()}
+                onPickFolders={() => void addFolders()}
+                onPasteClipboardImage={() => void pasteClipboardImage()}
+                onReferenceFile={() => insertTriggerFromAddMenu('#')}
+                onMentionModel={() => insertTriggerFromAddMenu('@')}
+                onOpenSkills={() => {
+                  setMention(null)
+                  setFile(null)
+                  setSlash({ mode: 'picker', query: '', index: 0, category: 'skills' })
+                }}
+                onOpenMcp={() => {
+                  setMention(null)
+                  setFile(null)
+                  setSlash({ mode: 'picker', query: '', index: 0, category: 'mcp' })
+                }}
+                onRestoreFocus={() => ta.current?.focus({ preventScroll: true })}
+              />
+            }
+          >
             <input
               ref={fileInput}
               type="file"
@@ -3416,7 +3422,7 @@ function Composer({
             >
               {busy ? <><IconClock size={15} className="shrink-0" /> {developer && t('wb.queueSend')}</> : <IconArrowUp size={17} strokeWidth={2.2} />}
             </button>
-          </div>
+          </ComposerToolbar>
         </div>
         {footer}
       </div>

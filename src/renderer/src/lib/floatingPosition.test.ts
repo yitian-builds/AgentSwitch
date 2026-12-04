@@ -79,6 +79,37 @@ describe('clampMenuPosition', () => {
 })
 
 describe('clampAnchoredPopoverPosition', () => {
+  it.each([
+    { scenario: 'between the driver and model selectors', anchorLeft: 410, viewportWidth: 1280, expectedLeft: 410 },
+    { scenario: 'near the left viewport edge', anchorLeft: 6, viewportWidth: 800, expectedLeft: 12 },
+    // A 380px chat pane ends at x=620 with the editor docked to its right.
+    { scenario: 'in a narrow chat pane beside the editor', anchorLeft: 512, viewportWidth: 800, expectedLeft: 488 }
+  ])('keeps the quota popover above its trigger $scenario', ({ anchorLeft, viewportWidth, expectedLeft }) => {
+    const anchor = { left: anchorLeft, right: anchorLeft + 24, top: 540, bottom: 568 }
+    const popoverWidth = 300
+    const popoverHeight = 128
+    const margin = 12
+    const gap = 6
+    const pos = clampAnchoredPopoverPosition({
+      anchor,
+      popoverWidth,
+      popoverHeight,
+      viewportWidth,
+      viewportHeight: 640,
+      placement: 'top-start',
+      margin,
+      gap
+    })
+
+    expect(pos.placedAbove).toBe(true)
+    expect(pos.top + popoverHeight + gap).toBe(anchor.top)
+    expect(pos.maxHeight).toBeGreaterThanOrEqual(popoverHeight)
+    expect(pos.top).toBeGreaterThanOrEqual(margin)
+    expect(pos.left).toBe(expectedLeft)
+    expect(pos.left).toBeGreaterThanOrEqual(margin)
+    expect(pos.left + popoverWidth).toBeLessThanOrEqual(viewportWidth - margin)
+  })
+
   it('anchors above-right and clamps left edge when wide popover (560px) expands near left edge', () => {
     const pos = clampAnchoredPopoverPosition({
       anchor: { left: 100, right: 260, top: 720, bottom: 748 },
