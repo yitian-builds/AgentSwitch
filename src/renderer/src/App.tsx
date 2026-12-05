@@ -145,7 +145,12 @@ function DrawerMainArea({ bottomEditor, insetLeft, children }: { bottomEditor: b
     ? `min(${drawerHeight}px, max(0px, calc(100cqh - ${EDITOR_CHAT_MIN_H + EDITOR_PANEL_MIN_H}px)))`
     : drawerHeight
   return (
-    <div className={`flex min-w-0 flex-1 py-[8px] pr-[8px] ${insetLeft ? 'pl-[8px]' : ''}`}>
+    <div className={`relative flex min-w-0 flex-1 py-[8px] pr-[8px] ${insetLeft ? 'pl-[8px]' : ''}`}>
+      <div
+        data-window-top-drag-strip
+        aria-hidden="true"
+        className="as-drag-region drag pointer-events-none absolute inset-x-0 top-0 h-[8px]"
+      />
       <main className="as-inset-canvas relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-[12px] bg-chat-canvas shadow-[var(--as-canvas-shadow)]"
         style={bottomEditor ? { containerType: 'size' } : undefined}>
         <div
@@ -215,9 +220,9 @@ function Shell({ chatStatus }: { chatStatus: ReturnType<typeof useChatStatus> })
             {chatsAvailable ? <WorkbenchPage /> : (
               <div className="grid h-full place-items-center px-8 text-center text-sm text-ink-2">
                 {!sidebarOpen && (
-                  <div className="drag absolute inset-x-0 top-0 flex h-[var(--workbench-header-height)] items-center pl-3"
+                  <div className="as-drag-region drag absolute inset-x-0 top-0 flex h-[var(--workbench-header-height)] items-center pl-3"
                     style={trafficLightOwner === 'chat' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
-                    <button className="no-drag rounded-lg p-1.5 hover:bg-surface-2" onClick={toggleSidebar}
+                    <button className="as-no-drag no-drag rounded-lg p-1.5 hover:bg-surface-2" onClick={toggleSidebar}
                       aria-label={t('nav.showSidebar')}>
                       <IconSidebar size={16} />
                     </button>

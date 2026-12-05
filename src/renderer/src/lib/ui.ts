@@ -34,10 +34,10 @@ export const menuItemCls = (danger = false) =>
     : 'text-ink enabled:hover:bg-(--as-hover-bg) focus-visible:bg-(--as-hover-bg)'}`
 
 export const desktopToolbarButton =
-  'no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md text-[12.5px] font-medium whitespace-nowrap text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] aria-pressed:bg-black/[0.07] aria-expanded:bg-black/[0.07] dark:aria-pressed:bg-white/[0.10] dark:aria-expanded:bg-white/[0.10] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent'
+  'as-no-drag no-drag flex h-7 shrink-0 items-center gap-1.5 rounded-md text-[12.5px] font-medium whitespace-nowrap text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] aria-pressed:bg-black/[0.07] aria-expanded:bg-black/[0.07] dark:aria-pressed:bg-white/[0.10] dark:aria-expanded:bg-white/[0.10] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent'
 
 export const underlineTab = (active: boolean) =>
-  `no-drag flex h-full items-center gap-1 border-b-[1.5px] whitespace-nowrap text-[12px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent ${active
+  `as-no-drag no-drag flex h-full items-center gap-1 border-b-[1.5px] whitespace-nowrap text-[12px] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent ${active
     ? 'border-ink-2 font-medium text-ink' : 'border-transparent text-ink-2 hover:text-ink'}`
 
 export const gitFileStatusTone: Record<FileChange['status'], string> = {

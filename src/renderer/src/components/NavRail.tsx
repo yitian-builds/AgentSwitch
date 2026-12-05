@@ -263,7 +263,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
     <nav
       aria-hidden={!visible}
       inert={!visible}
-      className={`drag relative shrink-0 overflow-hidden bg-transparent ${
+      className={`as-drag-region drag relative shrink-0 overflow-hidden bg-transparent ${
         trafficLightOwner === 'none' ? 'transition-[width,opacity] duration-[var(--motion-base)] ease-[var(--ease-out-quint)] has-[[data-dragging]]:transition-none motion-reduce:transition-none' : ''
       } ${visible ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
       style={{ width: visible ? width : 0 }}
@@ -284,11 +284,11 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
         />
       )}
       {/* traffic-light zone + native macOS sidebar toggle */}
-      <div className="flex h-[var(--workbench-header-height)] shrink-0 items-center justify-end px-3"
+      <div className="as-drag-region drag flex h-[var(--workbench-header-height)] shrink-0 items-center justify-end px-3"
         style={needsTrafficLightSafeArea ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
         <button
           onClick={toggleSidebar}
-          className="no-drag flex h-7 w-7 items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
+          className="as-no-drag no-drag flex h-7 w-7 items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
           title={`${t('nav.hideSidebar')} (⌘\\)`}
           aria-label={t('nav.hideSidebar')}
         >
@@ -296,7 +296,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
         </button>
       </div>
 
-      <div className="flex items-center gap-2.5 px-5 pb-4">
+      <div className="as-drag-region drag flex items-center gap-2.5 px-5 pb-4">
         <BrandMark size={32} />
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="truncate text-[15px] leading-5 font-semibold tracking-tight text-ink">AgentSwitch</span>

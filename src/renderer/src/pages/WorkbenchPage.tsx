@@ -909,24 +909,35 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
 
   const chatPanel = (
       <div className="@container/chat-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-        <div className="drag relative z-30 flex h-[var(--workbench-header-height)] shrink-0 items-center gap-1 border-b border-editor-hairline bg-chat-canvas px-3 @min-[520px]:gap-2.5"
-          style={trafficLightOwner === 'chat' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
+        <header
+          data-workbench-header
+          className="as-drag-region drag relative z-30 flex h-[var(--workbench-header-height)] shrink-0 items-center gap-1 border-b border-editor-hairline bg-chat-canvas px-3 select-none @min-[520px]:gap-2.5"
+          style={trafficLightOwner === 'chat' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}
+        >
           {!sidebarOpen && !editorOnLeft && (
             <button
               onClick={toggleSidebar}
-              className="no-drag flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
+              className="as-no-drag no-drag flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ink-2 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
               title={`${t('nav.showSidebar')} (⌘\\)`}
               aria-label={t('nav.showSidebar')}
             >
               <IconSidebar size={16} strokeWidth={1.7} />
             </button>
           )}
-          <h1 className="min-w-0 truncate text-[14px] font-semibold whitespace-nowrap text-ink" title={thread?.title}>
+          <h1
+            data-workbench-header-title
+            className="as-drag-region drag min-w-0 shrink truncate text-[14px] font-semibold whitespace-nowrap text-ink select-none"
+            title={thread?.title}
+          >
             {thread && !thread.preview ? thread.title : t('nav.newChat')}
           </h1>
-          <div className="flex-1" />
+          <div
+            data-workbench-header-drag-spacer
+            aria-hidden="true"
+            className="as-drag-region drag h-full min-w-4 flex-1"
+          />
           {synced && (
-            <div key={synced.seq} className="pointer-events-none absolute inset-x-0 top-3.5 z-20 flex justify-center px-3"
+            <div key={synced.seq} className="as-drag-region drag pointer-events-none absolute inset-x-0 top-3.5 z-20 flex justify-center px-3"
               style={trafficLightOwner === 'chat' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
               <div className="flex min-w-0 items-center gap-1.5 rounded-lg border border-editor-hairline bg-elevated px-3 py-1 text-[12px] text-ink-2 shadow-[0_4px_16px_rgba(0,0,0,0.10)]">
                 <IconRefresh size={12} className="shrink-0 text-accent" />
@@ -934,11 +945,14 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
               </div>
             </div>
           )}
-          <div className="no-drag flex items-center gap-0.5 whitespace-nowrap @min-[520px]:min-w-0 @min-[520px]:gap-1.5">
+          <div
+            data-workbench-header-actions
+            className="flex shrink-0 items-center gap-0.5 whitespace-nowrap @min-[520px]:min-w-0 @min-[520px]:gap-1.5"
+          >
             {visibility.gitStatus && git.status && <GitSyncBar key={ctx.projectDir} status={git.status} disabled={git.disabled}
               pending={git.pending} run={git.run} compact />}
             {developer && !changesOpen && conflictLabel && <button type="button" onClick={() => setChangesVisible(true)}
-              className="flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium whitespace-nowrap text-danger hover:bg-danger-soft"
+              className="as-no-drag no-drag flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium whitespace-nowrap text-danger hover:bg-danger-soft"
               title={conflictLabel}><IconAlert size={14} className="shrink-0" /><span className="hidden @min-[520px]:inline">{conflictLabel}</span></button>}
             <ParticipantsButton participants={participants} driverId={driverP?.id ?? null} onChange={(ids) => update({ participants: ids })} />
             {visibility.debugTerminal && <DebugTerminalButton />}
@@ -970,7 +984,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             )}
             <UiModeControl />
           </div>
-        </div>
+        </header>
 
         <div className="relative flex min-h-0 flex-1 flex-col">
           <TurnNavigator
@@ -1540,7 +1554,7 @@ function ParticipantsButton({ participants, driverId, onChange }: { participants
   const active = accounts.filter((p) => participants.includes(p.id))
 
   return (
-    <div className="no-drag shrink-0 @min-[520px]:relative">
+    <div className="as-no-drag no-drag shrink-0 @min-[520px]:relative">
       <button ref={trigger} onClick={() => setOpen((o) => !o)} aria-expanded={open} className={`${desktopToolbarButton} px-1 @min-[420px]:px-1.5`} title={`${t('wb.participantsHint')}\n${active.map((p) => p.name).join(' · ')}`}>
         {active[0] ? (
           <span className="relative">
