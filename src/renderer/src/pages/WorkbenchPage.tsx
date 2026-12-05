@@ -578,9 +578,25 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   // the newest turn's replies start expanded; older long replies start folded
   const lastReplyId = useMemo(() => [...messages].reverse().find((m) => m.role === 'assistant')?.id ?? null, [messages])
   const latestTurnId = useMemo(() => [...messages].reverse().find((m) => m.role === 'assistant')?.turnId ?? null, [messages])
-  const [foldedBatches, setFoldedBatches] = useState<Record<string, boolean>>({})
-  const toggleBatchFold = useCallback((batchId: string) => {
-    setFoldedBatches((prev) => ({ ...prev, [batchId]: !prev[batchId] }))
+  const [parallelFoldState, setParallelFoldState] = useState<ParallelFoldState>(() => ({
+    foldedBatches: {},
+    stepFoldOverrides: {}
+  }))
+  const toggleBatchFold = useCallback((batchId: string, batchSteps: Pick<AssistantMessage, 'id' | 'batchId' | 'batchMode'>[]) => {
+    setParallelFoldState((prev) => toggleParallelBatchFold(prev, batchId, batchSteps))
+  }, [])
+  const toggleStepFold = useCallback((stepId: string, currentFolded: boolean) => {
+    setParallelFoldState((prev) => setParallelStepFolded(prev, stepId, !currentFolded))
+  }, [])
+  const jumpToParallelStep = useCallback((stepId: string) => {
+    setParallelFoldState((prev) => setParallelStepFolded(prev, stepId, false))
+    setFlashingMessageId(stepId)
+    requestAnimationFrame(() => {
+      const el = scroller.current
+      if (!el) return
+      const target = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(stepId)}"]`)
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
   }, [])
   // imported history is not persisted: re-read it from the CLI files when the thread opens
   useEffect(() => {
@@ -1134,15 +1150,18 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                       }
                       const checkpoint = checkpointReplies.get(m.id)
                       const prevMsg = idx > 0 ? visibleMessages[idx - 1] : (firstVisible > 0 ? messages[firstVisible - 1] : null)
+                      const isParallelStep = !!m.batchId && m.batchMode === 'parallel'
                       const isParallelBatchLeader =
-                        !!m.batchId &&
-                        m.batchMode === 'parallel' &&
+                        isParallelStep &&
                         (!prevMsg || prevMsg.role !== 'assistant' || prevMsg.batchId !== m.batchId)
                       const batchSteps = isParallelBatchLeader
                         ? messages.filter((item): item is AssistantMessage => item.role === 'assistant' && item.batchId === m.batchId)
                         : null
-                      const batchFolded = !!(m.batchId && foldedBatches[m.batchId])
-                      const isLatestTurnReply = (m.turnId === latestTurnId || m.id === lastReplyId || flashingMessageId === m.id) && !batchFolded
+                      const batchFolded = isParallelBatchLeader && batchSteps
+                        ? isParallelBatchAllFolded(parallelFoldState, m.batchId!, batchSteps)
+                        : !!(m.batchId && parallelFoldState.foldedBatches[m.batchId])
+                      const stepFolded = isParallelStep ? isParallelStepFolded(parallelFoldState, m) : false
+                      const isLatestTurnReply = (m.turnId === latestTurnId || m.id === lastReplyId || flashingMessageId === m.id) && !stepFolded
                       return (
                         <div
                           key={m.id}
@@ -1153,7 +1172,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                             <ParallelBatchStrip
                               steps={batchSteps}
                               folded={batchFolded}
-                              onToggleFold={() => toggleBatchFold(m.batchId!)}
+                              onToggleFold={() => toggleBatchFold(m.batchId!, batchSteps)}
+                              onJumpToStep={jumpToParallelStep}
                               threadId={activeThreadId}
                               scrollerRef={scroller}
                             />
@@ -1163,6 +1183,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                             fileExists={fileExists}
                             latest={isLatestTurnReply}
                             batchFolded={batchFolded}
+                            stepFolded={stepFolded}
+                            onToggleStepFold={isParallelStep ? () => toggleStepFold(m.id, stepFolded) : undefined}
                             onQuote={m.content.trim() ? onQuote : undefined}
                             checkpoint={checkpoint}
                             threadId={activeThreadId}
@@ -1858,16 +1880,68 @@ function useTicker(active: boolean) {
   }, [active])
 }
 
-const ParallelBatchStrip = memo(function ParallelBatchStrip({
+export interface ParallelFoldState {
+  foldedBatches: Record<string, boolean>
+  stepFoldOverrides: Record<string, boolean>
+}
+
+export function isParallelStepFolded(
+  state: ParallelFoldState,
+  msg: Pick<AssistantMessage, 'id' | 'batchId' | 'batchMode'>
+): boolean {
+  if (!msg.batchId || msg.batchMode !== 'parallel') return false
+  if (msg.id in state.stepFoldOverrides) return !!state.stepFoldOverrides[msg.id]
+  return !!state.foldedBatches[msg.batchId]
+}
+
+export function isParallelBatchAllFolded(
+  state: ParallelFoldState,
+  batchId: string,
+  steps: Pick<AssistantMessage, 'id' | 'batchId' | 'batchMode'>[]
+): boolean {
+  if (!steps.length) return !!state.foldedBatches[batchId]
+  return steps.every((step) => isParallelStepFolded(state, step))
+}
+
+export function toggleParallelBatchFold(
+  state: ParallelFoldState,
+  batchId: string,
+  steps: Pick<AssistantMessage, 'id' | 'batchId' | 'batchMode'>[]
+): ParallelFoldState {
+  const nextFolded = !isParallelBatchAllFolded(state, batchId, steps)
+  const nextOverrides = { ...state.stepFoldOverrides }
+  for (const step of steps) {
+    delete nextOverrides[step.id]
+  }
+  return {
+    foldedBatches: { ...state.foldedBatches, [batchId]: nextFolded },
+    stepFoldOverrides: nextOverrides
+  }
+}
+
+export function setParallelStepFolded(
+  state: ParallelFoldState,
+  stepId: string,
+  folded: boolean
+): ParallelFoldState {
+  return {
+    ...state,
+    stepFoldOverrides: { ...state.stepFoldOverrides, [stepId]: folded }
+  }
+}
+
+export const ParallelBatchStrip = memo(function ParallelBatchStrip({
   steps,
   folded,
   onToggleFold,
+  onJumpToStep,
   threadId,
   scrollerRef
 }: {
   steps: AssistantMessage[]
   folded: boolean
   onToggleFold: () => void
+  onJumpToStep?: (stepId: string) => void
   threadId: string | null
   scrollerRef: React.RefObject<HTMLDivElement | null>
 }) {
@@ -1881,6 +1955,10 @@ const ParallelBatchStrip = memo(function ParallelBatchStrip({
   const interrupted = steps.filter((s) => s.status === 'interrupted').length
   const mergeReport = steps.find((s) => s.batchMerge)?.batchMerge ?? null
   const jumpToStep = (stepId: string) => {
+    if (onJumpToStep) {
+      onJumpToStep(stepId)
+      return
+    }
     const el = scrollerRef.current
     if (!el) return
     const target = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(stepId)}"]`)
@@ -2023,7 +2101,17 @@ const ParallelBatchStrip = memo(function ParallelBatchStrip({
   )
 })
 
-function SpeakerLine({ msg, threadId }: { msg: AssistantMessage; threadId?: string | null }) {
+export function SpeakerLine({
+  msg,
+  threadId,
+  stepFolded = false,
+  onToggleStepFold
+}: {
+  msg: AssistantMessage
+  threadId?: string | null
+  stepFolded?: boolean
+  onToggleStepFold?: () => void
+}) {
   const streaming = msg.status === 'streaming'
   const queued = msg.status === 'queued'
   const simple = useSettings().uiMode === 'simple'
@@ -2065,6 +2153,12 @@ function SpeakerLine({ msg, threadId }: { msg: AssistantMessage; threadId?: stri
         </span>
       ) : msg.status === 'queued' ? (
         <span className="text-[12px] text-ink-3">{t('wb.queued')}</span>
+      ) : msg.status === 'error' ? (
+        <span className="text-[12px] text-ink-3 tabular-nums" title={msg.startedAt ? t('wb.started', { time: fullTime(msg.startedAt) }) + (msg.endedAt ? '\n' + t('wb.ended', { time: fullTime(msg.endedAt) }) : '') : undefined}>
+          {msg.startedAt ? `${msgTime(msg.startedAt)} · ` : ''}
+          <span className="font-medium text-danger">{t('proc.error')}</span>
+          {msg.startedAt ? ` · ${fmtDur((msg.endedAt ?? Date.now()) - msg.startedAt)}` : ''}
+        </span>
       ) : msg.status === 'interrupted' ? (
         msg.startedAt ? (
           <span className="text-[12px] text-ink-3 tabular-nums" title={t('wb.started', { time: fullTime(msg.startedAt) }) + (msg.endedAt ? '\n' + t('wb.ended', { time: fullTime(msg.endedAt) }) : '')}>
@@ -2087,13 +2181,31 @@ function SpeakerLine({ msg, threadId }: { msg: AssistantMessage; threadId?: stri
       {canStopStep && (
         <button
           type="button"
-          onClick={() => stopStep(threadId!, msg.id)}
+          onClick={(e) => {
+            e.stopPropagation()
+            stopStep(threadId!, msg.id)
+          }}
           title={t('wb.parallelStopStep')}
           aria-label={t('wb.parallelStopStep')}
           className="inline-flex h-5 items-center gap-1 rounded-md px-1.5 text-[11px] text-ink-3 transition-colors hover:bg-danger-soft hover:text-danger"
         >
           <IconStop size={10} />
           <span>{t('common.stop')}</span>
+        </button>
+      )}
+      {onToggleStepFold && (
+        <button
+          type="button"
+          data-step-fold-toggle
+          aria-expanded={!stepFolded}
+          onClick={(e) => {
+            e.stopPropagation()
+            onToggleStepFold()
+          }}
+          className="ml-auto inline-flex h-5 items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]"
+        >
+          <IconChevronDown size={11} className={`transition-transform ${stepFolded ? '-rotate-90' : ''}`} />
+          <span>{t(stepFolded ? 'wb.expandAll' : 'wb.collapse')}</span>
         </button>
       )}
     </div>
@@ -2115,11 +2227,13 @@ function AssistantUsageLine({ msg }: { msg: AssistantMessage }) {
   )
 }
 
-const AssistantBlock = memo(function AssistantBlock({
+export const AssistantBlock = memo(function AssistantBlock({
   msg,
   fileExists,
   latest = false,
   batchFolded = false,
+  stepFolded,
+  onToggleStepFold,
   onQuote,
   checkpoint,
   threadId,
@@ -2130,6 +2244,8 @@ const AssistantBlock = memo(function AssistantBlock({
   fileExists: PathExistence
   latest?: boolean
   batchFolded?: boolean
+  stepFolded?: boolean
+  onToggleStepFold?: () => void
   onQuote?: (msg: AssistantMessage) => void
   checkpoint?: CheckpointStatus
   threadId?: string | null
@@ -2153,6 +2269,7 @@ const AssistantBlock = memo(function AssistantBlock({
     setDetailsSeq((n) => n + 1)
     scrollListTo(detailsRef.current)
   }
+  const isStepFolded = stepFolded ?? batchFolded
   const busy = msg.content || msg.activity.length > 0 || msg.thinking || msg.phase
   const awaitingPermission = msg.permissions?.some(isPendingPermission)
   const inlinePermissions = msg.permissions?.filter((p) => p.activityId && msg.activity.some((a) => a.id === p.activityId))
@@ -2163,21 +2280,47 @@ const AssistantBlock = memo(function AssistantBlock({
     setTimeout(() => setCopied(false), 1400)
   }
 
+  if (isStepFolded) {
+    return (
+      <div
+        ref={rootRef}
+        data-step-folded="true"
+        onClick={onToggleStepFold}
+        className={`flex min-w-0 items-center gap-2.5 rounded-xl border border-editor-hairline bg-surface-2 px-3 py-2 ${onToggleStepFold ? 'cursor-pointer transition-colors hover:bg-surface' : ''}`}
+      >
+        <RefAvatar r={msg.agent} size={24} />
+        <div className="min-w-0 flex-1">
+          <SpeakerLine
+            msg={msg}
+            threadId={threadId}
+            stepFolded
+            onToggleStepFold={onToggleStepFold}
+          />
+        </div>
+      </div>
+    )
+  }
+
   if (msg.status === 'queued' || ((msg.status === 'stopped' || msg.status === 'interrupted') && !msg.startedAt))
     return (
-      <div className="flex items-center gap-2.5 opacity-55">
+      <div data-step-folded="false" className="flex items-center gap-2.5 opacity-55">
         <RefAvatar r={msg.agent} size={28} />
-        <SpeakerLine msg={msg} threadId={threadId} />
+        <SpeakerLine msg={msg} threadId={threadId} stepFolded={false} onToggleStepFold={onToggleStepFold} />
       </div>
     )
 
   const body = (
-    <div ref={rootRef} className="flex min-w-0 gap-3 pr-1 @min-[640px]/chat-pane:pr-5 @min-[1040px]/chat-pane:pr-10">
+    <div ref={rootRef} data-step-folded="false" className="flex min-w-0 gap-3 pr-1 @min-[640px]/chat-pane:pr-5 @min-[1040px]/chat-pane:pr-10">
       <div className="pt-0.5">
         <RefAvatar r={msg.agent} size={28} />
       </div>
       <div className="min-w-0 flex-1">
-        <SpeakerLine msg={msg} threadId={threadId} />
+        <SpeakerLine
+          msg={msg}
+          threadId={threadId}
+          stepFolded={false}
+          onToggleStepFold={onToggleStepFold}
+        />
         <div className="mt-2">
           {msg.thinking && <ThinkingCard t={msg.thinking} live={streaming} />}
           <div ref={detailsRef}>
@@ -2187,7 +2330,7 @@ const AssistantBlock = memo(function AssistantBlock({
           </div>
           {standalonePermissions?.map((permission) => <PermissionCard key={permission.requestId} permission={permission} uiMode={uiMode} />)}
           {msg.content ? (
-            <CollapsibleBody key={batchFolded ? 'folded' : 'open'} threshold={batchFolded ? 80 : REPLY_FOLD_AT} collapsedHeight={batchFolded ? 72 : REPLY_FOLD_PX} defaultOpen={!batchFolded && (latest || streaming)} disabled={streaming} anchor={rootRef}>
+            <CollapsibleBody threshold={REPLY_FOLD_AT} collapsedHeight={REPLY_FOLD_PX} defaultOpen={latest || streaming} disabled={streaming} anchor={rootRef}>
               <Markdown text={msg.content} />
             </CollapsibleBody>
           ) : streaming ? (

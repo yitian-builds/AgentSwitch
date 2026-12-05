@@ -39,9 +39,18 @@ export function CollapsibleBody({
   const inner = useRef<HTMLDivElement>(null)
   const [long, setLong] = useState(false)
   const [open, setOpen] = useState(defaultOpen)
+  const prevDefaultOpen = useRef(defaultOpen)
   /** Expanding: the overlay is fading out over the newly revealed part. */
   const [fading, setFading] = useState(false)
   const realign = useRef(false)
+
+  useLayoutEffect(() => {
+    if (prevDefaultOpen.current !== defaultOpen) {
+      prevDefaultOpen.current = defaultOpen
+      setOpen(defaultOpen)
+      if (!defaultOpen) setFading(false)
+    }
+  }, [defaultOpen])
 
   useLayoutEffect(() => {
     const el = inner.current
