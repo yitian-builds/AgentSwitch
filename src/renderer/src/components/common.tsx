@@ -131,7 +131,7 @@ export function ModalHeader({ title, id, leading, children, onClose }: {
 export function ModalCloseButton({ onClick, label = t('common.close') }: { onClick: () => void; label?: string }) {
   return (
     <button type="button" onClick={onClick} title={label} aria-label={label}
-      className="grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
+      className="no-drag grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent">
       <IconX size={16} aria-hidden="true" />
     </button>
   )

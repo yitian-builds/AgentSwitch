@@ -158,6 +158,43 @@ export interface GitWindowManagerDeps {
   }) => GitBrowserWindowLike
 }
 
+export function buildGitBrowserWindowOptions({
+  title,
+  bounds,
+  dark,
+  preloadPath
+}: {
+  title: string
+  bounds: SavedGitWindowBounds
+  dark: boolean
+  preloadPath: string
+}): Electron.BrowserWindowConstructorOptions {
+  return {
+    title,
+    width: bounds.width,
+    height: bounds.height,
+    ...(bounds.x !== undefined && bounds.y !== undefined ? { x: bounds.x, y: bounds.y } : {}),
+    minWidth: MIN_GIT_WINDOW_WIDTH,
+    minHeight: MIN_GIT_WINDOW_HEIGHT,
+    resizable: true,
+    maximizable: true,
+    minimizable: true,
+    movable: true,
+    backgroundColor: windowBackgroundColor(dark),
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 18, y: 14 },
+    ...(bounds.fullScreen ? { fullscreen: true } : {}),
+    show: false,
+    webPreferences: {
+      preload: preloadPath,
+      contextIsolation: true,
+      backgroundThrottling: false,
+      nodeIntegration: false,
+      sandbox: false
+    }
+  }
+}
+
 export class GitWindowManager {
   private readonly windows = new Map<string, GitBrowserWindowLike>()
   private readonly pendingOpens = new Map<string, Promise<GitOpenWindowResult>>()
@@ -326,26 +363,14 @@ export class GitWindowManager {
     bounds: SavedGitWindowBounds
     initialTab: GitWindowInitialTab
   }): GitBrowserWindowLike {
-    const win = new BrowserWindow({
-      title,
-      width: bounds.width,
-      height: bounds.height,
-      ...(bounds.x !== undefined && bounds.y !== undefined ? { x: bounds.x, y: bounds.y } : {}),
-      minWidth: MIN_GIT_WINDOW_WIDTH,
-      minHeight: MIN_GIT_WINDOW_HEIGHT,
-      backgroundColor: windowBackgroundColor(themeState().dark),
-      titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 18, y: 14 },
-      ...(bounds.fullScreen ? { fullscreen: true } : {}),
-      show: false,
-      webPreferences: {
-        preload: join(__dirname, '../preload/index.js'),
-        contextIsolation: true,
-        backgroundThrottling: false,
-        nodeIntegration: false,
-        sandbox: false
-      }
-    })
+    const win = new BrowserWindow(
+      buildGitBrowserWindowOptions({
+        title,
+        bounds,
+        dark: themeState().dark,
+        preloadPath: join(__dirname, '../preload/index.js')
+      })
+    )
 
     applyWindowMaterial(win)
     const sendFullScreen = () => {

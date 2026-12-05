@@ -15,8 +15,15 @@ const emit = (s: UsageSnapshot) => {
   snap = s
   listeners.forEach((l) => l())
 }
-void window.agentswitch.usage.get().then(emit)
-window.agentswitch.usage.onChanged(emit)
+const isStandaloneGitWindow =
+  typeof window !== 'undefined' &&
+  typeof window.location?.search === 'string' &&
+  new URLSearchParams(window.location.search).get('window') === 'git'
+
+if (!isStandaloneGitWindow && window.agentswitch?.usage) {
+  void window.agentswitch.usage.get().then(emit)
+  window.agentswitch.usage.onChanged(emit)
+}
 
 export function useUsage(): UsageSnapshot | null {
   return useSyncExternalStore(

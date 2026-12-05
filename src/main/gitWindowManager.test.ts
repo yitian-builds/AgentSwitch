@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { IPC } from '../shared/types'
 import {
   broadcastGitRepoChanged,
+  buildGitBrowserWindowOptions,
   clampGitWindowBounds,
   DEFAULT_GIT_WINDOW_HEIGHT,
   DEFAULT_GIT_WINDOW_WIDTH,
@@ -179,6 +180,32 @@ describe('gitWindowManager helpers', () => {
     expect(visible.y).toBe(60)
     expect(visible.width).toBe(1320)
     expect(visible.height).toBe(840)
+  })
+
+  it('builds native macOS BrowserWindow options with hiddenInset title bar and full drag/zoom capabilities', () => {
+    const opts = buildGitBrowserWindowOptions({
+      title: 'XSeamlessTranslator — AgentSwitch Git',
+      bounds: { x: 100, y: 80, width: 1280, height: 820 },
+      dark: true,
+      preloadPath: '/app/out/preload/index.js'
+    })
+
+    expect(opts).toMatchObject({
+      title: 'XSeamlessTranslator — AgentSwitch Git',
+      x: 100,
+      y: 80,
+      width: 1280,
+      height: 820,
+      minWidth: MIN_GIT_WINDOW_WIDTH,
+      minHeight: MIN_GIT_WINDOW_HEIGHT,
+      resizable: true,
+      maximizable: true,
+      minimizable: true,
+      movable: true,
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 18, y: 14 }
+    })
+    expect(opts.frame).toBeUndefined()
   })
 })
 

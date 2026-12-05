@@ -437,6 +437,7 @@ export function GitGraphView({
 
   const headerNode = (
     <header
+      data-git-workbench-header
       className="drag flex h-11 shrink-0 flex-nowrap items-center gap-1 border-b border-hairline bg-(--git-tier-0) pr-3 pl-3 select-none"
       style={needsTrafficLightSafeArea ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}
     >
@@ -450,14 +451,14 @@ export function GitGraphView({
           >
             <IconSidebar size={15} />
           </button>
-          <h2 id="git-workspace-title" className="mr-1 flex min-w-0 max-w-[180px] shrink-0 items-center gap-1.5 text-[13px] font-semibold text-ink">
+          <h2 id="git-workspace-title" className="drag mr-1 flex min-w-0 max-w-[180px] shrink-0 items-center gap-1.5 text-[13px] font-semibold text-ink">
             <IconBranch size={14} className="shrink-0 text-info" aria-hidden="true" />
             <span className="truncate">{repoTitle}</span>
           </h2>
           <span aria-hidden="true" className="mx-1.5 h-4 w-px shrink-0 bg-hairline" />
 
           {/* Workflow-grouped top toolbar: 1. Workspace (Commit, Stash) | 2. Remote Sync (Fetch, Pull, Push) | 3. Refs (+ Branch, Merge, Tag) */}
-          <div className="no-drag flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          <div data-git-header-actions className="flex shrink-0 items-center gap-1">
             {gitTools && (
               <>
                 <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label={t('git.sidebarWorkspace')}>
@@ -541,7 +542,13 @@ export function GitGraphView({
             )}
           </div>
 
-          <div className="no-drag ml-auto flex shrink-0 items-center gap-1">
+          <div
+            data-git-header-drag-spacer
+            aria-hidden="true"
+            className="drag h-full min-w-4 flex-1"
+          />
+
+          <div data-git-header-trailing className="flex shrink-0 items-center gap-1">
             {conflictLabel && <button type="button" className={textButton + ' text-danger!'} onClick={() => openWorkingCopy()}>{conflictLabel}</button>}
             {activeView === 'history' && (
               <button type="button" className={toolbarButton}
@@ -791,7 +798,7 @@ function RemoteButtons({ remote, onRun }: { remote: RemoteControls; onRun: (kind
         else if (status && kind === 'pull' && !status.upstream) unavailable = t('git.pullNoUpstream')
         const title = active ? t(progress) : unavailable || [label, count].filter(Boolean).join(' ')
         return (
-          <span key={kind} className="inline-flex" title={title}>
+          <span key={kind} className="no-drag inline-flex" title={title}>
             <button type="button" className={toolbarButton + ' disabled:pointer-events-none' + (active ? ' disabled:opacity-100!' : '')}
               disabled={!status || disabled || !!unavailable} onClick={() => onRun(kind)}>
               {active ? <Spinner size={13} className="text-accent" /> : <Icon size={14} aria-hidden="true" />}
