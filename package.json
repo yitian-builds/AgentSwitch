@@ -1,6 +1,6 @@
 {
   "name": "agentswitch",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "One desktop chat for Claude Code, Codex CLI and Gemini (Antigravity CLI)",
   "homepage": "https://agentswitch.app",
   "repository": {
