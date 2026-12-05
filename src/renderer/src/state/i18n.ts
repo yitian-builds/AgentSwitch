@@ -1,5 +1,6 @@
 import { Fragment, createElement, useSyncExternalStore, type ReactNode } from 'react'
 import { translate, type I18nState, type LanguagePref, type Locale, type MsgKey, type Vars } from '@shared/i18n'
+import { formatRelativeTime } from '@shared/usageTime'
 
 /**
  * UI language, owned by the main process (settings.json) and read synchronously at startup so
@@ -53,10 +54,6 @@ export const fmtDuration = (ms: number): string =>
   ms < 60_000 ? t('time.seconds', { n: Math.max(1, Math.round(ms / 1000)) }) : t('time.minSec', { m: Math.floor(ms / 60_000), s: Math.round((ms % 60_000) / 1000) })
 
 /** 刚刚 · 3 分钟前 · 2 小时前 · 5 天前 */
-export function fmtAgo(ts: number): string {
-  const s = (Date.now() - ts) / 1000
-  if (s < 60) return t('time.justNow')
-  if (s < 3600) return t('time.minutesAgo', { n: Math.floor(s / 60) })
-  if (s < 86400) return t('time.hoursAgo', { n: Math.floor(s / 3600) })
-  return t('time.daysAgo', { n: Math.floor(s / 86400) })
+export function fmtAgo(ts: number | null | undefined, nowMs: number = Date.now()): string {
+  return formatRelativeTime(ts, nowMs, t) ?? t('usage.notRefreshed')
 }

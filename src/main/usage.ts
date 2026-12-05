@@ -15,6 +15,7 @@ import type { AccountBalance, AccountQuota, AccountUsage, BalanceErrorKind, Dail
 import { codexRolloutEventModel, runAgent } from './agentRunner'
 import { codexConfigDir, codexDefaultModel, readCodexConfig, resolveRunModel } from './models'
 import { cleanModelName } from '@shared/modelSpec'
+import { resolveLatestUsageSyncedAt } from '@shared/usageTime'
 import { agyConversationDb, claudePath, codexRollout, importedCutoffs, listHistory, pbAll, rolloutPaths, toMs } from './history'
 import builtinPrices from './prices.builtin.json'
 import { cleanRate, costOf, findRate, isLong, mergePriceTables, parseLiteLLM, PRICE_SOURCES, refreshPriceCache, type Match, type PriceCache, type PriceCacheEntry, type PriceFetch, type PriceTable, type PriceTables } from './pricing'
@@ -840,7 +841,7 @@ export function snapshot(): UsageSnapshot {
     pricesLive: pricesSyncedAt !== null,
     pricesSyncedAt,
     pricesSources,
-    updatedAt: Date.now()
+    updatedAt: resolveLatestUsageSyncedAt(accounts)
   }
 }
 

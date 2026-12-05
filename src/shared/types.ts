@@ -449,7 +449,8 @@ export interface UsageSnapshot {
   pricesLive: boolean
   pricesSyncedAt: number | null
   pricesSources?: OnlinePriceSource[]
-  updatedAt: number
+  /** Latest persisted real remote sync timestamp (ms epoch) across accounts, or null if never refreshed. */
+  updatedAt: number | null
 }
 
 export interface RequestLogEntry {

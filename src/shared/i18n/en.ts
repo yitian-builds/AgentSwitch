@@ -349,6 +349,8 @@ export const en: Dict = {
   'usage.refreshHint': 'Refresh (uses no quota)',
   'usage.backfilling': 'Backfilling history…',
   'usage.updatedAgo': 'Updated {ago}',
+  'usage.notRefreshed': 'Not refreshed yet',
+  'usage.lastUpdatedTitle': 'Last updated: {time}',
   'usage.statTodaySub': 'Output {n}',
   'usage.statCost': 'Total Cost (API prices)',
   'usage.statCostSub': 'At the vendors\' list prices',

@@ -3,6 +3,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSPrope
 import { GEMINI_AI_STUDIO_USAGE_URL, KIRO_CONSOLE_URL, type AccountBalance, type AccountUsage, type AccountWindowLogRequest, type AccountWindowLogSummary, type BalanceInfo, type BankedResets, type GeminiKeyCheck, type ModelPrice, type PriceRate, type ProfileId, type ProfileKind, type ProfileState, type QuotaGroup, type QuotaWindow, type RequestLogPage, type UsageTotals } from '@shared/types'
 import { canUseSubscriptionQuota } from '@shared/providerCapabilities'
 import { activeQuotaLimitResetAt, isProfileRateLimited, isQuotaErrorRateLimitedActive, quotaWindowLimitResetAt } from '@shared/rateLimit'
+import { formatUsageUpdatedLabel, normalizeTimestampMs, resolveLatestUsageSyncedAt } from '@shared/usageTime'
+import { formatFullLocalTime } from '../lib/listTime'
 import { estimateSevenDayUsage, formatSevenDayEstimateTime, type SevenDayEstimate } from '../lib/sevenDayEstimate'
 import {
   clearUsageAccountOrder,
@@ -66,13 +68,24 @@ function fmtResetShort(ts: number): string {
   return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
 }
 
-/** Re-render every `ms` (relative times such as "3 分钟前更新"). */
-function useTick(ms: number) {
-  const [, setN] = useState(0)
+/** Lightweight local clock; skipped when a parent already provides `externalNowMs`. */
+function useNow(ms: number, externalNowMs?: number): number {
+  const [localNow, setLocalNow] = useState(() => externalNowMs ?? Date.now())
   useEffect(() => {
-    const id = setInterval(() => setN((n) => n + 1), ms)
+    if (externalNowMs !== undefined) return
+    setLocalNow(Date.now())
+    const id = setInterval(() => setLocalNow(Date.now()), ms)
     return () => clearInterval(id)
-  }, [ms])
+  }, [ms, externalNowMs])
+  return externalNowMs ?? localNow
+}
+
+/** Tooltip text showing the exact local update timestamp (`上次更新：YYYY-MM-DD HH:mm:ss`). */
+export function formatLastUpdatedTitle(ts: number | null | undefined): string | undefined {
+  const normalized = normalizeTimestampMs(ts)
+  if (normalized === null) return undefined
+  const formatted = formatFullLocalTime(normalized)
+  return formatted ? t('usage.lastUpdatedTitle', { time: formatted }) : undefined
 }
 
 interface QuotaForecast {
@@ -261,8 +274,8 @@ function AccountQuotaCells({ kind, u, model, group, summary, now }: {
   if (!q) return <div className="col-span-2 text-right text-[11.5px] text-ink-3">{t('usage.noQuota')}</div>
   const eff = effectiveQuota(u, model)
   const windows = group ? { ...group, group } : eff
-  const five = liveWindow(windows.fiveHour, undefined, q.fetchedAt)
-  const seven = liveWindow(windows.sevenDay, undefined, q.fetchedAt)
+  const five = liveWindow(windows.fiveHour, now, q.fetchedAt)
+  const seven = liveWindow(windows.sevenDay, now, q.fetchedAt)
   const result = estimateSevenDayUsage({
     usedPct: seven?.percent ?? 0,
     resetAt: seven?.resetsAt ?? null,
@@ -277,9 +290,9 @@ function AccountQuotaCells({ kind, u, model, group, summary, now }: {
   const estimate: SevenDayEstimate = !summary && result.status === 'no_local_logs'
     ? { status: 'unavailable', timeProgressPct: result.timeProgressPct }
     : result
-  const stale = Date.now() - q.fetchedAt > STALE
-  const groupLimited = isEffectiveQuotaLimited(u, windows)
-  const tip = t('usage.quotaAge', { ago: fmtAgo(q.fetchedAt) }) + (groupLimited && !stale ? t('usage.limitedSuffix') : '')
+  const stale = now - q.fetchedAt > STALE
+  const groupLimited = isEffectiveQuotaLimited(u, windows, now)
+  const tip = t('usage.quotaAge', { ago: fmtAgo(q.fetchedAt, now) }) + (groupLimited && !stale ? t('usage.limitedSuffix') : '')
   return (
     <>
       <QuotaMeter kind={kind} label="5h" w={five} stale={stale} title={tip} />
@@ -289,11 +302,11 @@ function AccountQuotaCells({ kind, u, model, group, summary, now }: {
 }
 
 /** "3 分钟前更新" + 刷新用量. The Claude probe is a setting (设置 › 用量与刷新). */
-export function RefreshUsage({ onRefreshed }: { onRefreshed?: () => void }) {
+export function RefreshUsage({ onRefreshed, nowMs }: { onRefreshed?: () => void; nowMs?: number }) {
   const [busy, setBusy] = useState(false)
   const { probeClaude } = useSettings()
   const snap = useUsage()
-  useTick(30_000)
+  const now = useNow(30_000, nowMs)
   const run = async () => {
     setBusy(true)
     try {
@@ -304,11 +317,12 @@ export function RefreshUsage({ onRefreshed }: { onRefreshed?: () => void }) {
     }
   }
   const backfill = snap?.backfill === 'running'
+  const syncedAt = snap ? (normalizeTimestampMs(snap.updatedAt) ?? resolveLatestUsageSyncedAt(snap.accounts)) : null
   return (
     <div className="flex items-center gap-3">
-      {snap?.updatedAt && (
-        <span className="text-[12px] text-ink-3 tabular-nums" title={new Date(snap.updatedAt).toLocaleString()}>
-          {backfill ? t('usage.backfilling') : t('usage.updatedAgo', { ago: fmtAgo(snap.updatedAt) })}
+      {snap && (
+        <span className="text-[12px] text-ink-3 tabular-nums" title={formatLastUpdatedTitle(syncedAt)}>
+          {backfill ? t('usage.backfilling') : formatUsageUpdatedLabel(syncedAt, now, t)}
         </span>
       )}
       <button
@@ -474,9 +488,10 @@ export function kiroCreditBarColor(usedPercent: number): string {
 }
 
 /** Kiro account card: real-time plan & credits bar when available, plus compact local usage and console link. */
-export function KiroUsageCard({ p, u }: { p: ProfileState; u: AccountUsage | undefined }) {
+export function KiroUsageCard({ p, u, nowMs }: { p: ProfileState; u: AccountUsage | undefined; nowMs?: number }) {
   const { openLogin } = useAppActions()
   const locale = currentLocale()
+  const now = nowMs ?? Date.now()
   const badge = accountBadge(p)
   const kiroUsage = u?.kiroUsage ?? null
   const authExpired = u?.kiroUsageErrorKind === 'auth_expired'
@@ -609,8 +624,8 @@ export function KiroUsageCard({ p, u }: { p: ProfileState; u: AccountUsage | und
       )}
 
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2 text-[11px]">
-        <span className="min-w-0 truncate text-ink-3 tabular-nums" title={kiroUsage ? new Date(kiroUsage.fetchedAt).toLocaleString() : undefined}>
-          {kiroUsage ? t('usage.kiroSyncedAgo', { ago: fmtAgo(kiroUsage.fetchedAt) }) : t('usage.kiroLocal')}
+        <span className="min-w-0 truncate text-ink-3 tabular-nums" title={formatLastUpdatedTitle(kiroUsage?.fetchedAt)}>
+          {kiroUsage ? t('usage.kiroSyncedAgo', { ago: fmtAgo(kiroUsage.fetchedAt, now) }) : t('usage.kiroLocal')}
         </span>
         <button type="button" onClick={() => void window.agentswitch.sys.openExternal(KIRO_CONSOLE_URL)}
           className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-engine-kiro hover:bg-fill focus-visible:outline-2 focus-visible:outline-offset-1"
@@ -622,7 +637,7 @@ export function KiroUsageCard({ p, u }: { p: ProfileState; u: AccountUsage | und
   )
 }
 
-export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, forecastAt }: {
+export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, forecastAt, nowMs }: {
   p: ProfileState
   idlest: boolean
   u: AccountUsage | undefined
@@ -630,10 +645,11 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
   onSelectGroup: (key: string) => void
   summary?: AccountWindowLogSummary
   forecastAt: number
+  nowMs?: number
 }) {
   const { openLogin } = useAppActions()
   const [, tick] = useState(0)
-  const now = Date.now()
+  const now = nowMs ?? Date.now()
   const quota = u?.quota
   const balance = !quota ? (u?.balance ?? null) : null
   const groups = quota?.groups
@@ -750,7 +766,7 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
             <AccountQuotaCells kind={p.kind} u={u} model={p.defaultModel} group={activeGroup} summary={summary} now={forecastAt} />
           </div>
           <div className="mt-2 text-[11px] text-ink-3 tabular-nums">
-            {todayBrief(u)} · {t('usage.quotaAge', { ago: fmtAgo(u.quota.fetchedAt) })}
+            {todayBrief(u)} · <span title={formatLastUpdatedTitle(u.quota.fetchedAt)}>{t('usage.quotaAge', { ago: fmtAgo(u.quota.fetchedAt, now) })}</span>
             {authExpired && <> · {t('usage.localWeek')} {fmtTokens(tokenSum(u.week))}{u.week.costUsd > 0 && ` · ${fmtCost(u.week.costUsd)}`}</>}
           </div>
           {errText && (
@@ -797,8 +813,8 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
               {u && u.week.costUsd > 0 && <span className="ml-1 text-ink-3">{fmtCost(u.week.costUsd)}</span>}
             </div>
           </div>
-          <div className="mt-1.5 text-[11px] text-ink-3 tabular-nums">
-            {t('usage.balanceAge', { ago: fmtAgo(balance.fetchedAt) })}
+          <div className="mt-1.5 text-[11px] text-ink-3 tabular-nums" title={formatLastUpdatedTitle(balance.fetchedAt)}>
+            {t('usage.balanceAge', { ago: fmtAgo(balance.fetchedAt, now) })}
           </div>
           {balanceErrText && (
             <div className="mt-1.5 truncate rounded-md bg-warn-soft/70 px-2 py-1 text-[11px] text-warn tabular-nums select-text" title={balanceErrText}>
@@ -835,14 +851,25 @@ export function QuotaCard({ p, idlest, u, activeGroup, onSelectGroup, summary, f
             </div>
           </div>
           <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-hairline pt-2 text-[11px]">
-            <span className="min-w-0 truncate text-ink-3 tabular-nums">
+            <span
+              className="min-w-0 truncate text-ink-3 tabular-nums"
+              title={formatLastUpdatedTitle(
+                keyCheck?.status === 'unsupported'
+                  ? null
+                  : keyCheck?.status === 'network_error'
+                    ? keyCheck.lastValidAt
+                    : keyCheck?.checkedAt
+              )}
+            >
               {keyCheck?.status === 'unsupported'
                 ? t('usage.geminiKeyUnsupported')
                 : keyCheck?.status === 'network_error' && keyCheck.lastValidAt
-                  ? t('usage.geminiKeyCheckedAgo', { ago: fmtAgo(keyCheck.lastValidAt) })
-                  : keyCheck?.checkedAt
-                    ? t('usage.geminiKeyCheckedAgo', { ago: fmtAgo(keyCheck.checkedAt) })
-                    : t('usage.geminiKeyNotChecked')}
+                  ? t('usage.geminiKeyCheckedAgo', { ago: fmtAgo(keyCheck.lastValidAt, now) })
+                  : keyCheck?.status === 'network_error'
+                    ? t('usage.geminiKeyNotChecked')
+                    : keyCheck?.checkedAt
+                      ? t('usage.geminiKeyCheckedAgo', { ago: fmtAgo(keyCheck.checkedAt, now) })
+                      : t('usage.geminiKeyNotChecked')}
             </span>
             {showAiStudioLink && (
               <button
@@ -1154,23 +1181,20 @@ function ModelTable({
   models,
   customPrices,
   syncedAt,
-  footnote
+  footnote,
+  nowMs
 }: {
   rows: [string, UsageTotals][]
   models: Record<string, ModelPrice>
   customPrices: Record<string, PriceRate>
   syncedAt: number | null
   footnote: string
+  nowMs?: number
 }) {
   const { toast } = useAppActions()
   const [editing, setEditing] = useState<PriceEditTarget | null>(null)
   const [syncing, setSyncing] = useState(false)
-  const [, setClock] = useState(0)
-  useEffect(() => {
-    if (syncedAt === null) return
-    const timer = setInterval(() => setClock(Date.now()), 60_000)
-    return () => clearInterval(timer)
-  }, [syncedAt])
+  const now = useNow(60_000, syncedAt === null ? 0 : nowMs)
 
   const sync = async () => {
     setSyncing(true)
@@ -1216,8 +1240,8 @@ function ModelTable({
       <div className="mb-2.5 flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div className="text-[12px] font-medium text-ink-3">{t('usage.modelSection')}</div>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11.5px] text-ink-3" title={syncedAt === null ? undefined : new Date(syncedAt).toLocaleString()}>
-            {syncedAt === null ? t('usage.priceBuiltin') : t('usage.priceUpdated', { time: fmtAgo(syncedAt) })}
+          <span className="text-[11.5px] text-ink-3 tabular-nums" title={formatLastUpdatedTitle(syncedAt)}>
+            {syncedAt === null ? t('usage.priceBuiltin') : t('usage.priceUpdated', { time: fmtAgo(syncedAt, now) })}
           </span>
           <button type="button" className={PRICE_TOOL_BUTTON} onClick={() => void sync()} disabled={syncing} aria-busy={syncing}>
             {syncing ? <Spinner size={12} /> : <IconRefresh size={12} />} {t('usage.syncPrices')}
@@ -1336,11 +1360,12 @@ function isBlockedDragOrigin(target: EventTarget | null): boolean {
 }
 
 /** 用量限额 page body: multi-tab view (Request Logs, Providers/Accounts, Models). */
-function AccountQuotaGrid({ profiles, snap, idlest, refreshToken, onOrderChange }: {
+function AccountQuotaGrid({ profiles, snap, idlest, refreshToken, nowMs, onOrderChange }: {
   profiles: ProfileState[]
   snap: ReturnType<typeof useUsage>
   idlest: ReadonlySet<ProfileId>
   refreshToken: number
+  nowMs?: number
   onOrderChange: (nextOrder: string[]) => void
 }) {
   const [selectedGroups, setSelectedGroups] = useState(() => new Map<ProfileId, { model: string | null; key: string }>())
@@ -1483,7 +1508,7 @@ function AccountQuotaGrid({ profiles, snap, idlest, refreshToken, onOrderChange 
     })
   }
 
-  const now = Date.now()
+  const now = nowMs ?? Date.now()
   return (
     <>
       <div className="sr-only" role="status" aria-live="polite">{announcement}</div>
@@ -1532,7 +1557,7 @@ function AccountQuotaGrid({ profiles, snap, idlest, refreshToken, onOrderChange 
                 </button>
               )}
               {p.kind === 'kiro' ? (
-                <KiroUsageCard p={p} u={u} />
+                <KiroUsageCard p={p} u={u} nowMs={now} />
               ) : (
                 <QuotaCard
                   p={p}
@@ -1541,6 +1566,7 @@ function AccountQuotaGrid({ profiles, snap, idlest, refreshToken, onOrderChange 
                   idlest={idlest.has(p.id)}
                   summary={summary}
                   forecastAt={summary && batch ? batch.now : now}
+                  nowMs={now}
                   onSelectGroup={(key) => setSelectedGroups((previous) => new Map(previous).set(p.id, { model: p.defaultModel, key }))}
                 />
               )}
@@ -1552,7 +1578,7 @@ function AccountQuotaGrid({ profiles, snap, idlest, refreshToken, onOrderChange 
   )
 }
 
-export function UsageView({ onClose, refreshToken = 0 }: { onClose?: () => void; refreshToken?: number }) {
+export function UsageView({ onClose, refreshToken = 0, nowMs }: { onClose?: () => void; refreshToken?: number; nowMs?: number }) {
   const { profiles } = useAppData()
   const snap = useUsage()
   const [tab, setTabState] = useState<UsageTab>(lastUsageTab)
@@ -1697,6 +1723,7 @@ export function UsageView({ onClose, refreshToken = 0 }: { onClose?: () => void;
                 snap={snap}
                 idlest={idlest}
                 refreshToken={refreshToken}
+                nowMs={nowMs}
                 onOrderChange={(nextOrder) => {
                   const pruned = pruneAccountOrder(nextOrder, cards)
                   saveUsageAccountOrder(pruned)
@@ -1766,6 +1793,7 @@ export function UsageView({ onClose, refreshToken = 0 }: { onClose?: () => void;
             models={snap?.models ?? {}}
             customPrices={customPrices}
             syncedAt={snap?.pricesSyncedAt ?? null}
+            nowMs={nowMs}
             footnote={
               t('usage.footnote', { days: snap?.claudeDays ?? 30, date: snap?.pricesAt ?? '' }) +
               (snap?.pricesLive ? '' : t('usage.footnoteOffline')) +

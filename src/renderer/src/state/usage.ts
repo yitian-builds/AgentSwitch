@@ -31,6 +31,7 @@ export function useUsage(): UsageSnapshot | null {
       listeners.add(cb)
       return () => listeners.delete(cb)
     },
+    () => snap,
     () => snap
   )
 }

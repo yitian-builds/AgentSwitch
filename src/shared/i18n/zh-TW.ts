@@ -358,6 +358,8 @@ export const zhTW: Dict = {
   'usage.refreshHint': '重新整理（不消耗額度）',
   'usage.backfilling': '正在回填歷史…',
   'usage.updatedAgo': '{ago}更新',
+  'usage.notRefreshed': '尚未重新整理',
+  'usage.lastUpdatedTitle': '上次更新：{time}',
   'usage.statTodaySub': '輸出 {n}',
   'usage.statCost': '總成本（API 價格）',
   'usage.statCostSub': '按各廠商官方定價換算',

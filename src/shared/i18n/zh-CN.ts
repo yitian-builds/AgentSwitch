@@ -360,6 +360,8 @@ export const zhCN = {
   'usage.refreshHint': '刷新（不消耗额度）',
   'usage.backfilling': '正在回填历史…',
   'usage.updatedAgo': '{ago}更新',
+  'usage.notRefreshed': '尚未刷新',
+  'usage.lastUpdatedTitle': '上次更新：{time}',
   'usage.statTodaySub': '输出 {n}',
   'usage.statCost': '总成本（API 价格）',
   'usage.statCostSub': '按各厂商官方定价折算',

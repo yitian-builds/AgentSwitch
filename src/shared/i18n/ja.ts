@@ -349,6 +349,8 @@ export const ja: Dict = {
   'usage.refreshHint': '更新（使用枠を消費しません）',
   'usage.backfilling': '履歴を取り込み中…',
   'usage.updatedAgo': '{ago}に更新',
+  'usage.notRefreshed': '未更新',
+  'usage.lastUpdatedTitle': '最終更新：{time}',
   'usage.statTodaySub': '出力 {n}',
   'usage.statCost': '総コスト（API 価格）',
   'usage.statCostSub': '各社の公式価格で換算',
