@@ -3,6 +3,10 @@
 packages:
   - '.'
 
+allowBuilds:
+  electron-winstaller: false
+  node-pty: false
+
 onlyBuiltDependencies:
   - electron
   - esbuild
