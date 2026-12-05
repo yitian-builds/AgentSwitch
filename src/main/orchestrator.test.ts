@@ -12,6 +12,7 @@ import { cleanupAllPersistentThreadHistory, upsertPersistentThreadHistory } from
 import { loadThreadHistory } from './threadHistoryTools'
 import { Orchestrator } from './orchestrator'
 import { Checkpoints } from './checkpoints'
+import { DispatchWorktreeBatch } from './dispatchWorktree'
 import { clearAccountRateLimitState } from './usage'
 
 let data: string
@@ -422,4 +423,209 @@ describe('orchestrator native titles', () => {
     const withoutTitle = await collect(false)
     expect(withoutTitle).not.toContainEqual(expect.objectContaining({ kind: 'agent', event: { t: 'title', title: 'Native Title' } }))
   })
+})
+
+describe('orchestrator parallel dispatch & parseDispatchSpec', () => {
+  it('parses legacy serial arrays, all-read parallel arrays, and object mode specs with backward compatibility', async () => {
+    const { parseDispatchSpec } = await import('./orchestrator')
+
+    const legacy = parseDispatchSpec(
+      '```agentswitch:dispatch\n[{"account":"b","task":"task 1"},{"account":"c","task":"task 2"}]\n```'
+    )
+    expect(legacy).toEqual({
+      mode: 'serial',
+      tasks: [
+        { account: 'b', task: 'task 1', access: 'write', files: [] },
+        { account: 'c', task: 'task 2', access: 'write', files: [] }
+      ]
+    })
+
+    const allReadArray = parseDispatchSpec(
+      '```agentswitch:dispatch\n[{"account":"b","task":"audit 1","access":"read"},{"account":"c","task":"audit 2","access":"read"}]\n```'
+    )
+    expect(allReadArray.mode).toBe('parallel')
+
+    const parallelObj = parseDispatchSpec(
+      '```agentswitch:dispatch\n{"mode":"parallel","tasks":[{"account":"b","model":"o3","task":"edit ui","access":"write","files":["src/renderer"]},{"account":"c","task":"review","access":"read"}]}\n```'
+    )
+    expect(parallelObj).toEqual({
+      mode: 'parallel',
+      tasks: [
+        { account: 'b', model: 'o3', task: 'edit ui', access: 'write', files: ['src/renderer'] },
+        { account: 'c', task: 'review', access: 'read', files: [] }
+      ]
+    })
+  })
+
+  it('executes parallel dispatch concurrently, isolates child sessions, tolerates partial failure via allSettled, and supports stopStep', async () => {
+    const profiles: Record<string, { id: string; kind: string; name: string; defaultModel: string }> = {
+      a: { id: 'a', kind: 'codex', name: 'LeadCodex', defaultModel: 'small' },
+      b: { id: 'b', kind: 'codex', name: 'WorkerB', defaultModel: 'small' },
+      c: { id: 'c', kind: 'codex', name: 'WorkerC', defaultModel: 'small' },
+      d: { id: 'd', kind: 'codex', name: 'WorkerD', defaultModel: 'small' }
+    }
+    getConfig.mockImplementation((id: string) => profiles[id])
+    writeFileSync(
+      join(data, 'threads', 'fixture.json'),
+      JSON.stringify({ sessions: { a: 'lead-session', b: 'b-main-session', c: 'c-main-session' }, models: { a: 'small', b: 'small', c: 'small' } })
+    )
+
+    let activeCount = 0
+    let maxConcurrent = 0
+    const childSpecs: RunSpec[] = []
+    let orchestrator!: Orchestrator
+    const events: ChatEvent[] = []
+
+    runAgent.mockImplementation((spec: RunSpec, emit: (event: AgentEvent) => void) => {
+      if (spec.cfg.id === 'a' && !spec.prompt.includes('以上是本轮其他模型的结果')) {
+        const block = JSON.stringify({
+          mode: 'parallel',
+          tasks: [
+            { account: 'b', task: 'inspect module B', access: 'read' },
+            { account: 'c', task: 'inspect module C', access: 'read' },
+            { account: 'd', task: 'inspect module D', access: 'read' }
+          ]
+        })
+        emit({ t: 'text', delta: `派发并行调研：\n\`\`\`agentswitch:dispatch\n${block}\n\`\`\`` })
+        return { done: Promise.resolve({ ok: true, sessionId: 'lead-session' }), kill: vi.fn() }
+      }
+
+      if (spec.cfg.id !== 'a') {
+        emit({ t: 'session', id: `${spec.cfg.id}-child-sess`, model: 'small' })
+        childSpecs.push(spec)
+        activeCount++
+        maxConcurrent = Math.max(maxConcurrent, activeCount)
+        let killed = false
+        const done = new Promise<{ ok: boolean; stopped?: boolean; error?: string | null; sessionId?: string }>((resolve) => {
+          setTimeout(() => {
+            activeCount--
+            if (killed) {
+              resolve({ ok: false, stopped: true, sessionId: `${spec.cfg.id}-child-sess` })
+            } else if (spec.cfg.id === 'c') {
+              emit({ t: 'error', message: 'WorkerC failed' })
+              resolve({ ok: false, error: 'WorkerC failed', sessionId: 'c-child-sess' })
+            } else {
+              emit({ t: 'text', delta: `Result from ${spec.cfg.id}` })
+              resolve({ ok: true, sessionId: `${spec.cfg.id}-child-sess` })
+            }
+          }, 25)
+        })
+        return {
+          done,
+          kill: () => {
+            killed = true
+          }
+        }
+      }
+
+      emit({ t: 'text', delta: '汇总完成' })
+      return { done: Promise.resolve({ ok: true, sessionId: 'lead-session' }), kill: vi.fn() }
+    })
+
+    await new Promise<void>((resolve) => {
+      orchestrator = new Orchestrator((event) => {
+        events.push(event)
+        if (event.kind === 'step-start' && events.some((e) => e.kind === 'step-add' && e.stepId === event.stepId && e.profileId === 'd')) {
+          orchestrator.stopStep('fixture', event.stepId)
+        }
+        if (event.kind === 'turn-end') resolve()
+      }, vi.fn(), vi.fn())
+      orchestrator.start({
+        ...request([]),
+        text: '请同时让 B、C、D 并行调研',
+        participants: ['a', 'b', 'c', 'd']
+      })
+    })
+
+    expect(maxConcurrent).toBeGreaterThanOrEqual(2)
+    expect(childSpecs).toHaveLength(3)
+    for (const s of childSpecs) {
+      expect(s.readOnly).toBe(true)
+      expect(s.resume).toBeNull()
+    }
+
+    const savedState: NativeSessions = JSON.parse(readFileSync(join(data, 'threads', 'fixture.json'), 'utf8'))
+    expect(savedState.sessions?.b).toBe('b-main-session')
+    expect(savedState.sessions?.c).toBe('c-main-session')
+
+    const summarySpec: RunSpec = runAgent.mock.calls.at(-1)![0]
+    expect(summarySpec.cfg.id).toBe('a')
+    expect(summarySpec.prompt).toContain('Result from b')
+    expect(summarySpec.prompt).toContain('WorkerC failed')
+  })
+})
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>((finish) => { resolve = finish })
+  return { promise, resolve }
+}
+
+it('keeps the turn active until a worktree created during shutdown is cleaned up', async () => {
+  getConfig.mockImplementation((id: string) => ({ id, kind: 'codex', name: id, defaultModel: 'small' }))
+  const creating = deferred<void>()
+  const created = deferred<DispatchWorktreeBatch>()
+  const cleaning = deferred<void>()
+  const cleaned = deferred<void>()
+  const batch = Object.assign(Object.create(DispatchWorktreeBatch.prototype) as DispatchWorktreeBatch, {
+    cleanup: vi.fn(() => {
+      cleaning.resolve()
+      return cleaned.promise
+    })
+  })
+  const create = vi.spyOn(DispatchWorktreeBatch, 'create').mockImplementationOnce(() => {
+    creating.resolve()
+    return created.promise
+  })
+  runAgent.mockImplementation((_spec: RunSpec, emit: (event: AgentEvent) => void) => {
+    emit({
+      t: 'text',
+      delta: '```agentswitch:dispatch\n{"mode":"parallel","tasks":[{"account":"b","task":"edit b","access":"write","files":["b.txt"]},{"account":"c","task":"edit c","access":"write","files":["c.txt"]}]}\n```'
+    })
+    return { done: Promise.resolve({ ok: true }), kill: vi.fn() }
+  })
+
+  const events = vi.fn()
+  const orchestrator = new Orchestrator(events, vi.fn(), vi.fn())
+  try {
+    await orchestrator.start({ ...request([]), text: 'Dispatch these edits', participants: ['a', 'b', 'c'] })
+    await creating.promise
+    expect(orchestrator.active()).toEqual([expect.objectContaining({ threadId: 'fixture', running: [] })])
+    const finished = vi.fn()
+    const stopping = orchestrator.stopAllAndWait().then(finished)
+    created.resolve(batch)
+    await cleaning.promise
+    expect(finished).not.toHaveBeenCalled()
+    expect(orchestrator.active()).toHaveLength(1)
+    expect(runAgent).toHaveBeenCalledTimes(1)
+    cleaned.resolve()
+    await stopping
+    expect(orchestrator.active()).toEqual([])
+    expect(events).toHaveBeenCalledWith(expect.objectContaining({ kind: 'turn-end', status: 'stopped' }))
+  } finally {
+    create.mockRestore()
+    created.resolve(batch)
+    cleaned.resolve()
+    await orchestrator.stopAllAndWait()
+  }
+})
+
+it('persists the scoped native session before the CLI turn ends', async () => {
+  const sessionEvent = deferred<void>()
+  const done = deferred<{ ok: boolean; sessionId: string }>()
+  runAgent.mockImplementation((_spec: RunSpec, emit: (event: AgentEvent) => void) => {
+    emit({ t: 'session', id: 'early-session', model: 'small' })
+    sessionEvent.resolve()
+    return { done: done.promise, kill: vi.fn() }
+  })
+  const turn = start({ ...request([], 'workspace-scope'), text: 'Save the native session early' })
+  try {
+    await sessionEvent.promise
+    expect(JSON.parse(readFileSync(join(data, 'threads', 'fixture.json'), 'utf8'))).toMatchObject({
+      scope: 'workspace-scope', sessions: { a: 'early-session' }, models: { a: 'small' }
+    })
+  } finally {
+    done.resolve({ ok: true, sessionId: 'early-session' })
+    await turn
+  }
 })

@@ -69,6 +69,7 @@ import {
 } from '../lib/compactCommand'
 import { useStartThread } from '../state/threads'
 import { CacheColdBanner } from '../components/CacheColdBanner'
+import { InterruptedBanner, buildInterruptedResumePrompt, deriveInterruptedTurn } from '../components/InterruptedBanner'
 import { Markdown, MarkdownBase, OutputImage } from '../components/Markdown'
 import { TurnNavigator } from '../components/TurnNavigator'
 import { IconAlert, IconArchive, IconArrowRight, IconArrowUp, IconAt, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconEdit, IconFile, IconFolder, IconFolderTree, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconStop, IconTerminal, IconX, Spinner } from '../components/icons'
@@ -82,6 +83,7 @@ import {
   continueInNewThread,
   continueQueuedMessages,
   compactContext,
+  dismissInterruptedTurn,
   editQueuedMessage,
   exportHandoff,
   isThreadBusy,
@@ -97,6 +99,7 @@ import {
   resolvePause,
   send,
   stop,
+  stopStep,
   toAttachment,
   unarchiveThread,
   updateThread,
@@ -553,7 +556,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     const turns = new Map(checkpoints.turns?.map(({ turnId, status }) => [turnId, status]))
     const replies = new Map<string, CheckpointStatus>()
     for (const message of [...messages].reverse()) {
-      if (message.role !== 'assistant' || message.status === 'queued' || (message.status === 'stopped' && !message.startedAt)) continue
+      if (message.role !== 'assistant' || message.status === 'queued' || ((message.status === 'stopped' || message.status === 'interrupted') && !message.startedAt)) continue
       const status = turns.get(message.turnId)
       if (status) {
         replies.set(message.id, status)
@@ -572,8 +575,13 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     }
     return out.length ? out : loadInputHistory()
   }, [messages])
-  // the newest reply starts expanded; older long replies start folded
+  // the newest turn's replies start expanded; older long replies start folded
   const lastReplyId = useMemo(() => [...messages].reverse().find((m) => m.role === 'assistant')?.id ?? null, [messages])
+  const latestTurnId = useMemo(() => [...messages].reverse().find((m) => m.role === 'assistant')?.turnId ?? null, [messages])
+  const [foldedBatches, setFoldedBatches] = useState<Record<string, boolean>>({})
+  const toggleBatchFold = useCallback((batchId: string) => {
+    setFoldedBatches((prev) => ({ ...prev, [batchId]: !prev[batchId] }))
+  }, [])
   // imported history is not persisted: re-read it from the CLI files when the thread opens
   useEffect(() => {
     if (!thread?.imported || thread.history || thread.historyState) return
@@ -647,10 +655,25 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     const timer = setInterval(() => setNow(Date.now()), 30_000)
     return () => clearInterval(timer)
   }, [coldCandidate, contextStats.lastEndedAt])
+  // ---- interrupted turn recovery banner ----------------------------------------------------
+  const interruptedTurn = useMemo(() => deriveInterruptedTurn(thread, messages), [thread, messages])
+  const interruptedStepPaths = useMemo(
+    () => interruptedTurn?.doneStepArtifacts.map((a) => a.absPath).filter((p): p is string => !!p) ?? [],
+    [interruptedTurn]
+  )
+  const interruptedStepExists = usePathsExist(interruptedStepPaths, previewRevision)
+  const interruptedStepArtifactCount = useMemo(
+    () => interruptedTurn
+      ? interruptedTurn.doneStepArtifacts.filter((a) => !!a.absPath && interruptedStepExists[a.absPath] === true).length
+      : 0,
+    [interruptedTurn, interruptedStepExists]
+  )
+
   const canShowContextNotice =
     !!thread &&
     !!driverP &&
     !isThreadBusy(thread) &&
+    !interruptedTurn &&
     !handoffNeeded &&
     !handoffReady &&
     !thread.pause
@@ -782,6 +805,15 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     else if (joined.length !== participants.length) updateThread(id, { participants: joined })
     stick.current = true
     return send(id, { text, attachments, quote, driver: ref(driverP, driverModel), mentions, participants: joined, projectDir: ctx.projectDir }, confirmExternalBusy)
+  }
+
+  const onResumeInterrupted = () => {
+    if (!thread || !interruptedTurn || !driverP || !isReady(driverP)) return
+    const prompt = buildInterruptedResumePrompt(interruptedTurn, interruptedStepExists)
+    const { id, turnId } = { id: thread.id, turnId: interruptedTurn.turnId }
+    void Promise.resolve(onSend(prompt, [], null)).then((sent) => {
+      if (sent !== false) dismissInterruptedTurn(id, turnId)
+    })
   }
 
   const onQuote = useCallback((msg: UserMessage | AssistantMessage) => {
@@ -1078,7 +1110,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                     const threadBusy = isThreadBusy(thread)
                     const rewindBlocked = !thread || threadBusy || !!thread.pause || (thread.queuedMessages?.length ?? 0) > 0
                     const activeThreadId = thread?.id ?? null
-                    return messages.slice(firstVisible).map((m) => {
+                    const visibleMessages = messages.slice(firstVisible)
+                    return visibleMessages.map((m, idx) => {
                       if (m.role === 'system') return <SystemDivider key={m.id} msg={m} />
                       if (m.role === 'user') {
                         const canRewind = !!thread && editableIds.has(m.id) && m.kind !== 'handoff'
@@ -1100,16 +1133,36 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                         )
                       }
                       const checkpoint = checkpointReplies.get(m.id)
+                      const prevMsg = idx > 0 ? visibleMessages[idx - 1] : (firstVisible > 0 ? messages[firstVisible - 1] : null)
+                      const isParallelBatchLeader =
+                        !!m.batchId &&
+                        m.batchMode === 'parallel' &&
+                        (!prevMsg || prevMsg.role !== 'assistant' || prevMsg.batchId !== m.batchId)
+                      const batchSteps = isParallelBatchLeader
+                        ? messages.filter((item): item is AssistantMessage => item.role === 'assistant' && item.batchId === m.batchId)
+                        : null
+                      const batchFolded = !!(m.batchId && foldedBatches[m.batchId])
+                      const isLatestTurnReply = (m.turnId === latestTurnId || m.id === lastReplyId || flashingMessageId === m.id) && !batchFolded
                       return (
                         <div
                           key={m.id}
                           data-message-id={m.id}
                           className={`scroll-mt-4 ${flashingMessageId === m.id ? 'search-hit-flash' : ''}`}
                         >
+                          {batchSteps && batchSteps.length > 0 && (
+                            <ParallelBatchStrip
+                              steps={batchSteps}
+                              folded={batchFolded}
+                              onToggleFold={() => toggleBatchFold(m.batchId!)}
+                              threadId={activeThreadId}
+                              scrollerRef={scroller}
+                            />
+                          )}
                           <AssistantBlock
                             msg={m}
                             fileExists={fileExists}
-                            latest={m.id === lastReplyId || flashingMessageId === m.id}
+                            latest={isLatestTurnReply}
+                            batchFolded={batchFolded}
                             onQuote={m.content.trim() ? onQuote : undefined}
                             checkpoint={checkpoint}
                             threadId={activeThreadId}
@@ -1302,6 +1355,16 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                     </div>
                   </div>
                 )}
+              {interruptedTurn && thread && (
+                <InterruptedBanner
+                  parallelInterruptedCount={interruptedTurn.parallelInterruptedCount}
+                  stepArtifactCount={interruptedStepArtifactCount}
+                  runDirRel={interruptedTurn.runDirRel}
+                  disabled={!driverP || !isReady(driverP)}
+                  onResume={onResumeInterrupted}
+                  onDismiss={() => dismissInterruptedTurn(thread.id, interruptedTurn.turnId)}
+                />
+              )}
               {contextCold && thread && driverP && (
                 <CacheColdBanner
                   uiMode={uiMode}
@@ -1326,7 +1389,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                   onContinue={dismissCold}
                 />
               )}
-              <TaskSummaryBar thread={thread} />
+              {!interruptedTurn && <TaskSummaryBar thread={thread} />}
             </>
           }
           queue={thread?.messageCount === undefined && thread?.queuedMessages?.length ? <QueuedMessages key={thread.id} thread={thread} confirmBusy={confirmExternalBusy} /> : null}
@@ -1795,11 +1858,178 @@ function useTicker(active: boolean) {
   }, [active])
 }
 
-function SpeakerLine({ msg }: { msg: AssistantMessage }) {
+const ParallelBatchStrip = memo(function ParallelBatchStrip({
+  steps,
+  folded,
+  onToggleFold,
+  threadId,
+  scrollerRef
+}: {
+  steps: AssistantMessage[]
+  folded: boolean
+  onToggleFold: () => void
+  threadId: string | null
+  scrollerRef: React.RefObject<HTMLDivElement | null>
+}) {
+  const simple = useSettings().uiMode === 'simple'
+  const anyStreaming = steps.some((s) => s.status === 'streaming')
+  useTicker(anyStreaming)
+  const total = steps.length
+  const done = steps.filter((s) => s.status === 'done' || s.status === 'error' || s.status === 'stopped').length
+  const running = steps.filter((s) => s.status === 'streaming').length
+  const queued = steps.filter((s) => s.status === 'queued').length
+  const interrupted = steps.filter((s) => s.status === 'interrupted').length
+  const mergeReport = steps.find((s) => s.batchMerge)?.batchMerge ?? null
+  const jumpToStep = (stepId: string) => {
+    const el = scrollerRef.current
+    if (!el) return
+    const target = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(stepId)}"]`)
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+  return (
+    <div
+      data-parallel-batch-strip
+      className="mb-3 rounded-xl border border-editor-hairline bg-surface-2 px-3.5 py-2.5 text-[12px] text-ink"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold text-ink">{t('wb.parallelBatchTitle')}</span>
+        <span className="text-ink-2 tabular-nums">{t('wb.parallelProgress', { done, total })}</span>
+        {running > 0 && (
+          <span className="inline-flex items-center gap-1 rounded-md bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent tabular-nums">
+            <Spinner size={10} />
+            {t('wb.parallelRunningCount', { n: running })}
+          </span>
+        )}
+        {queued > 0 && (
+          <span className="rounded-md bg-black/[0.045] px-2 py-0.5 text-[11px] text-ink-3 tabular-nums dark:bg-white/[0.06]">
+            {t('wb.parallelQueuedCount', { n: queued })}
+          </span>
+        )}
+        {interrupted > 0 && (
+          <span className="inline-flex items-center gap-1 rounded-md bg-warn-soft px-2 py-0.5 text-[11px] font-medium text-warn tabular-nums">
+            <IconAlert size={10} />
+            {t('wb.parallelInterruptedCount', { n: interrupted })}
+          </span>
+        )}
+        {mergeReport && mergeReport.appliedFiles.length > 0 && (
+          <span className="inline-flex items-center gap-1 rounded-md bg-ok-soft px-2 py-0.5 text-[11px] font-medium text-ok tabular-nums">
+            <IconCheck size={11} />
+            {t('wb.parallelMergedFiles', { n: mergeReport.appliedFiles.length })}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={onToggleFold}
+          className="ml-auto rounded-md px-2 py-0.5 text-[11.5px] font-medium text-ink-2 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]"
+        >
+          {t(folded ? 'wb.parallelExpandAll' : 'wb.parallelFoldAll')}
+        </button>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {steps.map((step) => {
+          const tone = ENGINE_TONE[step.agent.kind]
+          const stepStreaming = step.status === 'streaming'
+          const stepQueued = step.status === 'queued'
+          const canStop = (stepStreaming || stepQueued) && !!threadId
+          const displayName = simple ? t(getSimpleEngineNameKey(step.agent.kind)) : step.agent.name
+          const durText = step.startedAt ? fmtDur((step.endedAt ?? Date.now()) - step.startedAt) : ''
+          return (
+            <div
+              key={step.id}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-editor-hairline bg-elevated px-2 py-1 text-[11.5px]"
+            >
+              <button
+                type="button"
+                onClick={() => jumpToStep(step.id)}
+                title={t('wb.parallelJumpStep', { name: displayName })}
+                className="inline-flex min-w-0 items-center gap-1.5 text-left hover:opacity-85"
+              >
+                <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${tone.text} bg-current`} />
+                <span className="max-w-[130px] truncate font-medium text-ink">{displayName}</span>
+                {step.access && (
+                  <span className="rounded bg-black/[0.045] px-1.5 py-px text-[10.5px] text-ink-2 dark:bg-white/[0.07]">
+                    {t(step.access === 'read' ? 'wb.parallelAccessRead' : 'wb.parallelAccessWrite')}
+                  </span>
+                )}
+                {stepStreaming ? (
+                  <span className="inline-flex items-center gap-1 text-accent tabular-nums">
+                    <Spinner size={10} />
+                    {durText}
+                  </span>
+                ) : stepQueued ? (
+                  <span className="text-ink-3">{t('wb.queued')}</span>
+                ) : step.status === 'error' ? (
+                  <span className="text-danger tabular-nums">{durText || t('proc.error')}</span>
+                ) : step.status === 'interrupted' ? (
+                  <span className="inline-flex items-center gap-1 text-warn tabular-nums">
+                    <IconAlert size={10} />
+                    {t('wb.interrupted')}{durText ? ` · ${durText}` : ''}
+                  </span>
+                ) : step.status === 'stopped' ? (
+                  <span className="text-ink-3 tabular-nums">{t('wb.stopped')}{durText}</span>
+                ) : (
+                  <span className="inline-flex items-center gap-0.5 text-ok tabular-nums">
+                    <IconCheck size={11} />
+                    {durText}
+                  </span>
+                )}
+              </button>
+              {canStop && (
+                <button
+                  type="button"
+                  onClick={() => stopStep(threadId!, step.id)}
+                  title={t('wb.parallelStopStep')}
+                  aria-label={t('wb.parallelStopStep')}
+                  className="ml-0.5 flex size-4 shrink-0 items-center justify-center rounded text-ink-3 transition-colors hover:bg-danger-soft hover:text-danger"
+                >
+                  <IconStop size={10} />
+                </button>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      {mergeReport && mergeReport.conflicts.length > 0 && (
+        <div className="mt-2.5 rounded-lg border border-editor-hairline bg-warn-soft px-3 py-2 text-[12px] text-warn">
+          <div className="flex items-center gap-1.5 font-medium">
+            <IconAlert size={14} className="shrink-0" />
+            <span>{t('wb.parallelConflictBanner', { n: mergeReport.conflicts.length })}</span>
+          </div>
+          <ul className="mt-1.5 space-y-1 text-[11.5px] text-ink">
+            {mergeReport.conflicts.map((conflict) => (
+              <li key={conflict.path} className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-medium">{conflict.path}</span>
+                <span className="rounded bg-black/[0.06] px-1.5 py-px text-[10.5px] text-ink-2 dark:bg-white/[0.08]">
+                  {t(conflict.reason === 'external' ? 'wb.parallelConflictReasonExternal' : 'wb.parallelConflictReasonOverlap')}
+                </span>
+                {conflict.savedCopies.map((copy) => (
+                  <button
+                    key={`${conflict.path}-${copy.stepId}`}
+                    type="button"
+                    onClick={() => void window.agentswitch.sys.showInFolder(copy.copyPath ?? copy.diffPath)}
+                    title={copy.copyPath ?? copy.diffPath}
+                    className="inline-flex items-center gap-1 rounded bg-surface px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-surface-2"
+                  >
+                    <IconFolder size={11} />
+                    <span>{copy.accountName}</span>
+                  </button>
+                ))}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+})
+
+function SpeakerLine({ msg, threadId }: { msg: AssistantMessage; threadId?: string | null }) {
   const streaming = msg.status === 'streaming'
+  const queued = msg.status === 'queued'
   const simple = useSettings().uiMode === 'simple'
   const tone = ENGINE_TONE[msg.agent.kind]
   const model = msg.actualModel || msg.agent.model
+  const canStopStep = (streaming || queued) && !!msg.dispatchedBy && !!threadId
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <span title={[msg.agent.name, model].filter(Boolean).join(' · ')}
@@ -1809,6 +2039,16 @@ function SpeakerLine({ msg }: { msg: AssistantMessage }) {
       </span>
       {!simple && <span className="min-w-0 break-all text-[12px] text-ink-3 tabular-nums">{model || t('wb.defaultModel')}</span>}
       {msg.dispatchedBy && <span className="rounded-full bg-black/[0.045] px-2 py-0.5 text-[11px] text-ink-2">{t('wb.dispatchedBy', { name: msg.dispatchedBy.name })}</span>}
+      {msg.access && (
+        <span className="rounded-full bg-black/[0.045] px-2 py-0.5 text-[11px] text-ink-2 dark:bg-white/[0.07]">
+          {t(msg.access === 'read' ? 'wb.parallelAccessRead' : 'wb.parallelAccessWrite')}
+        </span>
+      )}
+      {!simple && msg.worktreeIsolated && (
+        <span className="rounded-full bg-black/[0.045] px-2 py-0.5 text-[11px] text-ink-2 dark:bg-white/[0.07]">
+          {t('wb.parallelWorktree')}
+        </span>
+      )}
       {msg.retry > 0 && !msg.review && <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[11px] text-warn">{t('wb.retryN', { n: msg.retry })}</span>}
       {msg.verdict && (
         <span
@@ -1819,20 +2059,42 @@ function SpeakerLine({ msg }: { msg: AssistantMessage }) {
         </span>
       )}
       {streaming ? (
-        <span className="flex items-center gap-1.5 text-[12px] text-accent">
+        <span className="flex items-center gap-1.5 text-[12px] text-accent tabular-nums">
           <Spinner size={11} /> {t('wb.replying', { dur: msg.startedAt ? fmtDur(Date.now() - msg.startedAt) : '' })}
           {msg.permissions?.some(isPendingPermission) && <span className="rounded-full bg-warn-soft px-2 py-0.5 font-medium text-warn">{t('permission.waiting')}</span>}
         </span>
       ) : msg.status === 'queued' ? (
         <span className="text-[12px] text-ink-3">{t('wb.queued')}</span>
+      ) : msg.status === 'interrupted' ? (
+        msg.startedAt ? (
+          <span className="text-[12px] text-ink-3 tabular-nums" title={t('wb.started', { time: fullTime(msg.startedAt) }) + (msg.endedAt ? '\n' + t('wb.ended', { time: fullTime(msg.endedAt) }) : '')}>
+            {msgTime(msg.startedAt)} ·{' '}
+            <span className="font-medium text-warn">{t('wb.interrupted')}</span>
+            {' · '}{fmtDur((msg.endedAt ?? Date.now()) - msg.startedAt)}
+          </span>
+        ) : (
+          <span className="text-[12px] font-medium text-warn">{t('wb.interrupted')}</span>
+        )
       ) : (
         msg.startedAt && (
-          <span className="text-[12px] text-ink-3" title={t('wb.started', { time: fullTime(msg.startedAt) }) + (msg.endedAt ? '\n' + t('wb.ended', { time: fullTime(msg.endedAt) }) : '')}>
+          <span className="text-[12px] text-ink-3 tabular-nums" title={t('wb.started', { time: fullTime(msg.startedAt) }) + (msg.endedAt ? '\n' + t('wb.ended', { time: fullTime(msg.endedAt) }) : '')}>
             {msgTime(msg.startedAt)} ·{' '}
             {msg.status === 'stopped' ? t('wb.stopped') : ''}
             {fmtDur((msg.endedAt ?? Date.now()) - msg.startedAt)}
           </span>
         )
+      )}
+      {canStopStep && (
+        <button
+          type="button"
+          onClick={() => stopStep(threadId!, msg.id)}
+          title={t('wb.parallelStopStep')}
+          aria-label={t('wb.parallelStopStep')}
+          className="inline-flex h-5 items-center gap-1 rounded-md px-1.5 text-[11px] text-ink-3 transition-colors hover:bg-danger-soft hover:text-danger"
+        >
+          <IconStop size={10} />
+          <span>{t('common.stop')}</span>
+        </button>
       )}
     </div>
   )
@@ -1848,8 +2110,7 @@ function AssistantUsageLine({ msg }: { msg: AssistantMessage }) {
     <UsageLine
       usage={msg.usage}
       reasonix={getProviderCapabilities(msg.agent.kind).showsFineGrainedCost}
-      costUsd={estimateMessageCost(msg.usage, msg.actualModel || msg.agent.model, usageSnap)}
-      ms={msg.startedAt && msg.endedAt ? msg.endedAt - msg.startedAt : null}
+      costUsd={estimateMessageCost(msg.usage, msg.actualModel || msg.agent.model, usageSnap)}      ms={msg.startedAt && msg.endedAt ? msg.endedAt - msg.startedAt : null}
     />
   )
 }
@@ -1858,6 +2119,7 @@ const AssistantBlock = memo(function AssistantBlock({
   msg,
   fileExists,
   latest = false,
+  batchFolded = false,
   onQuote,
   checkpoint,
   threadId,
@@ -1867,6 +2129,7 @@ const AssistantBlock = memo(function AssistantBlock({
   msg: AssistantMessage
   fileExists: PathExistence
   latest?: boolean
+  batchFolded?: boolean
   onQuote?: (msg: AssistantMessage) => void
   checkpoint?: CheckpointStatus
   threadId?: string | null
@@ -1900,11 +2163,11 @@ const AssistantBlock = memo(function AssistantBlock({
     setTimeout(() => setCopied(false), 1400)
   }
 
-  if (msg.status === 'queued' || (msg.status === 'stopped' && !msg.startedAt))
+  if (msg.status === 'queued' || ((msg.status === 'stopped' || msg.status === 'interrupted') && !msg.startedAt))
     return (
       <div className="flex items-center gap-2.5 opacity-55">
         <RefAvatar r={msg.agent} size={28} />
-        <SpeakerLine msg={msg} />
+        <SpeakerLine msg={msg} threadId={threadId} />
       </div>
     )
 
@@ -1914,7 +2177,7 @@ const AssistantBlock = memo(function AssistantBlock({
         <RefAvatar r={msg.agent} size={28} />
       </div>
       <div className="min-w-0 flex-1">
-        <SpeakerLine msg={msg} />
+        <SpeakerLine msg={msg} threadId={threadId} />
         <div className="mt-2">
           {msg.thinking && <ThinkingCard t={msg.thinking} live={streaming} />}
           <div ref={detailsRef}>
@@ -1924,7 +2187,7 @@ const AssistantBlock = memo(function AssistantBlock({
           </div>
           {standalonePermissions?.map((permission) => <PermissionCard key={permission.requestId} permission={permission} uiMode={uiMode} />)}
           {msg.content ? (
-            <CollapsibleBody threshold={REPLY_FOLD_AT} collapsedHeight={REPLY_FOLD_PX} defaultOpen={latest || streaming} disabled={streaming} anchor={rootRef}>
+            <CollapsibleBody key={batchFolded ? 'folded' : 'open'} threshold={batchFolded ? 80 : REPLY_FOLD_AT} collapsedHeight={batchFolded ? 72 : REPLY_FOLD_PX} defaultOpen={!batchFolded && (latest || streaming)} disabled={streaming} anchor={rootRef}>
               <Markdown text={msg.content} />
             </CollapsibleBody>
           ) : streaming ? (
@@ -1936,7 +2199,11 @@ const AssistantBlock = memo(function AssistantBlock({
               </div>
             )
           ) : (
-            !msg.error && !outputFiles.length && !msg.notices?.length && <div className="text-[14px] text-ink-3">{t('wb.noText')}</div>
+            !msg.error && !outputFiles.length && !msg.notices?.length && (
+              <div className="text-[14px] text-ink-3">
+                {msg.status === 'interrupted' ? t('wb.interruptedEmpty') : t('wb.noText')}
+              </div>
+            )
           )}
           {streaming && busy && !awaitingPermission && (!plainLanguage || !msg.activity.length) && (
             <LiveProgress

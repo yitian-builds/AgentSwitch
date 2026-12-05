@@ -54,4 +54,38 @@ describe('stream IPC batches', () => {
     const reply: ChatEvent = { kind: 'agent', ...ids, event: { t: 'text', delta: text } }
     expect(capChatProcessEvent(reply)).toBe(reply)
   })
+
+  it('isolates streaming deltas by threadId:stepId so parallel steps never flush or overwrite each other', () => {
+    vi.useFakeTimers()
+    const send = vi.fn()
+    const batch = createIpcBatch(send, mergeChatDelta, (event) =>
+      'stepId' in event && event.stepId ? `${event.threadId}:${event.stepId}` : event.threadId
+    )
+    const stepA: ChatEvent = { kind: 'agent', threadId: 't1', turnId: 'u1', stepId: 'step-a', event: { t: 'text', delta: 'Hello ' } }
+    const stepB: ChatEvent = { kind: 'agent', threadId: 't1', turnId: 'u1', stepId: 'step-b', event: { t: 'text', delta: 'World ' } }
+    const stepA2: ChatEvent = { kind: 'agent', threadId: 't1', turnId: 'u1', stepId: 'step-a', event: { t: 'text', delta: 'from A' } }
+    const stepB2: ChatEvent = { kind: 'agent', threadId: 't1', turnId: 'u1', stepId: 'step-b', event: { t: 'text', delta: 'from B' } }
+
+    batch.push(stepA, true)
+    batch.push(stepB, true)
+    batch.push(stepA2, true)
+    batch.push(stepB2, true)
+    expect(send).not.toHaveBeenCalled()
+
+    const endA: ChatEvent = { kind: 'step-end', threadId: 't1', turnId: 'u1', stepId: 'step-a', status: 'done' }
+    batch.push(endA, false)
+    expect(send.mock.calls.map(([e]) => e)).toEqual([
+      { kind: 'agent', threadId: 't1', turnId: 'u1', stepId: 'step-a', event: { t: 'text', delta: 'Hello from A' } },
+      endA
+    ])
+
+    batch.flushPrefix('t1:')
+    expect(send).toHaveBeenLastCalledWith({
+      kind: 'agent',
+      threadId: 't1',
+      turnId: 'u1',
+      stepId: 'step-b',
+      event: { t: 'text', delta: 'World from B' }
+    })
+  })
 })

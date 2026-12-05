@@ -81,7 +81,9 @@ import {
   type SessionId,
   type SessionInfo,
   type Snapshot,
-  type StartPtyRequest
+  type StartPtyRequest,
+  type ChatFlushRequest,
+  type ChatFlushAck
 } from '@shared/types'
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -175,8 +177,12 @@ const api = {
       ipcRenderer.invoke(IPC.chatStoreSave, session, revision, changes),
     flush: (session: number, revision: number, changes: ChatChanges): boolean =>
       ipcRenderer.sendSync(IPC.chatStoreFlush, session, revision, changes),
+    /** Main asks for an immediate flush before quitting; reply with ackFlush using the same requestId. */
+    onFlushRequest: (cb: (req: ChatFlushRequest) => void): (() => void) => subscribe(IPC.chatFlushRequest, cb),
+    ackFlush: (ack: ChatFlushAck): void => ipcRenderer.send(IPC.chatFlushAck, ack),
     send: (req: RunRequest): Promise<void> => ipcRenderer.invoke(IPC.chatSend, req),
     stop: (threadId: string): Promise<void> => ipcRenderer.invoke(IPC.chatStop, threadId),
+    stopStep: (threadId: string, stepId: string): Promise<boolean> => ipcRenderer.invoke(IPC.chatStopStep, threadId, stepId),
     /** Turns the main process is still running (after a window reload). */
     active: (): Promise<{ threadId: string; turnId: string; running: string[]; pauseReason: string | null }[]> => ipcRenderer.invoke(IPC.chatActive),
     permissionReply: (requestId: string, optionId: string | null): Promise<boolean> => ipcRenderer.invoke(IPC.chatPermissionReply, requestId, optionId),

@@ -24,6 +24,7 @@ interface Listener {
 
 interface SessionState {
   active: boolean
+  cwd?: string
   system: string | null
   hasThreadHistory: boolean
   threadHistoryPath?: string
@@ -261,6 +262,10 @@ class AcpPool {
 
   shutdownAll(): void {
     this.shuttingDown = true
+    this.terminateAll()
+  }
+
+  terminateAll(): void {
     for (const entry of [...this.entries.values(), ...this.retiring]) this.disposeEntry(entry)
   }
 
@@ -273,7 +278,7 @@ class AcpPool {
       if (!bin) throw new Error(t('main.cliNotInstalled', { kind: this.kind }))
       const { env } = buildSpawnSpec(id, 'run')
       const start = (args: string[]) => startAcpProcess({
-        bin, args, env, cwd: realHome, version: app.getVersion(), signal: abort.signal,
+        bin, args, env, cwd: realHome, version: app.getVersion(), signal: abort.signal, profileKind: this.kind,
         ...(this.kind === 'kiro' && { redact: kiroRedactor(env.KIRO_API_KEY) }),
         onLog: (text) => entry.log(text),
         onNotification: (method, params) => {

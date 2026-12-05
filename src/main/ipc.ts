@@ -68,7 +68,7 @@ import { secrets } from './secrets'
 import { permissions } from './acp/permissions'
 import { agyAcpPool, kiroAcpPool } from './acp/pool'
 import { ptyModeAllowed } from './apiKey'
-import { capChatProcessEvent, createIpcBatch, isChatDelta, mergeChatDelta, mergePtyData } from './ipcBatch'
+import { capChatProcessEvent, chatEventBatchKey, createIpcBatch, isChatDelta, mergeChatDelta, mergePtyData } from './ipcBatch'
 import { limitConcurrency } from './ioLimit'
 import { storedThread } from '@shared/chat'
 import { ChatTransport } from './chatTransport'
@@ -155,7 +155,10 @@ const LOGIN_KILL_DELAY_MS = 1500
 
 const STAGE_MAX = 50 * 1024 * 1024
 
-export function registerIpc(getWindow: () => BrowserWindow | null): {
+export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
+  sendsPaused: () => boolean
+  installUpdate: () => ReturnType<typeof appUpdater.installAndRestart>
+}): {
   ptys: PtyManager
   orchestrator: Orchestrator
   editorWatcher: EditorFileWatcher
@@ -259,7 +262,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   }
 
   const ptyData = createIpcBatch((event) => send(IPC.ptyData, event), mergePtyData, (event) => event.sessionId)
-  const chatEvents = createIpcBatch((event) => send(IPC.chatEvent, event), mergeChatDelta, (event) => event.threadId)
+  const chatEvents = createIpcBatch((event) => send(IPC.chatEvent, event), mergeChatDelta, chatEventBatchKey)
   const ptys = new PtyManager({
     onData: ptyData.push,
     onExit: (e) => {
@@ -281,7 +284,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   const orchestrator = new Orchestrator(
     (e) => {
       const bounded = capChatProcessEvent(e)
-      if (bounded) chatEvents.push(bounded, isChatDelta(bounded))
+      if (bounded) {
+        if (bounded.kind === 'turn-end') chatEvents.flushPrefix(bounded.threadId)
+        chatEvents.push(bounded, isChatDelta(bounded))
+      }
       if (e.kind === 'agent' && e.event.t === 'permission') {
         const window = getWindow()
         if (!window || window.isDestroyed() || !window.isFocused()) app.dock?.bounce('informational')
@@ -711,7 +717,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
 
   // ---- models / chat ------------------------------------------------------------------
   ipcMain.handle(IPC.modelsList, (_e, id: unknown, refresh?: boolean) => listModels(assertId(id), refresh === true))
-  const chatStore = new ChatStore(app.getPath('userData'))
+  const chatStore = new ChatStore(app.getPath('userData'), (threadId) => orchestrator.hasActiveTurn(threadId))
   const chatTransport = new ChatTransport()
   let stageCleanup: ReturnType<typeof setTimeout> | undefined
   let searchSequence = 0
@@ -784,6 +790,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     e.returnValue = chatStore.flush(session, revision, changes)
   })
   ipcMain.handle(IPC.chatSend, (_e, req: RunRequest) => {
+    if (shutdown.sendsPaused()) throw new Error(t('main.busy'))
     if (!req || typeof req.threadId !== 'string' || typeof req.turnId !== 'string' || typeof req.text !== 'string') throw new Error('bad request')
     const attachments = Array.isArray(req.attachments) ? req.attachments.flatMap((a) => {
       if (typeof a?.path !== 'string' || !isAbsolute(a.path) || a.path.includes('\0')) return []
@@ -984,7 +991,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     typeof requestId === 'string' && (typeof optionId === 'string' || optionId === null) && permissions.reply(requestId, optionId, 'user'))
   ipcMain.handle(IPC.chatPendingPermissions, () => permissions.pending())
   ipcMain.handle(IPC.chatStop, (_e, threadId: unknown) => typeof threadId === 'string' && orchestrator.stop(threadId))
+  ipcMain.handle(IPC.chatStopStep, (_e, threadId: unknown, stepId: unknown) =>
+    typeof threadId === 'string' && typeof stepId === 'string' ? orchestrator.stopStep(threadId, stepId) : false)
   ipcMain.handle(IPC.chatResume, (_e, threadId: unknown, turnId: unknown, action: unknown) => {
+    if (shutdown.sendsPaused()) return
     if (typeof threadId === 'string' && typeof turnId === 'string' && (action === 'retry' || action === 'skip' || action === 'stop'))
       orchestrator.resume(threadId, turnId, action)
   })
@@ -1356,7 +1366,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   ipcMain.handle(IPC.updateCheck, (_e, force?: unknown) => appUpdater.checkForUpdates({ silent: false, force: force === true }))
   ipcMain.handle(IPC.updateDownload, () => appUpdater.downloadUpdate())
   ipcMain.handle(IPC.updateCancel, () => appUpdater.cancelDownload())
-  ipcMain.handle(IPC.updateInstall, () => appUpdater.installAndRestart())
+  ipcMain.handle(IPC.updateInstall, shutdown.installUpdate)
   ipcMain.handle(IPC.updateRevealInstaller, () => appUpdater.revealDownloadedInstaller())
   ipcMain.handle(IPC.appInfo, (): AppInfo => {
     const s = shellEnvStatus()

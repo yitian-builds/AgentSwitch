@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { ChatEvent, HistoryEntry, HistoryMessage, HistoryStat, HistoryThread, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, RunAttachment } from '@shared/types'
+import type { ChatEvent, ChatFlushRequest, HistoryEntry, HistoryMessage, HistoryStat, HistoryThread, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, RunAttachment } from '@shared/types'
 import { isProfileRateLimited } from '@shared/rateLimit'
 import { CHAT_CLOSE_EVENT, type ChatCloseDecision } from '@shared/chat'
 import type { Activity, AgentRef, AssistantMessage, Attachment, ChatState, Message, MessageInput, MessageQuote, QueuedMessage, SystemMessage, Thinking, Thread, UserMessage } from '@shared/chat'
@@ -40,6 +40,8 @@ let revision = 0
 let saving: Promise<void> | null = null
 let pendingClose: ((decision: ChatCloseDecision) => void) | null = null
 let persistTimer: ReturnType<typeof setTimeout> | null = null
+let immediatePersistPending = false
+let microPersistScheduled = false
 let permissionEventsDuringRestore: Map<string, PermissionResolution | null> | null = new Map()
 let eventsDuringLoad: ChatEvent[] | null = []
 
@@ -71,11 +73,48 @@ function clearPersistTimer() {
   persistTimer = null
 }
 
+/**
+ * Coalesces critical lifecycle mutations within the same synchronous tick (e.g. step-end + turn-end)
+ * into a single immediate save without waiting for the 900ms streaming debounce.
+ */
+function persistNow() {
+  if (!session || !writes.hasChanges) return
+  if (saving) {
+    immediatePersistPending = true
+    return
+  }
+  if (microPersistScheduled) return
+  microPersistScheduled = true
+  queueMicrotask(() => {
+    microPersistScheduled = false
+    if (!session || !writes.hasChanges) return
+    if (saving) {
+      immediatePersistPending = true
+      return
+    }
+    persist()
+  })
+}
+
+function resumeAfterSave() {
+  if (immediatePersistPending && status !== 'saveFailed') {
+    immediatePersistPending = false
+    if (writes.hasChanges) {
+      persist()
+      return
+    }
+  } else {
+    immediatePersistPending = false
+  }
+  schedulePersist(status === 'saveFailed' ? 1500 : PERSIST_DELAY)
+}
+
 function persist() {
   clearPersistTimer()
   if (!session || saving) return
   const batch = writes.snapshot()
   if (!batch) return
+  immediatePersistPending = false
   const attempt = ++revision
   saving = window.agentswitch.chat.save(session, attempt, batch.changes).catch(() => false).then((saved) => {
     if (attempt === revision) {
@@ -87,7 +126,7 @@ function persist() {
     }
   }).finally(() => {
     saving = null
-    schedulePersist(status === 'saveFailed' ? 1500 : PERSIST_DELAY)
+    resumeAfterSave()
   })
 }
 
@@ -96,6 +135,7 @@ export async function persistThreadImport(): Promise<void> {
   if (!session) throw new Error(tr('xfer.saveFailed'))
   while (saving) await saving
   clearPersistTimer()
+  immediatePersistPending = false
   const job = (async () => {
     for (const batch of writes.snapshotBatches(15)) {
       const attempt = ++revision
@@ -117,7 +157,7 @@ export async function persistThreadImport(): Promise<void> {
     throw error
   } finally {
     saving = null
-    schedulePersist(status === 'saveFailed' ? 1500 : PERSIST_DELAY)
+    resumeAfterSave()
   }
 }
 
@@ -132,6 +172,7 @@ function flushPendingChats(): boolean {
     // Keep the pending changes available if the synchronous IPC fails.
   }
   if (saved) {
+    immediatePersistPending = false
     batch.acknowledge()
     setStatus('ready')
     return true
@@ -139,6 +180,27 @@ function flushPendingChats(): boolean {
   setStatus('saveFailed')
   schedulePersist(1500)
   return false
+}
+
+async function handleFlushRequest(req: ChatFlushRequest): Promise<void> {
+  let ok = true
+  try {
+    clearPersistTimer()
+    microPersistScheduled = false
+    immediatePersistPending = false
+    if (saving) await saving.catch(() => {})
+    if (session && writes.hasChanges) {
+      persist()
+      if (saving) await saving.catch(() => {})
+    }
+    if (session && writes.hasChanges) {
+      ok = flushPendingChats()
+    }
+  } catch {
+    ok = false
+  } finally {
+    window.agentswitch.chat.ackFlush?.({ requestId: req.requestId, ok })
+  }
 }
 
 export function useUnsavedChatClose(): boolean {
@@ -209,6 +271,23 @@ function evictThreads(): void {
   }
 }
 
+function healActivities(activity: Activity[]): Activity[] {
+  return activity.some((a) => a.status === 'running')
+    ? activity.map((a) => (a.status === 'running' ? { ...a, status: 'error' as const } : a))
+    : activity
+}
+
+function healInterruptedMessage(message: AssistantMessage): AssistantMessage {
+  return {
+    ...message,
+    status: 'interrupted',
+    phase: null,
+    activity: healActivities(message.activity),
+    endedAt: message.endedAt ?? (message.startedAt ? now() : null),
+    thinking: endThinking(message.thinking)
+  }
+}
+
 export async function ensureThreadLoaded(id: string): Promise<Thread | null> {
   recentChats.delete(id)
   recentChats.set(id, true)
@@ -222,10 +301,11 @@ export async function ensureThreadLoaded(id: string): Promise<Thread | null> {
     if (!summary || summary.messageCount === undefined) return summary
     if (!loaded) throw new Error(tr('chat.loadFailed'))
     const { messageCount: _count, queuedMessages: _queue, ...fields } = summary
-    const orphaned = !fields.activeTurn && !!loaded.activeTurn
+    const hasInflight = loaded.messages.some((m) => m.role === 'assistant' && (m.status === 'streaming' || m.status === 'queued'))
+    const orphaned = !fields.activeTurn && (!!loaded.activeTurn || hasInflight)
     const messages = orphaned ? loaded.messages.map((message): Message => {
       if (message.role !== 'assistant' || (message.status !== 'streaming' && message.status !== 'queued')) return message
-      return { ...message, status: 'stopped', endedAt: message.endedAt ?? (message.startedAt ? now() : null), thinking: endThinking(message.thinking) }
+      return healInterruptedMessage(message)
     }) : loaded.messages
     const merged = { ...loaded, ...fields, messages }
     const thread = restoreChats({ threads: [merged], activeId: id }).state.threads[0] ?? merged
@@ -421,6 +501,13 @@ export function chatMarkdown(t: Thread): string {
   return out.join('\n').trim() + '\n'
 }
 export const patchThreadState = (id: string, patch: Partial<Thread>) => patchThread(id, (t) => ({ ...t, ...patch }))
+export function dismissInterruptedTurn(threadId: string, turnId: string): void {
+  if (!threadId || !turnId) return
+  const target = state.threads.find((t) => t.id === threadId)
+  if (!target || target.interruptedDismissedTurnId === turnId) return
+  patchThread(threadId, (t) => ({ ...t, interruptedDismissedTurnId: turnId }))
+  persistNow()
+}
 export const renameThread = (id: string, title: string) => title.trim() && patchThread(id, (t) => ({ ...t, title: title.trim(), titleLocked: true, titleTurn: null }))
 
 /** Drops the composer's suggested next input for a thread. */
@@ -489,6 +576,7 @@ export async function rewindThread(
     handoffFailed: null,
     pause: null,
     unread: null,
+    interruptedDismissedTurnId: undefined,
     contextWarnDismissedAt: undefined,
     contextCostDismissed: undefined,
     updatedAt: now()
@@ -702,6 +790,10 @@ export function stop(threadId: string) {
   void window.agentswitch.chat.stop(threadId)
 }
 
+export function stopStep(threadId: string, stepId: string) {
+  void window.agentswitch.chat.stopStep(threadId, stepId)
+}
+
 export async function replyPermission(requestId: string, optionId: string | null): Promise<void> {
   if (await window.agentswitch.chat.permissionReply(requestId, optionId)) return
   for (const thread of state.threads) {
@@ -750,6 +842,11 @@ function onEvent(e: ChatEvent) {
         agent: { profileId: e.profileId, name: e.name, kind: e.profileKind, model: e.model },
         actualModel: null,
         dispatchedBy: e.dispatchedBy ? { profileId: e.dispatchedBy.profileId, name: e.dispatchedBy.name, kind: e.dispatchedBy.profileKind, model: null } : null,
+        batchId: e.batchId ?? null,
+        batchMode: e.batchMode ?? null,
+        access: e.access ?? null,
+        ...(e.files?.length ? { files: e.files } : {}),
+        ...(e.worktreeIsolated !== undefined ? { worktreeIsolated: e.worktreeIsolated } : {}),
         status: 'queued',
         content: '',
         activity: [],
@@ -772,7 +869,14 @@ function onEvent(e: ChatEvent) {
       })
     }
     case 'step-start':
-      return patchMsg(e.threadId, e.stepId, (m) => ({ ...m, status: 'streaming', startedAt: now() }))
+      patchMsg(e.threadId, e.stepId, (m) => ({
+        ...m,
+        status: 'streaming',
+        startedAt: now(),
+        ...(e.worktreeIsolated !== undefined ? { worktreeIsolated: e.worktreeIsolated } : {})
+      }))
+      persistNow()
+      return
     case 'agent': {
       const ev = e.event
       if (ev.t === 'title') {
@@ -842,13 +946,13 @@ function onEvent(e: ChatEvent) {
             return m // e.g. quota: consumed by the main process
         }
       })
-      // Reloads can happen before the normal streaming persistence interval has elapsed.
-      if (ev.t === 'permission' || ev.t === 'permission_resolved') persist()
+      // Persist critical lifecycle transitions immediately instead of waiting for the 900ms debounce.
+      if (ev.t === 'session' || ev.t === 'permission' || ev.t === 'permission_resolved') persistNow()
       return
     }
     case 'step-end': {
       const endedAt = now()
-      return patchThread(e.threadId, (t) => {
+      patchThread(e.threadId, (t) => {
         const raw = t.messages.find((m) => m.id === e.stepId)
         if (raw?.role !== 'assistant') return t
         const marks = e.marks ?? readMarks(raw.content)
@@ -865,6 +969,16 @@ function onEvent(e: ChatEvent) {
           ...(summary ? { taskSummary: { text: summary, updatedAt: endedAt } } : {})
         }
       })
+      persistNow()
+      return
+    }
+    case 'batch-merge': {
+      return patchThread(e.threadId, (t) => ({
+        ...t,
+        messages: t.messages.map((m) =>
+          m.role === 'assistant' && m.batchId === e.report.batchId ? { ...m, batchMerge: e.report } : m
+        )
+      }))
     }
     case 'handoff': {
       const toNew = handoffToNewThread.delete(e.threadId)
@@ -923,6 +1037,7 @@ function onEvent(e: ChatEvent) {
           m.role === 'assistant' && m.turnId === e.turnId && (m.status === 'queued' || m.status === 'streaming') ? { ...m, status: 'stopped', endedAt: m.startedAt ? now() : null } : m
         )
       }))
+      persistNow()
       if (autoSend) void sendNextQueued(e.threadId)
       if (prev && outcome) notifyTurnDone({ threadId: e.threadId, title: prev.title, outcome, background: bg })
       return
@@ -938,6 +1053,9 @@ if (!isStandaloneGitWindow) {
   window.agentswitch.chat.onEvent((event) => {
     if (eventsDuringLoad) eventsDuringLoad.push(event)
     else onEvent(event)
+  })
+  window.agentswitch.chat.onFlushRequest?.((req) => {
+    void handleFlushRequest(req)
   })
 }
 
@@ -994,7 +1112,7 @@ async function reattach() {
           const message = permissions === m.permissions ? m : { ...m, permissions }
           if (running && m.status === 'queued' && permissions?.length) return { ...message, status: 'streaming' as const }
           if (!inflight(m) || running || (turnId === m.turnId && m.status === 'queued')) return message
-          return { ...message, status: 'stopped' as const, endedAt: m.endedAt ?? (m.startedAt ? now() : null), thinking: endThinking(m.thinking) }
+          return healInterruptedMessage(message)
         })
       }
     })

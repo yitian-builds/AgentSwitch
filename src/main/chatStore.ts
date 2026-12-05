@@ -140,6 +140,28 @@ function readThread(path: string, name: string): StoredThread {
   return thread
 }
 
+function healInterruptedThread(thread: StoredThread): StoredThread {
+  const interruptedTurns = new Set<string>()
+  let changed = false
+  const messages = thread.messages.map((message): Message => {
+    if (message.role !== 'assistant') return message
+    const interrupted = message.status === 'streaming' || message.status === 'queued'
+    if (interrupted) interruptedTurns.add(message.turnId)
+    if (!interrupted && !message.activity.some((item) => item?.status === 'running')) return message
+    changed = true
+    return {
+      ...message,
+      status: interrupted ? 'interrupted' : message.status,
+      activity: message.activity.map((item) => item?.status === 'running' ? { ...item, status: 'error' } : item)
+    }
+  })
+  const clearPause = thread.pause &&
+    (thread.pause.turnId === thread.activeTurn || interruptedTurns.has(thread.pause.turnId))
+  return changed || thread.activeTurn !== null || clearPause
+    ? { ...thread, messages, activeTurn: null, pause: clearPause ? null : thread.pause }
+    : thread
+}
+
 type IndexedChat = { file: string; bytes: number; mtime: number; summary: Thread }
 type DiskIndex = ChatIndex & { legacyDeleted?: string[]; summaries?: IndexedChat[] }
 
@@ -279,7 +301,7 @@ export class ChatStore {
   private searchIndex = new ChatSearchIndex()
   private pending: Promise<unknown> = Promise.resolve()
 
-  constructor(userData: string) {
+  constructor(userData: string, private readonly hasActiveTurn?: (threadId: string) => boolean) {
     this.dir = join(userData, 'chats')
   }
 
@@ -386,8 +408,8 @@ export class ChatStore {
           index.summaries.some((entry) => this.summaries.get(entry?.summary?.id) !== entry))) {
         await atomicWriteAsync(join(this.dir, INDEX), this.serializeIndex(this.selection)).catch(() => {})
       }
-      if (!full && loaded.activeId) {
-        const active = await this.loadThread(loaded.activeId)
+      if (loaded.activeId && (!full || this.hasActiveTurn)) {
+        const active = await this.readThreadBody(loaded.activeId, full, true)
         if (active) loaded.threads = loaded.threads.map((thread) => thread.id === active.id ? active : thread)
       }
       return { ...loaded, hasBackup, migrationComplete, session: ++this.session }
@@ -395,14 +417,39 @@ export class ChatStore {
   }
 
   loadThread(id: string, full = false): Promise<StoredThread | null> {
+    return this.runSerial(() => this.readThreadBody(id, full, true))
+  }
+
+  private readThreadBody(id: string, full: boolean, heal = false): Promise<StoredThread | null> {
     return chatIo(async () => {
       const name = threadFile(id)
       const path = join(this.dir, name)
-      const info = await optional(lstat(path))
-      if (!info?.isFile()) return null
-      const thread = await optional(readThreadAsync(path, name))
-      if (thread) this.searchIndex.indexThread(thread, name, info.mtimeMs, info.size)
-      return thread && !full ? projectThread(thread) : thread
+      for (;;) {
+        const info = await optional(lstat(path))
+        if (!info?.isFile()) return null
+        const thread = await optional(readThreadAsync(path, name))
+        if (!thread) return null
+        let fingerprint = info
+        const healed = heal && this.hasActiveTurn && !this.hasActiveTurn(id) ? healInterruptedThread(thread) : thread
+        if (healed !== thread) {
+          try {
+            // A synchronous renderer flush can publish during the async read. Re-read the
+            // replacement before committing a repair and keep the check and rename synchronous.
+            const current = lstatSync(path)
+            if (current.ino !== info.ino || current.mtimeMs !== info.mtimeMs || current.size !== info.size) continue
+            atomicWrite(path, JSON.stringify(healed))
+            fingerprint = lstatSync(path)
+            this.summaries.set(id, { file: name, bytes: fingerprint.size, mtime: fingerprint.mtimeMs, summary: summarize(healed) })
+            atomicWrite(join(this.dir, INDEX), this.serializeIndex(this.selection))
+          } catch (error) {
+            if (missing(error) && !fileExists(path)) return null
+            console.warn('[chatStore] could not persist interruption recovery', (error as ChatFault).code ?? (error as ChatFault).name)
+            if (fingerprint === info) return full ? healed : projectThread(healed)
+          }
+        }
+        this.searchIndex.indexThread(healed, name, fingerprint.mtimeMs, fingerprint.size)
+        return full ? healed : projectThread(healed)
+      }
     })
   }
 
@@ -435,7 +482,7 @@ export class ChatStore {
     const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
     if (!terms.length) return []
     const hits: string[] = []
-    for (const { file, bytes, mtime, summary } of this.summaries.values()) {
+    for (const { bytes, mtime, summary } of this.summaries.values()) {
       if (!isCurrent()) break
       const title = summary.title.toLowerCase()
       const missing = terms.filter((term) => !title.includes(term))
@@ -448,7 +495,6 @@ export class ChatStore {
         const thread = await this.loadThread(summary.id, true).catch(() => null)
         if (!isCurrent()) break
         if (!thread) continue
-        this.searchIndex.indexThread(thread, file, mtime, bytes)
         indexed = this.searchIndex.getEntry(summary.id)
       }
       if (!indexed) continue
@@ -547,7 +593,7 @@ export class ChatStore {
         await mkdir(this.dir, { recursive: true })
         for (const thread of changes.upserts) await stage(storedThread(thread))
         for (const patch of changes.patches ?? []) {
-          const prior = await this.loadThread(patch.fields.id, true)
+          const prior = await this.readThreadBody(patch.fields.id, true)
           if (revision <= this.revision) return true
           if (!prior) throw new Error('Cannot apply a chat patch without its original file')
           await stage(mergePatch(prior, patch))

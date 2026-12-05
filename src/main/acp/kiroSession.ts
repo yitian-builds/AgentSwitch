@@ -141,9 +141,16 @@ export function kiroTurnEvents(emit: Emit, key?: string) {
   }
 }
 
-export function kiroAutoApprove(request: AcpFields, level: AutoApprove, cwd: string): boolean {
-  if (level === 'full') return true
+export function kiroAutoApprove(request: AcpFields, level: AutoApprove, cwd: string, readOnly = false): boolean {
   const tool = request.toolCall
+  if (readOnly) {
+    if (tool?.kind !== 'read' && tool?.kind !== 'search') return false
+    const consent = request._meta?.kiro?.consent
+    const paths = toolPaths(tool)
+    if (typeof consent?.resource === 'string' && consent.resource) paths.push(consent.resource)
+    return !paths.length || insideProject(paths, cwd)
+  }
+  if (level === 'full') return true
   if (level !== 'edits' || !['read', 'edit'].includes(tool?.kind)) return false
   const consent = request._meta?.kiro?.consent
   const paths = toolPaths(tool)
@@ -245,6 +252,14 @@ export function runKiroAcp(spec: RunSpec, emit: Emit, onLog: (text: string) => v
           const options = permissionOptions(request, false).filter((option) => redact(option.id) === option.id &&
             (!option.role.endsWith('_always') || consent === undefined || persistent))
             .map((option) => redactKiroPayload(option, redact))
+          if (spec.readOnly) {
+            if (kiroAutoApprove({ ...request, toolCall: tool }, spec.cfg.autoApprove, spec.cwd, true)) {
+              const allow = options.find((option) => option.role === 'allow_once')
+              if (allow) return { outcome: { outcome: 'selected', optionId: allow.id } }
+            }
+            const reject = options.find((option) => option.role === 'reject_once')
+            return reject && !stopped ? { outcome: { outcome: 'selected', optionId: reject.id } } : cancelledPermission()
+          }
           if (kiroAutoApprove({ ...request, toolCall: tool }, spec.cfg.autoApprove, spec.cwd)) {
             const allow = options.find((option) => option.role === 'allow_once')
             if (allow) return { outcome: { outcome: 'selected', optionId: allow.id } }
@@ -314,7 +329,9 @@ export function runKiroAcp(spec: RunSpec, emit: Emit, onLog: (text: string) => v
       }
       const id = response.sessionId as string
       responseOptions(connection, id, response, 0)
-      connection.session(id).active = true
+      const sessionState = connection.session(id)
+      sessionState.active = true
+      sessionState.cwd = spec.cwd
       return connection.inOrder(id, () => prompt(id, false))
     }
 
@@ -324,6 +341,9 @@ export function runKiroAcp(spec: RunSpec, emit: Emit, onLog: (text: string) => v
       return await connection.inOrder(id, async () => {
         if (stopped) return result(false)
         const state = connection.session(id)
+        if (state.active && state.cwd && state.cwd !== spec.cwd) {
+          state.active = false
+        }
         if (!state.active) {
           if (!cap?.loadSession) return create()
           const revision = state.revision
@@ -332,6 +352,7 @@ export function runKiroAcp(spec: RunSpec, emit: Emit, onLog: (text: string) => v
             if (response?.sessionId && response.sessionId !== id) throw new Error('Kiro ACP loaded a different session ID')
             responseOptions(connection, id, response, revision)
             state.active = true
+            state.cwd = spec.cwd
           } catch (error) {
             if (stopped) return result(false)
             onLog(`[Kiro ACP load] ${safe(error)}\n`)

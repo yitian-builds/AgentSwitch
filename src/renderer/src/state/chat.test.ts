@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatChanges, MessageInput, OpenChats, Thread } from '@shared/chat'
-import type { ChatEvent, RunRequest } from '@shared/types'
+import type { ChatEvent, ChatFlushAck, ChatFlushRequest, RunRequest } from '@shared/types'
 
 vi.mock('./i18n', () => ({ t: (key: string) => key }))
 
@@ -25,8 +25,12 @@ const api = {
   pendingPermissions: vi.fn(),
   resume: vi.fn(),
   stop: vi.fn(),
+  stopStep: vi.fn(),
   deleteThread: vi.fn(),
   save: vi.fn<(session: number, revision: number, changes: ChatChanges) => Promise<{ ok: boolean; revision: number }>>(),
+  flush: vi.fn<(session: number, revision: number, changes: ChatChanges) => boolean>(),
+  onFlushRequest: vi.fn<(callback: (req: ChatFlushRequest) => void) => () => void>(),
+  ackFlush: vi.fn<(ack: ChatFlushAck) => void>(),
   compactSessions: vi.fn(),
   rewindPlan: vi.fn(),
   rewind: vi.fn()
@@ -56,6 +60,8 @@ beforeEach(() => {
   api.active.mockResolvedValue([])
   api.pendingPermissions.mockResolvedValue([])
   api.save.mockResolvedValue({ ok: true, revision: 1 })
+  api.flush.mockReturnValue(true)
+  api.onFlushRequest.mockReturnValue(() => {})
   vi.stubGlobal('window', { addEventListener: vi.fn(), agentswitch: { chat: api, history: { stat } } })
   vi.stubGlobal('localStorage', { getItem: () => null })
 })
@@ -533,5 +539,288 @@ describe('chat transfer import and project rebind', () => {
     expect(replaced.projectDir).toBe('/machine-b/App')
     expect(replaced.sourceProjectDir).toBe('/machine-a/App')
     expect(replaced.sourceProjectName).toBe('App')
+  })
+
+  it('tracks parallel batch metadata, attaches batch-merge reports, and forwards stopStep', async () => {
+    await open(fixture)
+    await send('run parallel tasks')
+    const { threadId, turnId } = api.send.mock.lastCall![0]
+    emit({
+      kind: 'step-add',
+      threadId,
+      turnId,
+      stepId: 'p1',
+      profileId: 'test',
+      name: 'Claude',
+      profileKind: 'claude',
+      model: null,
+      dispatchedBy: { profileId: 'lead', name: 'Lead', profileKind: 'codex' },
+      batchId: 'batch-1',
+      batchMode: 'parallel',
+      access: 'write',
+      files: ['src/a.ts'],
+      worktreeIsolated: true,
+      review: false,
+      retry: 0,
+      after: null
+    })
+    emit({ kind: 'step-start', threadId, turnId, stepId: 'p1', worktreeIsolated: true })
+    chat.stopStep(threadId, 'p1')
+    expect(api.stopStep).toHaveBeenCalledWith(threadId, 'p1')
+
+    const report = {
+      batchId: 'batch-1',
+      mode: 'parallel' as const,
+      isolated: true,
+      appliedFiles: ['src/a.ts'],
+      conflicts: []
+    }
+    emit({ kind: 'batch-merge', threadId, turnId, report })
+    const msg = chat.getThread(threadId)?.messages.find((m) => m.id === 'p1')
+    expect(msg).toMatchObject({
+      batchId: 'batch-1',
+      batchMode: 'parallel',
+      access: 'write',
+      files: ['src/a.ts'],
+      worktreeIsolated: true,
+      batchMerge: report
+    })
+  })
+})
+
+describe('immediate persistence, quit flush, and interrupted turn recovery', () => {
+  const flushMicrotasks = async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+
+  it('persists critical lifecycle events immediately while keeping text delta debounced at 900ms', async () => {
+    await open()
+    api.save.mockClear()
+
+    await send('critical lifecycle test')
+    const { threadId, turnId } = api.send.mock.lastCall![0]
+    const stepId = 'step-crit'
+    emit({ kind: 'step-add', threadId, turnId, stepId, profileId: 'test', name: 'Claude', profileKind: 'claude', model: null, dispatchedBy: null, review: false, retry: 0, after: null })
+
+    // step-start triggers immediate save without advancing 900ms timer
+    emit({ kind: 'step-start', threadId, turnId, stepId })
+    await flushMicrotasks()
+    expect(api.save).toHaveBeenCalledTimes(1)
+
+    // agent session event triggers immediate save without advancing 900ms timer
+    emit({ kind: 'agent', threadId, turnId, stepId, event: { t: 'session', id: 'sess-1', model: 'claude-sonnet-4' } })
+    await flushMicrotasks()
+    expect(api.save).toHaveBeenCalledTimes(2)
+
+    // text delta stays debounced for 900ms
+    emit({ kind: 'agent', threadId, turnId, stepId, event: { t: 'text', delta: 'streaming chunk' } })
+    await flushMicrotasks()
+    expect(api.save).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(899)
+    expect(api.save).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(api.save).toHaveBeenCalledTimes(3)
+
+    // same-tick step-end + turn-end coalesce into a single immediate save with taskSummary
+    emit({ kind: 'step-end', threadId, turnId, stepId, status: 'done', marks: { title: null, next: null, task: '已完成关键校验' } })
+    emit({ kind: 'turn-end', threadId, turnId, status: 'done' })
+    await flushMicrotasks()
+    expect(api.save).toHaveBeenCalledTimes(4)
+    expect(api.save.mock.lastCall?.[2].patches).toEqual([
+      expect.objectContaining({
+        fields: expect.objectContaining({
+          id: threadId,
+          activeTurn: null,
+          taskSummary: expect.objectContaining({ text: '已完成关键校验' })
+        })
+      })
+    ])
+  })
+
+  it('queues an immediate follow-up save when a critical event arrives while a save is already in flight', async () => {
+    await open()
+    api.save.mockClear()
+
+    let resolveFirst!: (val: { ok: boolean; revision: number }) => void
+    api.save.mockImplementationOnce(() => new Promise((r) => { resolveFirst = r }))
+
+    await send('in-flight test')
+    const { threadId, turnId } = api.send.mock.lastCall![0]
+    emit({ kind: 'step-add', threadId, turnId, stepId: 's1', profileId: 'test', name: 'Claude', profileKind: 'claude', model: null, dispatchedBy: null, review: false, retry: 0, after: null })
+    emit({ kind: 'step-start', threadId, turnId, stepId: 's1' })
+    await flushMicrotasks()
+    expect(api.save).toHaveBeenCalledTimes(1)
+
+    // Critical events arrive while first save is still pending
+    emit({ kind: 'agent', threadId, turnId, stepId: 's1', event: { t: 'text', delta: 'done text' } })
+    emit({ kind: 'step-end', threadId, turnId, stepId: 's1', status: 'done' })
+    emit({ kind: 'turn-end', threadId, turnId, status: 'done' })
+    await flushMicrotasks()
+    expect(api.save).toHaveBeenCalledTimes(1)
+
+    // Once the first save settles, the follow-up save fires immediately (no 900ms wait)
+    resolveFirst({ ok: true, revision: 1 })
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(api.save).toHaveBeenCalledTimes(2)
+    expect(api.save.mock.lastCall?.[2].patches).toEqual([
+      expect.objectContaining({
+        fields: expect.objectContaining({ id: threadId, activeTurn: null })
+      })
+    ])
+  })
+
+  it('flushes pending changes on main flushRequest and replies with ackFlush', async () => {
+    await open()
+    api.save.mockClear()
+    const onFlushCb = api.onFlushRequest.mock.calls[0]?.[0]
+    expect(onFlushCb).toBeTypeOf('function')
+
+    // Pending debounced text delta gets flushed immediately on quit request
+    await send('before quit')
+    const { threadId, turnId } = api.send.mock.lastCall![0]
+    emit({ kind: 'step-add', threadId, turnId, stepId: 's1', profileId: 'test', name: 'Claude', profileKind: 'claude', model: null, dispatchedBy: null, review: false, retry: 0, after: null })
+    emit({ kind: 'agent', threadId, turnId, stepId: 's1', event: { t: 'text', delta: 'unsaved delta' } })
+    expect(api.save).not.toHaveBeenCalled()
+
+    onFlushCb!({ requestId: 'req-1', reason: 'quit' })
+    await vi.waitFor(() => expect(api.ackFlush).toHaveBeenCalledWith({ requestId: 'req-1', ok: true }))
+    expect(api.save).toHaveBeenCalledTimes(1)
+
+    // When there are no pending changes, ackFlush still replies ok: true immediately
+    onFlushCb!({ requestId: 'req-2', reason: 'close' })
+    await vi.waitFor(() => expect(api.ackFlush).toHaveBeenCalledWith({ requestId: 'req-2', ok: true }))
+  })
+
+  it('keeps interrupted threads unlocked for sending, preserves sessionScope, and persists dismissal', async () => {
+    const interruptedThread: Thread = {
+      ...fixture,
+      sessionScope: 'keep-scope',
+      activeTurn: null,
+      messages: [
+        { role: 'user', id: 'u1', turnId: 'turn-int', text: 'do work', attachments: [], driver: input.driver, mentions: [], createdAt: 10 },
+        {
+          role: 'assistant',
+          id: 'a1',
+          turnId: 'turn-int',
+          agent: input.driver,
+          actualModel: 'claude-sonnet-4',
+          dispatchedBy: null,
+          status: 'interrupted',
+          content: 'partial output before crash',
+          activity: [{ id: 'act-1', type: 'write', target: 'src/a.ts', status: 'error' }],
+          thinking: { text: 'thought', tokens: 10, startedAt: 11, endedAt: 12 },
+          usage: null,
+          others: [],
+          outputs: [],
+          error: null,
+          notices: [],
+          review: false,
+          retry: 0,
+          verdict: null,
+          startedAt: 11,
+          endedAt: 15
+        }
+      ]
+    }
+    await open(interruptedThread)
+    api.save.mockClear()
+
+    const loaded = chat.getThread(fixture.id)!
+    expect(chat.isThreadBusy(loaded)).toBe(false)
+
+    chat.dismissInterruptedTurn(fixture.id, 'turn-int')
+    expect(chat.getThread(fixture.id)?.interruptedDismissedTurnId).toBe('turn-int')
+    await flushMicrotasks()
+    expect(api.save).toHaveBeenCalledTimes(1)
+
+    await send('resume task')
+    expect(api.send).toHaveBeenCalledTimes(1)
+    expect(api.send.mock.lastCall![0]).toMatchObject({
+      text: 'resume task',
+      sessionScope: 'keep-scope'
+    })
+  })
+
+  it('heals orphaned streaming/queued replies to interrupted and running activities to error on reattach and lazy load', async () => {
+    const orphanThread: Thread = {
+      ...fixture,
+      activeTurn: 'lost-turn',
+      messages: [
+        { role: 'user', id: 'u1', turnId: 'lost-turn', text: 'run', attachments: [], driver: input.driver, mentions: [], createdAt: 10 },
+        {
+          role: 'assistant',
+          id: 'a-stream',
+          turnId: 'lost-turn',
+          agent: input.driver,
+          actualModel: null,
+          dispatchedBy: null,
+          status: 'streaming',
+          content: 'halfway answer',
+          activity: [
+            { id: 'act-done', type: 'read', target: 'src/a.ts', status: 'done' },
+            { id: 'act-run', type: 'run', target: 'npm test', status: 'running' }
+          ],
+          thinking: { text: 'reasoning', tokens: null, startedAt: 11, endedAt: null },
+          usage: null,
+          others: [],
+          outputs: ['/tmp/out.txt'],
+          error: null,
+          notices: [],
+          review: false,
+          retry: 0,
+          verdict: null,
+          startedAt: 11,
+          endedAt: null
+        },
+        {
+          role: 'assistant',
+          id: 'a-queue',
+          turnId: 'lost-turn',
+          agent: input.driver,
+          actualModel: null,
+          dispatchedBy: input.driver,
+          status: 'queued',
+          content: '',
+          activity: [],
+          thinking: null,
+          usage: null,
+          others: [],
+          outputs: [],
+          error: null,
+          notices: [],
+          review: false,
+          retry: 0,
+          verdict: null,
+          startedAt: null,
+          endedAt: null
+        }
+      ]
+    }
+    await open(orphanThread)
+
+    const healed = chat.getThread(fixture.id)!
+    expect(healed.activeTurn).toBeNull()
+    expect(chat.isThreadBusy(healed)).toBe(false)
+    const streamMsg = healed.messages[1]
+    expect(streamMsg.role === 'assistant' ? streamMsg : null).toMatchObject({
+      status: 'interrupted',
+      content: 'halfway answer',
+      outputs: ['/tmp/out.txt'],
+      activity: [
+        { id: 'act-done', status: 'done' },
+        { id: 'act-run', status: 'error' }
+      ]
+    })
+    expect(streamMsg.role === 'assistant' ? streamMsg.thinking?.endedAt : null).toBeTypeOf('number')
+
+    const queueMsg = healed.messages[2]
+    expect(queueMsg.role === 'assistant' ? queueMsg : null).toMatchObject({
+      status: 'interrupted',
+      startedAt: null,
+      endedAt: null,
+      dispatchedBy: input.driver
+    })
   })
 })

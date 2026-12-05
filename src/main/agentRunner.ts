@@ -8,6 +8,7 @@ import { cleanModelName, joinSpec, splitSpec } from '@shared/modelSpec'
 import { buildSpawnSpec, cliVersion, expandHome, getConfig, kindBinaryPath, reasonixManagedProfilePath } from './profiles'
 import { agyHome, agyModelId, claudeConfigDir, codexDefaultModel, readCodexConfig, resolveEffectiveDefaultModel, resolveRunModel } from './models'
 import { t } from './i18n'
+import { trackAgentProcess } from './processRegistry'
 import { isClaudeModelWarning, isInvalidKeyError } from './apiKey'
 import { AgyAcpStartupError, runAgyAcp } from './acp/agySession'
 import { readAgyConversationTitle, readAgyConversationTotals, readAgyGenerationCheckpoint, readAgyLatestModel } from './acp/agyOutcome'
@@ -57,6 +58,8 @@ export interface RunSpec {
   threadHistory?: ThreadHistoryConfig
   /** Opt-in lightweight probe: skip session persistence, user MCP servers, hooks, and tools. */
   ephemeralProbe?: boolean
+  /** Hard read-only privilege reduction for read-only dispatched subtasks. */
+  readOnly?: boolean
 }
 
 export interface RunResult {
@@ -248,7 +251,8 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now()): Adapter {
     })
   }
   const tools = new Map<string, { name: string; input: Record<string, any>; activity: Extract<AgentEvent, { t: 'activity' }> | null }>()
-  const permissionMode = s.cfg.autoApprove === 'full' ? 'bypassPermissions'
+  const permissionMode = s.readOnly ? 'plan'
+    : s.cfg.autoApprove === 'full' ? 'bypassPermissions'
     : s.cfg.autoApprove === 'edits' ? 'acceptEdits' : claudeCliMode(s.cfg, s.cwd)
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permissionMode]
   if (s.ephemeralProbe) {
@@ -720,9 +724,11 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number): 
   let turnIndex = 0
   const pendingReqs: { usage: Usage; startedAt: number; endedAt: number; turnIndex: number; rawUsage: unknown }[] = []
   const policy =
-    s.cfg.autoApprove === 'full'
-      ? ['-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"']
-      : [...(own.has('sandbox_mode') ? [] : ['-c', 'sandbox_mode="workspace-write"']), ...(own.has('approval_policy') ? [] : ['-c', 'approval_policy="never"'])]
+    s.readOnly
+      ? ['-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"']
+      : s.cfg.autoApprove === 'full'
+        ? ['-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"']
+        : [...(own.has('sandbox_mode') ? [] : ['-c', 'sandbox_mode="workspace-write"']), ...(own.has('approval_policy') ? [] : ['-c', 'approval_policy="never"'])]
   const spec = splitSpec(s.model)
   const common = [
     '--json',
@@ -974,8 +980,10 @@ export function agyAdapter(s: RunSpec, home = agyHome(s.cfg), runStartedAt = Dat
   }
   const args = ['--output-format', 'stream-json']
   // cli: agy's own default mode (runs commands in -p, measured 1.5.13)
-  if (s.cfg.autoApprove === 'full') args.push('--dangerously-skip-permissions')
-  else if (s.cfg.autoApprove === 'edits') args.push('--mode', 'accept-edits')
+  if (!s.readOnly) {
+    if (s.cfg.autoApprove === 'full') args.push('--dangerously-skip-permissions')
+    else if (s.cfg.autoApprove === 'edits') args.push('--mode', 'accept-edits')
+  }
   const spec = splitSpec(s.model)
   if (spec.model) args.push('--model', agyModelId(s.cfg.id, spec.model, spec.effort))
   if (s.resume) args.push('--conversation', s.resume)
@@ -1210,8 +1218,10 @@ export function reasonixAdapter(s: RunSpec, runStartedAt = Date.now()): Adapter 
   const args = ['-p', '--output-format', 'stream-json']
   if (spec.model) args.push('--model', spec.model)
   if (spec.effort) args.push('--effort', spec.effort)
-  if (s.cfg.autoApprove === 'edits') args.push('--permission-mode', 'acceptEdits')
-  if (s.cfg.autoApprove === 'full') args.push('--permission-mode', 'bypassPermissions')
+  if (!s.readOnly) {
+    if (s.cfg.autoApprove === 'edits') args.push('--permission-mode', 'acceptEdits')
+    if (s.cfg.autoApprove === 'full') args.push('--permission-mode', 'bypassPermissions')
+  }
   if (s.resume) args.push('--resume', s.resume)
 
   const prompt = full(s)
@@ -1357,7 +1367,7 @@ export function kiroAdapter(spec: RunSpec, startedAt = Date.now(), key?: string,
   if (spec.resume) args.push('--resume-id', spec.resume)
   if (model) args.push('--model', model)
   if (effort) args.push('--effort', effort)
-  if (spec.cfg.autoApprove === 'full' && !spec.ephemeralProbe) args.push('--trust-all-tools')
+  if (!spec.readOnly && spec.cfg.autoApprove === 'full' && !spec.ephemeralProbe) args.push('--trust-all-tools')
   else args.push('--trust-tools=')
   const prompt = full(spec)
   let id = spec.resume
@@ -1480,6 +1490,7 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
   let stopped = false
   let rateLimited = false
   let killTimer: NodeJS.Timeout | null = null
+  let group: ReturnType<typeof trackAgentProcess>
   const wrapped: Emit = (e) => {
     if (e.t === 'rate_limited') rateLimited = true
     emit(e)
@@ -1492,6 +1503,7 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
       finished = true
       if (killTimer) clearTimeout(killTimer)
       try {
+        await group?.finish()
         await adapter.finish?.(wrapped)
       } catch (e) {
         onLog(redact(`[finish] ${String(e)}\n`))
@@ -1512,12 +1524,21 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
     const startChild = (): void => {
       if (stopped) { void finish(false, null); return }
       onLog(redact(`\n── ${cfg.name} · ${spec.model ?? t('wb.defaultModel')} · cwd ${spec.cwd}\n$ ${bin} ${adapter.args.map((a) => (a.length > 80 ? JSON.stringify(a.slice(0, 80) + '…') : JSON.stringify(a))).join(' ')}\n`))
+      const spawnedAt = Date.now()
       try {
         // detached: own process group, so stop() can take down the CLI's children too
         child = spawn(bin, adapter.args, { cwd: spec.cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
       } catch (e) {
         void finish(false, e instanceof Error ? e.message : String(e))
         return
+      }
+      if (!spec.ephemeralProbe) {
+        group = trackAgentProcess(child.pid, bin, {
+          threadId: spec.ref?.threadId ?? null,
+          stepId: spec.ref?.stepId ?? null,
+          profileKind: cfg.kind,
+          startedAt: spawnedAt
+        }, KILL_GRACE_MS)
       }
       const maxLineChars = 16 * 1024 * 1024
       let out = ''
@@ -1606,6 +1627,7 @@ function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: (te
 
   const kill = (force = false): void => {
     stopped = true
+    if (group) { group.stop(force); return }
     const c = child as ChildProcess | null
     if (!c?.pid || c.exitCode !== null) return
     const signal = force ? 'SIGKILL' : 'SIGTERM'

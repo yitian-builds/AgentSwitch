@@ -108,10 +108,22 @@ function historyToolName(tool: AcpFields | undefined): string | undefined {
   return isThreadHistoryToolName(name) ? name : undefined
 }
 
-export function autoDecision(request: AcpFields, level: AutoApprove, cwd: string, mountedHistoryMcp = false): 'allow' | 'ask' {
+function isReadOnlyBlockedTool(tool: AcpFields | undefined): boolean {
+  const input = tool?.rawInput ?? tool?.args
+  if (WRITE_KINDS.has(tool?.kind) || tool?.kind === 'execute' || typeof input?.CommandLine === 'string') return true
+  const name = String(tool?.name ?? tool?.title ?? '')
+  return !historyToolName(tool) && /write|edit|replace|create|patch|delete|remove|move|rename|bash|shell|exec|command|terminal/i.test(name)
+}
+
+export function autoDecision(request: AcpFields, level: AutoApprove, cwd: string, mountedHistoryMcp = false, readOnly = false): 'allow' | 'ask' | 'deny' {
   const tool = request.toolCall
   if (isQuestion(tool)) return 'ask'
   if (mountedHistoryMcp && historyToolName(tool)) return 'allow'
+  if (readOnly) {
+    if (isReadOnlyBlockedTool(tool)) return 'deny'
+    if (['read', 'search', 'fetch', 'think'].includes(tool?.kind)) return 'allow'
+    return 'deny'
+  }
   if (level === 'full') return 'allow'
   if (level === 'edits' && EDIT_PERMISSIONS.has(tool?.kind)) {
     if (!WRITE_KINDS.has(tool.kind) || insideProject(toolPaths(tool), cwd)) return 'allow'
@@ -403,10 +415,16 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
       const tool = request.toolCall ?? {}
       const question = isQuestion(tool)
       const title = (question ? nonblank(tool.title) || t('permission.question') : nonblank(tool.name) || nonblank(tool.title) || t('permission.tool')).slice(0, 4096)
-      if (autoDecision(request, spec.cfg.autoApprove, spec.cwd, hasThreadHistory) === 'allow') {
+      const decision = autoDecision(request, spec.cfg.autoApprove, spec.cwd, hasThreadHistory, spec.readOnly === true)
+      if (decision === 'allow') {
         const allow = permissionOptions(request, false).find((option) => option.role === 'allow_once')
         log(`[ACP permission] ${title} · ${allow ? 'allow_once' : 'cancelled'}\n`)
         return allow && !stopped ? { outcome: { outcome: 'selected', optionId: allow.id } } : cancelledPermission()
+      }
+      if (decision === 'deny') {
+        const reject = permissionOptions(request, false).find((option) => option.role === 'reject_once')
+        log(`[ACP permission] ${title} · ${reject ? 'reject_once (readOnly)' : 'cancelled (readOnly)'}\n`)
+        return reject && !stopped ? { outcome: { outcome: 'selected', optionId: reject.id } } : cancelledPermission()
       }
 
       const toolId = !question && typeof tool.toolCallId === 'string' && tool.toolCallId ? tool.toolCallId : undefined
@@ -576,6 +594,7 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
       function activate(id: string, response: AcpFields, revision: number): void {
         const session = conn.session(id)
         session.active = true
+        session.cwd = spec.cwd
         session.system = appendSystem ? spec.system : null
         session.hasThreadHistory = !!threadHistory
         session.threadHistoryPath = threadHistory?.args[1]
@@ -605,6 +624,9 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
           // A live MCP must never read a stale snapshot or one belonging to another thread.
           log('[ACP history] cannot reuse the mounted snapshot; opening a new session\n')
           return await create('resume-fallback-new')
+        }
+        if (session.active && session.cwd && session.cwd !== spec.cwd) {
+          session.active = false
         }
         const path = session.active ? 'warm' : 'resume'
         if (!session.active) {

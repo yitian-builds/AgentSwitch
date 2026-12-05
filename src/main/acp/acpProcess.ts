@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process'
+import type { ProfileKind } from '@shared/types'
+import { trackAgentProcess } from '../processRegistry'
 import { JsonRpc, type RpcNotificationHandler, type RpcRequestHandler } from './jsonrpc'
 import { sanitize, StderrTail } from './stderr'
 
@@ -23,6 +25,7 @@ interface StartOptions {
   env: NodeJS.ProcessEnv
   cwd: string
   version: string
+  profileKind?: ProfileKind
   signal?: AbortSignal
   onLog: (text: string) => void
   redact?: (text: string) => string
@@ -40,7 +43,11 @@ export interface AcpProcess {
 
 export async function startAcpProcess(opts: StartOptions): Promise<AcpProcess> {
   opts.signal?.throwIfAborted()
+  const startedAt = Date.now()
   const child = spawn(opts.bin, opts.args, { env: opts.env, cwd: opts.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
+  const group = opts.profileKind && trackAgentProcess(child.pid, opts.bin, {
+    profileKind: opts.profileKind, startedAt, threadId: null, stepId: null
+  }, 1000)
   const redact = opts.redact ?? ((text: string) => text)
   const log = (text: string) => opts.onLog(redact(sanitize(text, opts.env.HOME)))
   const stderr = new StderrTail(opts.env.HOME, (text) => opts.onLog(redact(text)))
@@ -59,6 +66,7 @@ export async function startAcpProcess(opts: StartOptions): Promise<AcpProcess> {
     if (terminating && (!force || terminating === signal)) return
     terminating = signal
     alive = false
+    if (group) { group.stop(force); return }
     const pid = child.pid
     if (!pid) return
     try {

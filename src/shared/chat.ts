@@ -1,4 +1,4 @@
-import type { ActivityDetail, ActivityType, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, Usage } from './types'
+import type { ActivityDetail, ActivityType, DispatchAccess, DispatchBatchMergeReport, DispatchMode, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, Usage } from './types'
 
 export const CHAT_CLOSE_EVENT = 'agentswitch:close-chats'
 export type ChatCloseDecision = 'saved' | 'cancelled' | 'discarded'
@@ -97,6 +97,7 @@ export interface Activity {
   id?: string
   type: ActivityType
   target: string
+  /** Startup healing rewrites a leftover 'running' to 'error' (the tool never finished). */
   status?: 'running' | 'done' | 'error'
   detail?: ActivityDetail
   detailDeferred?: true
@@ -115,6 +116,13 @@ export interface Thinking {
   timed?: boolean
 }
 
+/**
+ * 'interrupted': the app exited (quit, crash, force-kill) while this step was queued or streaming.
+ * Set by startup healing in the main process (or by the renderer when it reattaches and the turn is gone).
+ * Not busy: the composer stays unlocked. Content, thinking, activity, outputs and dispatchedBy are kept.
+ */
+export type AssistantMessageStatus = 'queued' | 'streaming' | 'done' | 'stopped' | 'error' | 'interrupted'
+
 export interface AssistantMessage {
   role: 'assistant'
   id: string
@@ -124,7 +132,7 @@ export interface AssistantMessage {
   actualModel: string | null
   /** Set when this reply was dispatched by the driver rather than asked directly. */
   dispatchedBy: AgentRef | null
-  status: 'queued' | 'streaming' | 'done' | 'stopped' | 'error'
+  status: AssistantMessageStatus
   /** Live only: tool-call arguments still being generated (e.g. a whole file for Write). */
   phase?: { tool: string; bytes: number; since: number } | null
   /** Live only: what the latest event was (drives the progress line at the bottom). */
@@ -148,6 +156,14 @@ export interface AssistantMessage {
   verdict: { status: 'PASS' | 'REJECT'; reason: string } | null
   startedAt: number | null
   endedAt: number | null
+  /** Parallel/serial dispatch batch metadata when this step was scheduled in a batch. */
+  batchId?: string | null
+  batchMode?: DispatchMode | null
+  access?: DispatchAccess | null
+  files?: string[]
+  worktreeIsolated?: boolean
+  /** Merge & conflict report attached to steps of a parallel batch once wave merge completes. */
+  batchMerge?: DispatchBatchMergeReport | null
 }
 
 export interface SystemMessage {
@@ -182,6 +198,8 @@ export interface Thread {
   carriedMessageCount?: number
   /** Running turn, if any. */
   activeTurn: string | null
+  /** Turn whose "resume interrupted task" banner the user dismissed (or resumed); hides the banner for it. */
+  interruptedDismissedTurnId?: string | null
   /** Review gave up after max retries; waiting for the user. */
   pause: { turnId: string; reason: string } | null
   createdAt: number

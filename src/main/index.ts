@@ -1,7 +1,8 @@
 import { flushTranslationCache } from './extensionTranslationCache'
-import { app, BrowserWindow, dialog, nativeImage, screen, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, screen, shell } from 'electron'
 import { CHAT_CLOSE_EVENT } from '@shared/chat'
-import { IPC } from '@shared/types'
+import { IPC, QUIT_FLUSH_TIMEOUT_MS, type ChatFlushAck, type ChatFlushRequest } from '@shared/types'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { readSettings, writeSettings } from './appSettings'
@@ -16,10 +17,13 @@ import { buildMenu } from './menu'
 import { agyAcpPool, kiroAcpPool } from './acp/pool'
 import { permissions } from './acp/permissions'
 import { cleanupAllPersistentThreadHistory } from './threadHistoryConfig'
+import { pruneStaleDispatchWorktrees } from './dispatchWorktree'
 import { getActiveTransferType } from './threadTransfer'
 import { writeCrashLog } from './crashLog'
 import { appUpdater } from './appUpdater'
 import { gitWindowManager } from './gitWindowManager'
+import { initProcessRegistry, type ProcessRegistry } from './processRegistry'
+import type { Orchestrator } from './orchestrator'
 import { sanitizeSavedWindowBounds, windowZoomController } from './windowZoom'
 
 const isolatedData = process.env.AGENTSWITCH_USER_DATA
@@ -81,14 +85,23 @@ function trackWindowBounds(win: BrowserWindow, initialBounds: SavedWindowBounds)
 }
 
 let mainWindow: BrowserWindow | null = null
-let quitRequested = false
+let orchestrator: Orchestrator | undefined
+let processRegistry: ProcessRegistry | undefined
+let shutdownPending = false
+let sendsPaused = false
+let quitApproved = false
+type ShutdownReason = ChatFlushRequest['reason']
+
+function quitApp(): void {
+  quitApproved = true
+  app.quit()
+}
 
 let showingTransferWarning = false
 
 function blockCloseForTransfer(win: BrowserWindow | null): boolean {
   const type = getActiveTransferType()
   if (!type) return false
-  quitRequested = false
   if (!showingTransferWarning) {
     showingTransferWarning = true
     const options: Electron.MessageBoxOptions = {
@@ -104,69 +117,129 @@ function blockCloseForTransfer(win: BrowserWindow | null): boolean {
 }
 
 function trackChatClose(win: BrowserWindow): void {
-  let checking = false
   win.on('close', (event) => {
+    if (quitApproved) return
     event.preventDefault()
-    if (blockCloseForTransfer(win) || checking) return
-    checking = true
-    void finishClose(win).catch((error) => console.error('[chatStore] close check failed', error)).finally(() => {
-      checking = false
-      quitRequested = false
-    })
+    void coordinateShutdown('close', win)
   })
 }
 
 const CLOSE_PING_MS = 3000
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function finishClose(win: BrowserWindow): Promise<void> {
+async function confirmChatClose(win: BrowserWindow, flushFailed = false): Promise<'saved' | 'discarded' | 'cancelled'> {
+  if (win.isDestroyed() || win.webContents.isCrashed()) return 'saved'
   const contents = win.webContents
-  // A hung renderer never answers the save check below, which would leave the window unclosable.
-  // Ping first with a deadline; the check itself has none, as it waits on the renderer's own dialog.
-  const responsive = contents.isCrashed() || (await Promise.race([contents.executeJavaScript('1').then(() => true, () => false), delay(CLOSE_PING_MS).then(() => false)]))
-  if (win.isDestroyed()) return
-  if (!responsive) {
-    const { response } = await dialog.showMessageBox(win, {
-      type: 'warning',
-      message: t('chat.closeUnresponsive'),
-      buttons: [t('common.cancel'), t('chat.closeAnyway')],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true
-    })
-    if (response !== 1 || win.isDestroyed() || blockCloseForTransfer(win)) return
-    gitWindowManager.destroyAll()
-    win.destroy()
-    app.quit()
-    return
+  // The save check can wait for the user's choice after a successful renderer ping.
+  const responsive = flushFailed || await Promise.race([contents.executeJavaScript('1').then(() => true, () => false), delay(CLOSE_PING_MS).then(() => false)])
+  if (win.isDestroyed()) return 'saved'
+  if (responsive && !flushFailed) {
+    const decision: unknown = await contents.executeJavaScript(`
+      new Promise((resolve) => {
+        const event = new CustomEvent(${JSON.stringify(CHAT_CLOSE_EVENT)}, { cancelable: true, detail: resolve })
+        if (window.dispatchEvent(event)) resolve('saved')
+      })
+    `).catch(() => null)
+    if (win.isDestroyed()) return 'saved'
+    if (decision === 'saved' || decision === 'discarded' || decision === 'cancelled') return decision
   }
-  // Ask before unloading so the renderer stays available while the user decides.
-  let decision: unknown = contents.isCrashed() ? 'saved' : await contents.executeJavaScript(`
-    new Promise((resolve) => {
-      const event = new CustomEvent(${JSON.stringify(CHAT_CLOSE_EVENT)}, { cancelable: true, detail: resolve })
-      if (window.dispatchEvent(event)) resolve('saved')
-    })
-  `).catch(() => null)
-  if (win.isDestroyed() || decision === 'cancelled') return
-  if (decision !== 'saved' && decision !== 'discarded') {
-    // The main process can still offer a choice if it lost the renderer during the check.
-    const { response } = await dialog.showMessageBox(win, {
-      type: 'warning',
-      message: t('chat.closeUnsaved'),
-      buttons: [t('common.cancel'), t('chat.closeAnyway')],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true
-    })
-    if (response !== 1 || win.isDestroyed()) return
-    decision = 'discarded'
-  }
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'warning',
+    message: t(responsive ? 'chat.closeUnsaved' : 'chat.closeUnresponsive'),
+    buttons: [t('common.cancel'), t('chat.closeAnyway')],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  })
+  return response === 1 ? 'discarded' : 'cancelled'
+}
 
-  if (blockCloseForTransfer(win)) return
-  // Skip a second unload check after the write or explicit confirmation.
-  if (quitRequested || decision === 'discarded') gitWindowManager.destroyAll()
-  win.destroy()
-  if (quitRequested || decision === 'discarded') app.quit()
+function requestChatFlush(win: BrowserWindow | null, reason: ShutdownReason): Promise<boolean> {
+  if (!win || win.isDestroyed() || win.webContents.isCrashed()) return Promise.resolve(false)
+  const contents = win.webContents
+  const request: ChatFlushRequest = { requestId: randomUUID(), reason }
+  return new Promise((resolve) => {
+    const finish = (ok: boolean) => {
+      clearTimeout(timeout)
+      ipcMain.removeListener(IPC.chatFlushAck, ack)
+      contents.removeListener('destroyed', destroyed)
+      resolve(ok)
+    }
+    const ack = (event: Electron.IpcMainEvent, payload: Partial<ChatFlushAck> | null) => {
+      if (event.sender === contents && payload?.requestId === request.requestId && typeof payload.ok === 'boolean') {
+        finish(payload.ok)
+      }
+    }
+    const destroyed = () => finish(false)
+    const timeout = setTimeout(destroyed, QUIT_FLUSH_TIMEOUT_MS)
+    ipcMain.on(IPC.chatFlushAck, ack)
+    contents.once('destroyed', destroyed)
+    try { contents.send(IPC.chatFlushRequest, request) } catch { finish(false) }
+  })
+}
+
+async function closeAgentPools(): Promise<void> {
+  agyAcpPool.terminateAll()
+  kiroAcpPool.terminateAll()
+  await processRegistry?.drain()
+}
+
+async function coordinateShutdown(reason: ShutdownReason, win: BrowserWindow | null): ReturnType<typeof appUpdater.installAndRestart> {
+  if (shutdownPending || quitApproved || blockCloseForTransfer(win)) return { ok: false }
+  shutdownPending = true
+  try {
+    const n = orchestrator?.active().length ?? 0
+    if (n > 0) {
+      const options: Electron.MessageBoxOptions = {
+        type: 'warning',
+        message: t(reason === 'update' ? 'chat.updateActiveTitle' : 'chat.quitActiveTitle', { n }),
+        detail: t('chat.quitActiveDetail'),
+        buttons: [t('chat.quitKeepRunning'), t(reason === 'update' ? 'chat.updateStopAll' : 'chat.quitStopAll')],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true
+      }
+      const { response } = win && !win.isDestroyed()
+        ? await dialog.showMessageBox(win, options)
+        : await dialog.showMessageBox(options)
+      if (response !== 1 || blockCloseForTransfer(win)) return { ok: false }
+    }
+
+    sendsPaused = true
+    let saved = false
+    if (n > 0) {
+      await requestChatFlush(win, reason)
+      await orchestrator?.stopAllAndWait()
+      await closeAgentPools()
+      saved = await requestChatFlush(win, reason)
+    }
+    const decision = !saved && win ? await confirmChatClose(win, n > 0) : 'saved'
+    if (decision === 'cancelled' || blockCloseForTransfer(win)) return { ok: false }
+    const lastWindow = process.platform !== 'darwin' && BrowserWindow.getAllWindows().every((window) => window === win)
+    const quitting = reason !== 'close' || n > 0 || decision === 'discarded' || lastWindow
+    if (quitting && n === 0) await closeAgentPools()
+    if (blockCloseForTransfer(win)) return { ok: false }
+    if (reason === 'update') {
+      // The installer launches its detached script before invoking app.quit().
+      quitApproved = true
+      const result = await appUpdater.installAndRestart()
+      if (!result.ok) quitApproved = false
+      return result
+    }
+    if (quitting) {
+      quitApp()
+    } else {
+      win?.destroy()
+    }
+    return { ok: true }
+  } catch (error) {
+    quitApproved = false
+    console.error('[shutdown] could not complete shutdown', error)
+    return { ok: false }
+  } finally {
+    shutdownPending = false
+    if (!quitApproved) sendsPaused = false
+  }
 }
 
 function createWindow(editorWatcher: EditorFileWatcher, workspaceWatcher: WorkspaceSingleWatcher): void {
@@ -259,8 +332,25 @@ app.whenReady().then(async () => {
   let broadcastAll = (): void => {}
   await initShellEnv(join(app.getPath('userData'), 'shell-env.json'), () => broadcastAll())
   initProfiles()
+  processRegistry = initProcessRegistry(app.getPath('userData'))
+  await processRegistry.reapOrphans()
+  void pruneStaleDispatchWorktrees().catch(() => {})
   handleFileProtocol()
-  const ipc = registerIpc(() => mainWindow)
+  const ipc = registerIpc(() => mainWindow, {
+    sendsPaused: () => sendsPaused,
+    installUpdate: () => {
+      const update = appUpdater.getState()
+      if (update.status !== 'ready' || !update.release || !update.stagedAppPath) {
+        return Promise.resolve({ ok: false, error: 'Update is not ready to install' })
+      }
+      if (update.installRestriction) return Promise.resolve({ ok: false, restriction: update.installRestriction })
+      if (!existsSync(update.stagedAppPath)) {
+        return Promise.resolve({ ok: false, error: 'Prepared update bundle no longer exists' })
+      }
+      return coordinateShutdown('update', mainWindow)
+    }
+  })
+  orchestrator = ipc.orchestrator
   const ptys = ipc.ptys
   broadcastAll = ipc.broadcastAll
   // A window can veto quitting while it still has unsaved chats.
@@ -295,19 +385,15 @@ app.whenReady().then(async () => {
 })
 
 app.on('before-quit', (event) => {
-  if (blockCloseForTransfer(mainWindow)) {
-    event.preventDefault()
-    return
-  }
-  if (!mainWindow || mainWindow.isDestroyed()) {
+  if (quitApproved) {
     gitWindowManager.destroyAll()
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
     return
   }
   event.preventDefault()
-  quitRequested = true
-  mainWindow.close()
+  void coordinateShutdown('quit', mainWindow)
 })
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
+  if (process.platform !== 'darwin' && !shutdownPending && !quitApproved) app.quit()
 })

@@ -313,3 +313,76 @@ it('builds a lightweight index and round-trips deferred legacy data through mess
   expect(index.summaries.every(({ summary }: { summary: Thread }) => summary.messages.length === 0)).toBe(true)
   expect(readFileSync(join(chats, 'other.json'), 'utf8')).toBe(JSON.stringify(other))
 })
+
+function interruptedFixture(id: string): Thread {
+  const reply: AssistantMessage = {
+    role: 'assistant', id: 'reply', turnId: 'turn', agent: { profileId: 'worker', name: 'Worker', kind: 'codex', model: null },
+    actualModel: null, dispatchedBy: { profileId: 'driver', name: 'Driver', kind: 'codex', model: null }, status: 'streaming', content: 'Partial answer with searchable output',
+    activity: [
+      { id: 'running', type: 'write', target: 'a.txt', status: 'running', detail: { tool: 'Write', diff: '+partial' } },
+      { id: 'finished', type: 'write', target: 'b.txt', status: 'done', detail: { tool: 'Write', diff: '+complete' } }
+    ],
+    others: [{ kind: 'stdout', payload: 'retained output' }],
+    thinking: { text: 'Partial reasoning', startedAt: 1, endedAt: null, tokens: 2 },
+    usage: null, outputs: ['/tmp/step-2.md'], error: null, notices: [], review: false, retry: 0,
+    verdict: null, startedAt: 1, endedAt: null
+  }
+  return {
+    ...thread(id), activeTurn: 'turn', pause: { turnId: 'turn', reason: 'legacy pause' },
+    messages: [reply, { ...reply, id: 'queued', status: 'queued', activity: [] }]
+  }
+}
+
+it('heals the selected history at startup and later heals an inactive history when opened', async () => {
+  const selected = interruptedFixture('selected')
+  const live = interruptedFixture('live')
+  const { session } = await store.open(null, false)
+  expect(await store.save(session, 1, {
+    upserts: [selected, live], deletes: [], index: { order: ['selected', 'live'], activeId: 'selected' }
+  })).toBe(true)
+
+  const active = new Set(['live'])
+  const reopened = new ChatStore(userData, (id) => active.has(id))
+  const opened = await reopened.open(null, false)
+  expect(opened.threads.find((item) => item.id === 'selected')).toMatchObject({
+    activeTurn: null, pause: null, messages: [{ status: 'interrupted' }, { status: 'interrupted' }]
+  })
+  const stored = JSON.parse(readFileSync(join(chats, 'selected.json'), 'utf8')) as Thread
+  const reply = selected.messages[0] as AssistantMessage
+  expect(stored.messages).toEqual([
+    { ...reply, status: 'interrupted', activity: [{ ...reply.activity[0], status: 'error' }, reply.activity[1]] },
+    { ...selected.messages[1], status: 'interrupted' }
+  ])
+  const diskIndex = JSON.parse(readFileSync(join(chats, 'index.json'), 'utf8'))
+  expect(diskIndex.summaries).toContainEqual(expect.objectContaining({
+    summary: expect.objectContaining({ id: 'selected', activeTurn: null, pause: null })
+  }))
+  expect(await reopened.search('searchable output', () => true)).toContain('selected')
+  expect(await reopened.loadThread('live', true)).toMatchObject({
+    activeTurn: 'turn', messages: [{ status: 'streaming', activity: [{ status: 'running' }, { status: 'done' }] }, { status: 'queued' }]
+  })
+  expect(JSON.parse(readFileSync(join(chats, 'live.json'), 'utf8'))).toEqual(live)
+  active.delete('live')
+  expect(await reopened.loadThread('live', true)).toMatchObject({
+    activeTurn: null, messages: [{ status: 'interrupted' }, { status: 'interrupted' }]
+  })
+})
+
+it('never publishes a repair over a newer synchronous renderer flush', async () => {
+  let flushDuringLoad: (() => void) | undefined
+  const healing = new ChatStore(userData, () => {
+    const flush = flushDuringLoad
+    flushDuringLoad = undefined
+    flush?.()
+    return false
+  })
+  const { session } = await healing.open(null, false)
+  const stale = interruptedFixture('race')
+  expect(await healing.save(session, 1, { upserts: [stale], deletes: [] })).toBe(true)
+  const newest = { ...thread('race'), title: 'Newer revision' }
+  flushDuringLoad = () => {
+    expect(healing.flush(session, 2, { upserts: [newest], deletes: [] })).toBe(true)
+  }
+  expect(await healing.loadThread('race', true)).toEqual(newest)
+  expect(JSON.parse(readFileSync(join(chats, 'race.json'), 'utf8'))).toEqual(newest)
+})

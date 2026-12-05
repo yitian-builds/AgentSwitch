@@ -1,12 +1,25 @@
 import { resolveRateLimitUntil, type RateLimitState } from '@shared/rateLimit'
 import { app } from 'electron'
 import { randomBytes } from 'node:crypto'
-import { constants, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { constants, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { copyFile, open, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { limitConcurrency } from './ioLimit'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { LEGACY_USER_DATA } from './legacy'
-import type { AgentEvent, ChatEvent, Usage, ProfileConfig, ProfileId, ResolvedRunAttachment, RunAgentRef, RunRequest, StepStatus } from '@shared/types'
+import type {
+  AgentEvent,
+  ChatEvent,
+  DispatchAccess,
+  DispatchBatchMergeReport,
+  DispatchMode,
+  Usage,
+  ProfileConfig,
+  ProfileId,
+  ResolvedRunAttachment,
+  RunAgentRef,
+  RunRequest,
+  StepStatus
+} from '@shared/types'
 import { runAgent, type RunHandle } from './agentRunner'
 import { agyAcpPool } from './acp/pool'
 import { FileBaseline } from './fileBaseline'
@@ -35,26 +48,27 @@ import { SNAPSHOT_MAX_FILES } from './checkpointFiles'
 import { isInside } from './gitOps'
 import { invalidateFileIndex } from './fileSearch'
 import { createOutputFilter } from './outputFilter'
+import {
+  DispatchConcurrencyPool,
+  DispatchWorktreeBatch,
+  normalizeTaskFiles,
+  pathsOverlap,
+  type StepWorktreeChanges
+} from './dispatchWorktree'
 
 /**
- * One user message = one turn. A turn is a strictly serial list of steps: the next CLI
- * process starts only after the previous one exited. Steps hand over through files in
- * <project>/.agentswitch/runs/<turnId>/ (task.json, step-N.md, step-N.files.json, attachments/),
- * never by scraping terminal text.
+ * One user message = one turn. A turn supports both serial step chains and true parallel
+ * dispatch batches (`mode: "parallel"`), throttled by a read/write concurrency pool and
+ * protected against file write conflicts via read-only privilege reduction, Git worktree
+ * isolation + wave merge gate, and non-Git static path locks.
  *
- * Step sources:
- *  - a message that starts with an @mention: the mentioned accounts in text order (each gets
- *    the text segment after its mention) — the user named them directly
- *  - otherwise the driver answers first; it may append an ```agentswitch:dispatch``` block to
- *    delegate to other participants (and anyone @-named mid-sentence), run in order, after
- *    which the driver comes back to finish the remaining work (review, edit, import)
- *  - a short driver summary after any multi-model chain
- * Review steps must end with {"status":"PASS"|"REJECT","reason"}; REJECT re-runs the
- * previous step with the reason, at most MAX_RETRIES times, then the turn pauses.
+ * Steps hand over through files in <project>/.agentswitch/runs/<turnId>/
+ * (task.json, step-N.md, step-N.files.json, attachments/, conflicts/), never by scraping terminal text.
  */
 
 const MAX_RETRIES = 3
-const MAX_DISPATCH = 6
+export const MAX_DISPATCH = 10
+export const MAX_DISPATCH_ROUNDS = 2
 const PREV_STEP_CHARS = 4000
 /** Resumed inline-system sessions get the fixed instructions again after this many compact turns. */
 const SYSTEM_RESEND_TURNS = 8
@@ -98,6 +112,18 @@ interface Step {
   status: 'queued' | 'running' | StepStatus
   text: string
   outputs: string[]
+  error?: string | null
+  batchId?: string | null
+  batchMode?: DispatchMode | null
+  access?: DispatchAccess | null
+  files?: string[]
+  worktreeIsolated?: boolean
+}
+
+interface RunningStepEntry {
+  handle: RunHandle | null
+  abort: AbortController
+  profileId: ProfileId
 }
 
 interface Turn {
@@ -110,11 +136,16 @@ interface Turn {
   serializedText: string
   steps: Step[]
   idx: number
-  current: RunHandle | null
+  running: Map<string, RunningStepEntry>
+  stoppedSteps: Set<string>
+  preparing: boolean
+  parallelBatchRunning: boolean
   stopped: boolean
   abortedProfile?: ProfileId
   paused: { reviewIdx: number; reason: string } | null
   retryBudget: number
+  dispatchRound: number
+  batchMerges: DispatchBatchMergeReport[]
   counter: number
   /** Accounts the user @-named mid-sentence: the driver plans and dispatches to them (with these models). */
   named: RunAgentRef[]
@@ -147,7 +178,14 @@ function saveSession(
     ? recordUnconfirmedSession(previous, profileId, sid)
     : bindNativeSession(previous, profileId, sid, binding)
   mkdirSync(join(f, '..'), { recursive: true })
-  writeFileSync(f, JSON.stringify(state, null, 2))
+  const tmp = `${f}.${uid()}.tmp`
+  try {
+    writeFileSync(tmp, JSON.stringify(state, null, 2), { flag: 'wx', mode: 0o600, flush: true })
+    renameSync(tmp, f)
+  } catch (error) {
+    try { rmSync(tmp, { force: true }) } catch { /* Preserve the original error. */ }
+    throw error
+  }
 }
 
 /**
@@ -248,7 +286,7 @@ async function snapshot(root: string, extra: string[], filter: ReturnType<typeof
   })
 }
 
-// ---- prompt building ------------------------------------------------------------------------
+// ---- prompt building & dispatch parsing -----------------------------------------------------
 
 const modelText = (cfg: ProfileConfig, model: string | null): string => model || (cfg.defaultModel ? cfg.defaultModel : '默认模型')
 
@@ -266,16 +304,73 @@ function verdictOf(text: string): { status: 'PASS' | 'REJECT'; reason: string } 
   return null
 }
 
-function dispatchOf(text: string): { account: string; model?: string; task: string }[] {
+export interface ParsedDispatchTask {
+  account: string
+  model?: string
+  task: string
+  access: DispatchAccess
+  files: string[]
+}
+
+export interface ParsedDispatchSpec {
+  mode: DispatchMode
+  tasks: ParsedDispatchTask[]
+}
+
+/**
+ * Parses the last ```agentswitch:dispatch``` block in a model reply.
+ * Supports both legacy array syntax `[{ account, model?, task }]` (defaults to `serial` unless all items
+ * explicitly declare `access: "read"`) and object syntax `{ mode: "parallel" | "serial", tasks: [...] }`.
+ * Missing `access` conservatively defaults to `'write'`.
+ */
+export function parseDispatchSpec(text: string, maxTasks = MAX_DISPATCH): ParsedDispatchSpec {
+  const limit = Math.max(2, Math.min(12, Math.floor(maxTasks)))
   const m = [...text.matchAll(/```(?:agentswitch|agentmux):dispatch\s*([\s\S]*?)```/g)].pop()
-  if (!m) return []
+  if (!m) return { mode: 'serial', tasks: [] }
   try {
     const v = JSON.parse(m[1])
-    const arr = Array.isArray(v) ? v : [v]
-    return arr.filter((x) => x && typeof x.account === 'string' && typeof x.task === 'string' && x.task.trim())
+    let rawTasks: unknown[]
+    let explicitMode: DispatchMode | null = null
+    if (Array.isArray(v)) {
+      rawTasks = v
+    } else if (v && typeof v === 'object' && Array.isArray((v as Record<string, unknown>).tasks)) {
+      const obj = v as Record<string, unknown>
+      rawTasks = obj.tasks as unknown[]
+      explicitMode = obj.mode === 'parallel' ? 'parallel' : 'serial'
+    } else if (v && typeof v === 'object') {
+      rawTasks = [v]
+      explicitMode = (v as Record<string, unknown>).mode === 'parallel' ? 'parallel' : 'serial'
+    } else {
+      return { mode: 'serial', tasks: [] }
+    }
+
+    let allExplicitRead = rawTasks.length > 0
+    const tasks: ParsedDispatchTask[] = []
+    for (const item of rawTasks) {
+      if (!item || typeof item !== 'object') continue
+      const x = item as Record<string, unknown>
+      if (typeof x.account !== 'string' || typeof x.task !== 'string' || !x.task.trim()) continue
+      const isExplicitRead = x.access === 'read'
+      if (!isExplicitRead) allExplicitRead = false
+      tasks.push({
+        account: x.account.trim(),
+        ...(typeof x.model === 'string' && x.model.trim() ? { model: x.model.trim() } : {}),
+        task: x.task.trim(),
+        access: isExplicitRead ? 'read' : 'write',
+        files: normalizeTaskFiles(x.files)
+      })
+      if (tasks.length >= limit) break
+    }
+
+    const mode: DispatchMode = explicitMode ?? (tasks.length > 1 && allExplicitRead ? 'parallel' : 'serial')
+    return { mode, tasks }
   } catch {
-    return []
+    return { mode: 'serial', tasks: [] }
   }
+}
+
+export function dispatchOf(text: string, maxTasks = MAX_DISPATCH): ParsedDispatchTask[] {
+  return parseDispatchSpec(text, maxTasks).tasks
 }
 
 /** @mentions with their position in the text (outside code), in text order. */
@@ -437,19 +532,42 @@ export class Orchestrator {
     const done = new Promise<void>((resolve) => { resolveDone = resolve })
     const checkpoint = this.checkpoints.begin(req.threadId, req.turnId, cwd).catch(() => {})
     const turn: Turn = {
-      req, cwd, runDir, outDir, attachments: [], serializedText: req.text, done, resolveDone, checkpoint, taskWrite: Promise.resolve(),
-      steps: [], idx: 0, current: null, stopped: false, paused: null, retryBudget: MAX_RETRIES, counter: 0, named: []
+      req,
+      cwd,
+      runDir,
+      outDir,
+      attachments: [],
+      serializedText: req.text,
+      done,
+      resolveDone,
+      checkpoint,
+      taskWrite: Promise.resolve(),
+      steps: [],
+      idx: 0,
+      running: new Map(),
+      stoppedSteps: new Set(),
+      preparing: true,
+      parallelBatchRunning: false,
+      stopped: false,
+      paused: null,
+      retryBudget: MAX_RETRIES,
+      dispatchRound: 0,
+      batchMerges: [],
+      counter: 0,
+      named: []
     }
     this.turns.set(req.threadId, turn)
     let resolved: Awaited<ReturnType<Orchestrator['resolveAttachments']>>
     try {
       resolved = await this.resolveAttachments(req, cwd, runDir)
     } catch (error) {
-      if (turn.stopped) return
-      this.end(turn, 'error')
-      throw error
+      this.end(turn, turn.stopped ? 'stopped' : 'error')
+      if (!turn.stopped) throw error
+      return
+    } finally {
+      turn.preparing = false
     }
-    if (turn.stopped) return
+    if (turn.stopped) return this.end(turn, 'stopped')
     if (!hasProfile(req.driver.profileId)) {
       this.end(turn, 'error')
       throw new Error(t('main.noDriver'))
@@ -584,19 +702,70 @@ export class Orchestrator {
     await turn.done
   }
 
+  /**
+   * Aborts an individual running or queued subtask without terminating sibling tasks in a parallel batch.
+   */
+  stopStep(threadId: string, stepId: string, force = false): boolean {
+    const turn = this.turns.get(threadId)
+    if (!turn || turn.ending) return false
+    const step = turn.steps.find((s) => s.id === stepId)
+    if (!step || (step.status !== 'running' && step.status !== 'queued')) return false
+    turn.stoppedSteps.add(stepId)
+    const active = turn.running.get(stepId)
+    if (active) {
+      active.abort.abort()
+      active.handle?.kill(force)
+      return true
+    }
+    if (step.status === 'queued') {
+      step.status = 'stopped'
+      void this.writeTask(turn)
+      this.emit({
+        kind: 'step-end',
+        threadId: turn.req.threadId,
+        turnId: turn.req.turnId,
+        stepId: step.id,
+        status: 'stopped',
+        marks: readMarks(step.text)
+      })
+      return true
+    }
+    return false
+  }
+
   stop(threadId: string, force = false): void {
     const turn = this.turns.get(threadId)
     if (!turn) return
     turn.stopped = true
-    if (turn.current) turn.current.kill(force)
-    else if (turn.steps[turn.idx]?.status !== 'running') this.end(turn, 'stopped')
+    if (turn.running.size > 0) {
+      for (const [stepId, entry] of turn.running) {
+        turn.stoppedSteps.add(stepId)
+        entry.abort.abort()
+        entry.handle?.kill(force)
+      }
+    } else if (!turn.preparing && !turn.parallelBatchRunning && !turn.steps.some((s) => s.status === 'running')) {
+      this.end(turn, 'stopped')
+    }
   }
 
   abortProfile(id: ProfileId): void {
     for (const [threadId, turn] of this.turns) {
-      if (turn.ending || (turn.steps[turn.idx]?.profileId !== id && !turn.steps.slice(turn.idx + 1).some((step) => step.profileId === id))) continue
-      if (turn.steps[turn.idx]?.profileId === id) turn.abortedProfile = id
-      this.stop(threadId, turn.abortedProfile === id)
+      if (turn.ending) continue
+      const runningForProfile = [...turn.running.entries()].filter(([, entry]) => entry.profileId === id)
+      const queuedForProfile = turn.steps.slice(turn.idx).some((step) => step.profileId === id && step.status === 'queued')
+      if (!runningForProfile.length && !queuedForProfile) continue
+      const isParallelBatch = turn.running.size > 1 || runningForProfile.some(([sid]) => {
+        const st = turn.steps.find((s) => s.id === sid)
+        return st?.batchMode === 'parallel'
+      })
+      if (isParallelBatch && turn.req.driver.profileId !== id) {
+        for (const [stepId] of runningForProfile) {
+          this.stopStep(threadId, stepId, true)
+        }
+      } else {
+        turn.abortedProfile = id
+        this.stop(threadId, true)
+      }
     }
     this.clearRateLimit(id)
     this.busy.delete(id)
@@ -618,7 +787,15 @@ export class Orchestrator {
 
   // ---- internals ---------------------------------------------------------------------------
 
-  private add(turn: Turn, s: Omit<Step, 'id' | 'n' | 'review' | 'retry' | 'feedback' | 'status' | 'text' | 'outputs'> & { retry?: number; feedback?: string | null; review?: boolean }, at?: number): Step {
+  private add(
+    turn: Turn,
+    s: Omit<Step, 'id' | 'n' | 'review' | 'retry' | 'feedback' | 'status' | 'text' | 'outputs'> & {
+      retry?: number
+      feedback?: string | null
+      review?: boolean
+    },
+    at?: number
+  ): Step {
     const step: Step = {
       id: uid(),
       n: ++turn.counter,
@@ -646,7 +823,12 @@ export class Orchestrator {
       dispatchedBy: by ? { profileId: by.id, name: by.name, profileKind: by.kind } : null,
       retry: step.retry,
       review: step.review,
-      after: at === undefined ? null : (turn.steps[at - 1]?.id ?? null)
+      after: at === undefined ? null : (turn.steps[at - 1]?.id ?? null),
+      ...(step.batchId ? { batchId: step.batchId } : {}),
+      ...(step.batchMode ? { batchMode: step.batchMode } : {}),
+      ...(step.access ? { access: step.access } : {}),
+      ...(step.files?.length ? { files: step.files } : {}),
+      ...(step.worktreeIsolated !== undefined ? { worktreeIsolated: step.worktreeIsolated } : {})
     })
     return step
   }
@@ -661,7 +843,7 @@ export class Orchestrator {
       outputsDir: turn.outDir,
       steps: turn.steps.map((s) => ({
         n: s.n,
-        account: getConfig(s.profileId).name,
+        account: hasProfile(s.profileId) ? getConfig(s.profileId).name : s.profileId,
         profileId: s.profileId,
         model: s.model,
         kind: s.kind,
@@ -669,9 +851,12 @@ export class Orchestrator {
         review: s.review,
         retry: s.retry,
         status: s.status,
+        ...(s.batchId ? { batchId: s.batchId, batchMode: s.batchMode, access: s.access, files: s.files, worktreeIsolated: s.worktreeIsolated } : {}),
+        ...(s.error ? { error: s.error } : {}),
         output: s.status === 'done' ? `step-${s.n}.md` : null,
         files: s.outputs
-      }))
+      })),
+      ...(turn.batchMerges.length ? { batchMerges: turn.batchMerges } : {})
     }
     const contents = JSON.stringify(task, null, 2)
     turn.taskWrite = turn.taskWrite.then(() => writeFile(join(turn.runDir, 'task.json'), contents)).catch(() => {
@@ -712,10 +897,11 @@ export class Orchestrator {
    */
   private sentSystem = new Map<string, { fixed: string; turns: number }>()
 
-  private prompt(turn: Turn, step: Step, recap: string, resuming: boolean, handoffPreview: string): StepPrompt {
+  private prompt(turn: Turn, step: Step, recap: string, resuming: boolean, handoffPreview: string, effectiveCwd = turn.cwd): StepPrompt {
     const cfg = getConfig(step.profileId)
     const caps = getProviderCapabilities(cfg.kind)
-    const rel = (p: string): string => relative(turn.cwd, p) || '.'
+    const useAbsoluteSharedDirs = effectiveCwd !== turn.cwd
+    const rel = (p: string): string => (useAbsoluteSharedDirs ? p : (relative(turn.cwd, p) || '.'))
     const permStyle = caps.permissionPromptStyle
     const interactiveAcp = caps.supportsInteractiveTransport && cfg.agyTransport === 'acp'
     const sys: string[] = [
@@ -747,16 +933,20 @@ export class Orchestrator {
         '## 可调度的其他参与模型',
         ...others.map((o) => `- account: "${o.id}" · ${o.name}（${KIND_LABEL[o.kind]}，默认子模型 ${o.defaultModel || 'CLI 默认'}）`),
         '仅当用户明确要求多模型协作、或任务明显需要其他参与模型配合时才调度；普通单轮问答直接回复即可。',
-        '调度方法：先简要说明你的安排，然后在回复最后输出一个代码块（系统会按顺序执行，再把结果交回给你汇总）：',
+        '调度规则：',
+        '1. 当多个子任务互不依赖或用户要求同时执行时，必须在同一个 agentswitch:dispatch 代码块中以 `"mode": "parallel"` 一次性派发，禁止拆成多轮逐个调用；',
+        '2. 纯调研/代码审查/分析类子任务标注 `"access": "read"`；需要修改代码的子任务标注 `"access": "write"`，并通过 `"files"` 尽量划清互不重叠的文件或目录范围；',
+        '3. 存在严格前后依赖的子任务使用 `"mode": "serial"`。',
+        '调度方法：先简要说明你的安排，然后在回复最后输出一个代码块（系统执行完毕后会把所有子任务结果交回给你汇总）：',
         '```agentswitch:dispatch',
-        '[{"account": "<account>", "model": "<可选子模型>", "task": "<交给它的具体任务>"}]',
+        '{"mode": "parallel", "tasks": [{"account": "<account>", "model": "<可选子模型>", "task": "<交给它的具体任务>", "access": "write", "files": ["src/..."]}, {"account": "<account>", "task": "<只读调研或审查任务>", "access": "read"}]}',
         '```'
       )
     }
 
     const turnLines = [
       `本轮交接目录：${rel(turn.runDir)}/（task.json、用户附件、前序步骤的完整输出都在这里，可按需读取）。`,
-      `如果你生成了新文件（尤其是图片等素材），请保存到 ${rel(turn.outDir)}/ 下，并在回复中用相对路径引用，图片用 Markdown 图片语法，例如 ![说明](${rel(turn.outDir)}/name.png)。`,
+      `如果你生成了新文件（尤其是图片等素材），请保存到 ${rel(turn.outDir)}/ 下，并在回复中用相对路径引用，图片用 Markdown 图片语法，例如 ![说明](${relative(turn.cwd, turn.outDir) || '.'}/name.png)。`,
       replyLanguage(turn.req.text)
     ]
     const parts: string[] = []
@@ -769,16 +959,48 @@ export class Orchestrator {
     if (turn.req.handoffDoc) {
       parts.push(`## 交接文档（前一个模型写给你的，文件：${turn.req.handoffDoc}）`, handoffPreview || '（文件读取失败，请自行打开上面的路径）', '', '请先阅读交接文档，在此基础上继续。', '')
     }
-    const prev = turn.steps.slice(0, turn.steps.indexOf(step)).filter((s) => s.status === 'done')
+    const stepIndex = turn.steps.indexOf(step)
+    const prev = turn.steps
+      .slice(0, stepIndex >= 0 ? stepIndex : turn.steps.length)
+      .filter((s) => s.status === 'done' || (s.kind === 'dispatch' && (s.status === 'error' || s.status === 'stopped')))
     if (prev.length) {
       parts.push('## 本轮前序步骤的结果')
       for (const s of prev) {
-        const c = getConfig(s.profileId)
+        const c = hasProfile(s.profileId) ? getConfig(s.profileId) : null
+        const accountName = c ? `${c.name}（${modelText(c, s.model)}）` : s.profileId
+        const statusTag = s.status === 'error'
+          ? ` [状态：失败${s.error ? ` · ${s.error}` : ''}]`
+          : s.status === 'stopped'
+            ? ' [状态：已单独中止]'
+            : ''
         const txt = stripMarks(s.text)
         const body = txt.length > PREV_STEP_CHARS ? txt.slice(0, PREV_STEP_CHARS) + `\n…（已截断，完整内容见 ${rel(join(turn.runDir, `step-${s.n}.md`))}）` : txt
-        parts.push(`### 第 ${s.n} 步 · ${c.name}（${modelText(c, s.model)}）${s.task && s.kind !== 'own' ? `：${s.task}` : ''}`, body || '（无文字输出）')
-        if (s.outputs.length) parts.push('产出文件：', ...s.outputs.map((p) => `- ${rel(p)}`))
+        parts.push(
+          `### 第 ${s.n} 步 · ${accountName}${statusTag}${s.task && s.kind !== 'own' ? `：${s.task}` : ''}`,
+          body || (s.status === 'error' ? `（执行出错：${s.error || '未知错误'}）` : s.status === 'stopped' ? '（该子任务已被用户中止）' : '（无文字输出）')
+        )
+        if (s.outputs.length) parts.push('产出与改动文件：', ...s.outputs.map((p) => `- ${relative(turn.cwd, p) || p}`))
         parts.push('')
+      }
+      if (turn.batchMerges.length) {
+        for (const report of turn.batchMerges) {
+          if (!report.appliedFiles.length && !report.conflicts.length) continue
+          parts.push(`### 并行批次合并状态（${report.batchId}）`)
+          if (report.appliedFiles.length) {
+            parts.push(`已无冲突落盘文件（${report.appliedFiles.length} 个）：${report.appliedFiles.join(', ')}`)
+          }
+          if (report.conflicts.length) {
+            parts.push('检测到写冲突（未覆盖主工作区文件，各子任务副本与 diff 已保存在交接目录）：')
+            for (const c of report.conflicts) {
+              const reasonText = c.reason === 'overlap' ? '多个并行写任务修改了同一文件' : '执行期间主工作区该文件被外部修改'
+              const copies = c.savedCopies
+                .map((sc) => `${sc.accountName}: diff=${rel(sc.diffPath)}${sc.copyPath ? `, copy=${rel(sc.copyPath)}` : ''}`)
+                .join('；')
+              parts.push(`- \`${c.path}\`（${reasonText}）：${copies}`)
+            }
+          }
+          parts.push('')
+        }
       }
     }
     if (turn.req.quote?.excerpt) {
@@ -798,7 +1020,7 @@ export class Orchestrator {
             const c = getConfig(r.profileId)
             return `- account: "${c.id}" · ${c.name}${r.model ? `（指定子模型：${r.model}，调度时请在 model 字段填写它）` : ''}`
           }),
-          '用户在消息中指定了上述协作者。请按用户描述的顺序推进：先完成由你负责的前置部分（例如写提示词、拆解需求、准备材料），再在回复最后用 agentswitch:dispatch 把需要对方完成的具体任务派发出去（任务要写清楚、可直接执行，带上你准备好的内容或文件路径）；用户要求的后续步骤（例如审核、修改、导入项目）不要派给对方——对方完成后，系统会把结果交回给你，由你继续完成。'
+          '用户在消息中指定了上述协作者。请按用户描述推进：若各协作者任务互不依赖或用户要求并行执行，请在同一个 agentswitch:dispatch 代码块中以 `"mode": "parallel"` 一次性派发；若存在先后依赖，先完成由你负责的前置部分，再用 agentswitch:dispatch 派发（任务写清楚、可直接执行，带上你准备好的内容或文件路径）；用户要求的后续收尾步骤（例如审核、合并冲突处理、导入项目）不要派给对方——对方完成后，系统会把结果交回给你，由你继续完成。'
         )
     } else if (step.kind === 'summary')
       parts.push(
@@ -806,9 +1028,18 @@ export class Orchestrator {
         turn.serializedText,
         '',
         '## 你的任务',
-        '以上是本轮其他模型的结果，现在轮到你收尾。如果用户的要求里还有由你负责的后续步骤（例如审核产出、修改文件、导入或落盘到项目中），请先实际完成这些操作（可以读写文件、按授权执行命令）；产出不合格时可以自己修正。完成后用简短几行向用户汇总结论和最终文件位置；不要重复全文，不要再调度。'
+        step.allowDispatch
+          ? '以上是本轮其他模型的结果，现在轮到你审核与收尾。如果存在未决写冲突（见「并行批次合并状态」），请读取交接目录中的冲突副本/diff 并融合落盘；如果某个子任务失败或产出明显不合格确需对方返工，你可以再次输出一个 agentswitch:dispatch 代码块打回修改；如果所有结果合格或只需你自行修正收尾，请直接完成操作并向用户简短汇总结论与最终文件位置，不要重复全文，不要再输出调度代码块。'
+          : '以上是本轮其他模型的结果，现在轮到你收尾。如果用户的要求里还有由你负责的后续步骤（例如审核产出、解决合并冲突、修改文件、导入或落盘到项目中），请先实际完成这些操作（可以读写文件、按授权执行命令）；产出不合格时可以自己修正。完成后用简短几行向用户汇总结论和最终文件位置；不要重复全文，不要再调度。'
       )
-    else parts.push('## 用户原始消息', turn.serializedText, '', '## 你的任务', step.task)
+    else {
+      parts.push('## 用户原始消息', turn.serializedText, '', '## 你的任务', step.task)
+      if (step.access === 'read') {
+        parts.push('', '注意：当前子任务为只读模式（`access: "read"`），请仅执行代码阅读、搜索与分析，不要尝试修改或创建任何文件。')
+      } else if (step.files?.length) {
+        parts.push('', `注意：当前子任务声明的负责文件/目录范围为：${step.files.map((f) => `\`${f}\``).join(', ')}。请尽量仅在该范围内修改文件，避免跨范围修改引发冲突。`)
+      }
+    }
     if (step.feedback) parts.push('', `## 验收打回意见（第 ${step.retry} 次重做）`, step.feedback, '请据此修改你的产出。')
     // Replies the user reads as the answer can also carry hidden title, suggestion and progress.
     if (step.kind === 'own' || step.kind === 'summary')
@@ -837,31 +1068,469 @@ export class Orchestrator {
   private async next(turn: Turn): Promise<void> {
     if (turn.ending) return
     if (turn.stopped) return this.end(turn, 'stopped')
+    while (turn.idx < turn.steps.length && turn.steps[turn.idx].status === 'stopped') {
+      turn.idx++
+    }
     const step = turn.steps[turn.idx]
     if (!step) return this.end(turn, 'done')
+
+    // Parallel batch execution branch
+    if (step.batchId && step.batchMode === 'parallel') {
+      const batchId = step.batchId
+      const batchSteps: Step[] = []
+      let cursor = turn.idx
+      while (cursor < turn.steps.length && turn.steps[cursor].batchId === batchId) {
+        batchSteps.push(turn.steps[cursor])
+        cursor++
+      }
+      turn.idx = cursor
+      turn.parallelBatchRunning = true
+      try {
+        await this.runParallelBatch(turn, batchId, batchSteps)
+      } catch (error) {
+        this.log(turn.req.driver.profileId, `[parallel batch] ${String(error)}\n`)
+        return this.end(turn, turn.stopped ? 'stopped' : 'error')
+      } finally {
+        turn.parallelBatchRunning = false
+      }
+      if (turn.ending) return
+      if (turn.stopped) return this.end(turn, 'stopped')
+      void this.next(turn)
+      return
+    }
+
+    try {
+      await this.runSerialStep(turn, step)
+    } catch (error) {
+      this.log(step.profileId, `[step] ${String(error)}\n`)
+      this.end(turn, turn.stopped ? 'stopped' : 'error')
+    }
+  }
+
+  private enqueueDispatchedSteps(turn: Turn, parentStep: Step, reply: string, afterIdx: number): void {
+    if (!parentStep.allowDispatch || turn.dispatchRound >= MAX_DISPATCH_ROUNDS) return
+    const parsed = parseDispatchSpec(reply, MAX_DISPATCH)
+    const dispatchableIds = this.dispatchable(turn, parentStep.profileId)
+    const items = parsed.tasks
+      .map((d) => {
+        const id = dispatchableIds.find((p) => p === d.account || getConfig(p).name === d.account)
+        return id
+          ? {
+              id,
+              model: d.model?.trim() || turn.named.find((r) => r.profileId === id)?.model || null,
+              task: d.task.trim(),
+              access: d.access,
+              files: d.files
+            }
+          : null
+      })
+      .filter((x): x is { id: string; model: string | null; task: string; access: DispatchAccess; files: string[] } => !!x)
+      .slice(0, MAX_DISPATCH)
+
+    if (!items.length) return
+    turn.dispatchRound++
+    const batchMode: DispatchMode = parsed.mode === 'parallel' && items.length > 1 ? 'parallel' : 'serial'
+    const batchId = `batch-${turn.dispatchRound}-${uid().slice(0, 4)}`
+    let at = afterIdx + 1
+    for (const d of items) {
+      this.add(
+        turn,
+        {
+          profileId: d.id,
+          model: d.model,
+          task: d.task,
+          kind: 'dispatch',
+          dispatchedBy: parentStep.profileId,
+          allowDispatch: false,
+          batchId,
+          batchMode,
+          access: d.access,
+          files: d.files
+        },
+        at++
+      )
+    }
+    this.add(
+      turn,
+      {
+        profileId: parentStep.profileId,
+        model: parentStep.model,
+        task: '',
+        kind: 'summary',
+        dispatchedBy: null,
+        allowDispatch: turn.dispatchRound < MAX_DISPATCH_ROUNDS
+      },
+      at
+    )
+  }
+
+  private async runParallelBatch(turn: Turn, batchId: string, batchSteps: Step[]): Promise<void> {
+    const writeSteps = batchSteps.filter((s) => (s.access ?? 'write') === 'write')
+    let worktreeBatch: DispatchWorktreeBatch | null = null
+    if (writeSteps.length >= 2) {
+      worktreeBatch = await DispatchWorktreeBatch.create(turn.req.turnId, turn.cwd)
+      if (worktreeBatch) {
+        for (const ws of writeSteps) ws.worktreeIsolated = true
+      } else {
+        // Non-Git fallback: check if any write tasks have overlapping or unspecified file scopes
+        let hasOverlap = false
+        for (let i = 0; i < writeSteps.length && !hasOverlap; i++) {
+          for (let j = i + 1; j < writeSteps.length; j++) {
+            if (pathsOverlap(writeSteps[i].files, writeSteps[j].files)) {
+              hasOverlap = true
+              break
+            }
+          }
+        }
+        if (hasOverlap && writeSteps[0]) {
+          this.emit({
+            kind: 'agent',
+            threadId: turn.req.threadId,
+            turnId: turn.req.turnId,
+            stepId: writeSteps[0].id,
+            event: {
+              t: 'notice',
+              message: t('wb.parallelNonGitFallbackNotice')
+            }
+          })
+        }
+      }
+    }
+
+    const pool = new DispatchConcurrencyPool({ cwd: turn.cwd })
+    const collectedChanges: StepWorktreeChanges[] = []
+
+    // Register abort controllers up front so queued steps can be cancelled before acquiring a slot
+    for (const step of batchSteps) {
+      if (step.status === 'stopped' || turn.stoppedSteps.has(step.id)) continue
+      turn.running.set(step.id, {
+        handle: null,
+        abort: new AbortController(),
+        profileId: step.profileId
+      })
+    }
+
+    try {
+      await Promise.allSettled(
+        batchSteps.map(async (step) => {
+          if (step.status === 'stopped' || turn.stoppedSteps.has(step.id) || turn.stopped) {
+            turn.running.delete(step.id)
+            if (step.status !== 'stopped') {
+              step.status = 'stopped'
+              this.emit({
+                kind: 'step-end',
+                threadId: turn.req.threadId,
+                turnId: turn.req.turnId,
+                stepId: step.id,
+                status: 'stopped',
+                marks: readMarks(step.text)
+              })
+            }
+            return
+          }
+
+          if (!hasProfile(step.profileId)) {
+            turn.running.delete(step.id)
+            step.status = 'error'
+            step.error = 'Unknown account'
+            this.emit({
+              kind: 'step-end',
+              threadId: turn.req.threadId,
+              turnId: turn.req.turnId,
+              stepId: step.id,
+              status: 'error'
+            })
+            return
+          }
+
+          const runningEntry = turn.running.get(step.id)
+          const access: DispatchAccess = step.access ?? 'write'
+          let releaseSlot: (() => void) | undefined
+          try {
+            releaseSlot = await pool.acquire(access, {
+              files: step.files,
+              enforcePathLock: !worktreeBatch && access === 'write',
+              signal: runningEntry?.abort.signal
+            })
+          } catch {
+            turn.running.delete(step.id)
+            step.status = 'stopped'
+            void this.writeTask(turn)
+            this.emit({
+              kind: 'step-end',
+              threadId: turn.req.threadId,
+              turnId: turn.req.turnId,
+              stepId: step.id,
+              status: 'stopped',
+              marks: readMarks(step.text)
+            })
+            return
+          }
+
+          try {
+            if (turn.stopped || turn.stoppedSteps.has(step.id)) {
+              step.status = 'stopped'
+              void this.writeTask(turn)
+              this.emit({
+                kind: 'step-end',
+                threadId: turn.req.threadId,
+                turnId: turn.req.turnId,
+                stepId: step.id,
+                status: 'stopped',
+                marks: readMarks(step.text)
+              })
+              return
+            }
+
+            let stepCwd = turn.cwd
+            let isolated = false
+            if (worktreeBatch && access === 'write') {
+              try {
+                const prep = await worktreeBatch.prepareStepWorktree(step.id)
+                stepCwd = prep.stepCwd
+                isolated = true
+                step.worktreeIsolated = true
+              } catch (err) {
+                this.log(step.profileId, `[worktree] fallback to main cwd: ${String(err)}\n`)
+              }
+            }
+
+            const outcome = await this.executeStepProcess(turn, step, {
+              stepCwd,
+              isolateSession: true,
+              readOnly: access === 'read',
+              worktreeIsolated: isolated
+            })
+
+            if (isolated && worktreeBatch && outcome.status === 'done') {
+              const cfg = getConfig(step.profileId)
+              const changes = await worktreeBatch.collectStepChanges(step.id, cfg.name)
+              collectedChanges.push(changes)
+            }
+
+            step.status = outcome.status
+            step.error = outcome.error
+            void this.writeTask(turn)
+            this.emit({
+              kind: 'step-end',
+              threadId: turn.req.threadId,
+              turnId: turn.req.turnId,
+              stepId: step.id,
+              status: outcome.status,
+              marks: outcome.marks,
+              verdict: outcome.verdict ?? undefined
+            })
+          } finally {
+            turn.running.delete(step.id)
+            releaseSlot?.()
+          }
+        })
+      )
+
+      if (worktreeBatch && !turn.stopped) {
+        const { report, stepModifiedFiles } = await worktreeBatch.mergeWave(
+          batchId,
+          'parallel',
+          collectedChanges,
+          turn.runDir
+        )
+        for (const [stepId, relFiles] of stepModifiedFiles) {
+          const step = batchSteps.find((s) => s.id === stepId)
+          if (!step) continue
+          for (const relPath of relFiles) {
+            const absPath = isAbsolute(relPath) ? relPath : join(turn.cwd, relPath)
+            if (!step.outputs.includes(absPath)) {
+              step.outputs.push(absPath)
+              this.emit({
+                kind: 'agent',
+                threadId: turn.req.threadId,
+                turnId: turn.req.turnId,
+                stepId: step.id,
+                event: { t: 'output', path: absPath }
+              })
+            }
+          }
+          await writeFile(join(turn.runDir, `step-${step.n}.files.json`), JSON.stringify(step.outputs, null, 2)).catch(() => {})
+        }
+        turn.batchMerges.push(report)
+        await this.writeTask(turn)
+        this.emit({
+          kind: 'batch-merge',
+          threadId: turn.req.threadId,
+          turnId: turn.req.turnId,
+          report
+        })
+      } else {
+        const report: DispatchBatchMergeReport = {
+          batchId,
+          mode: 'parallel',
+          isolated: false,
+          appliedFiles: [],
+          conflicts: []
+        }
+        turn.batchMerges.push(report)
+        await this.writeTask(turn)
+      }
+    } finally {
+      await worktreeBatch?.cleanup().catch(() => {})
+    }
+  }
+
+  private async runSerialStep(turn: Turn, step: Step): Promise<void> {
     if (!hasProfile(step.profileId)) {
       step.status = 'error'
       this.emit({ kind: 'step-end', threadId: turn.req.threadId, turnId: turn.req.turnId, stepId: step.id, status: 'error' })
       return this.end(turn, 'error')
     }
+
+    turn.running.set(step.id, {
+      handle: null,
+      abort: new AbortController(),
+      profileId: step.profileId
+    })
+
+    const outcome = await this.executeStepProcess(turn, step, {
+      stepCwd: turn.cwd,
+      isolateSession: false,
+      readOnly: step.access === 'read',
+      worktreeIsolated: false
+    }).finally(() => {
+      turn.running.delete(step.id)
+    })
+
+    if (turn.abortedProfile === step.profileId || outcome.status === 'stopped' || turn.stopped) {
+      step.status = 'stopped'
+      this.emit({
+        kind: 'step-end',
+        threadId: turn.req.threadId,
+        turnId: turn.req.turnId,
+        stepId: step.id,
+        status: 'stopped',
+        marks: outcome.marks
+      })
+      if (turn.stopped || turn.abortedProfile === step.profileId) {
+        return this.end(turn, 'stopped')
+      }
+      this.writeTask(turn)
+      turn.idx++
+      void this.next(turn)
+      return
+    }
+
+    if (outcome.status === 'error') {
+      step.status = 'error'
+      step.error = outcome.error
+      this.emit({
+        kind: 'step-end',
+        threadId: turn.req.threadId,
+        turnId: turn.req.turnId,
+        stepId: step.id,
+        status: 'error',
+        marks: outcome.marks
+      })
+      if (turn.req.mode === 'handoff') {
+        this.emit({
+          kind: 'handoff',
+          threadId: turn.req.threadId,
+          turnId: turn.req.turnId,
+          path: '',
+          to: turn.req.handoffTo ?? step.profileId,
+          ok: false,
+          error: outcome.rateLimited ? 'rate_limited' : (outcome.error ?? t('chat.genFailed'))
+        })
+      }
+      return this.end(turn, 'error')
+    }
+
+    step.status = 'done'
+    if (turn.req.mode === 'handoff') {
+      const to = turn.req.handoffTo ?? step.profileId
+      try {
+        const dir = join(turn.cwd, '.agentswitch', 'handoffs')
+        mkdirSync(dir, { recursive: true })
+        const file = join(dir, `${turn.req.turnId.replace(/[^\w-]/g, '')}.md`)
+        await writeFile(file, outcome.reply.trim() + '\n')
+        this.emit({ kind: 'handoff', threadId: turn.req.threadId, turnId: turn.req.turnId, path: file, to, ok: true })
+      } catch (e) {
+        this.emit({ kind: 'handoff', threadId: turn.req.threadId, turnId: turn.req.turnId, path: '', to, ok: false, error: String(e) })
+      }
+    }
+    this.emit({
+      kind: 'step-end',
+      threadId: turn.req.threadId,
+      turnId: turn.req.turnId,
+      stepId: step.id,
+      status: 'done',
+      marks: outcome.marks,
+      verdict: outcome.verdict ?? undefined
+    })
+
+    if (outcome.verdict?.status === 'REJECT') {
+      step.feedback = outcome.verdict.reason
+      const used = step.retry
+      if (used < turn.retryBudget) this.requeueRetry(turn, turn.idx, outcome.verdict.reason)
+      else {
+        const reason = t('main.rejectedN', { n: used + 1, reason: outcome.verdict.reason })
+        turn.paused = { reviewIdx: turn.idx, reason }
+        this.writeTask(turn)
+        this.emit({ kind: 'paused', threadId: turn.req.threadId, turnId: turn.req.turnId, reason })
+        return
+      }
+    }
+
+    if (step.allowDispatch) {
+      this.enqueueDispatchedSteps(turn, step, outcome.reply, turn.idx)
+    }
+
+    this.writeTask(turn)
+    turn.idx++
+    void this.next(turn)
+  }
+
+  private async executeStepProcess(
+    turn: Turn,
+    step: Step,
+    options: {
+      stepCwd: string
+      isolateSession: boolean
+      readOnly: boolean
+      worktreeIsolated: boolean
+    }
+  ): Promise<{
+    status: StepStatus
+    reply: string
+    marks: ReturnType<typeof readMarks>
+    verdict: ReturnType<typeof verdictOf>
+    error: string | null
+    rateLimited: boolean
+  }> {
+    const { stepCwd, isolateSession, readOnly, worktreeIsolated } = options
     const cfg = getConfig(step.profileId)
     const ids = { threadId: turn.req.threadId, turnId: turn.req.turnId, stepId: step.id }
     const allowDirs = [turn.outDir]
-    let outputFilter = createOutputFilter(turn.cwd, { allowDirs })
-    const baseline = new FileBaseline(turn.cwd)
+    let outputFilter = createOutputFilter(stepCwd, { allowDirs })
+    const baseline = new FileBaseline(stepCwd)
     const [handoffPreview, before] = await Promise.all([
-      readHandoffPreview(turn.req.handoffDoc), snapshot(turn.cwd, allowDirs, outputFilter), baseline.capture()
+      readHandoffPreview(turn.req.handoffDoc),
+      snapshot(stepCwd, allowDirs, outputFilter),
+      baseline.capture()
     ])
-    if (turn.stopped || turn.ending) return
+    if (turn.stopped || turn.ending || turn.stoppedSteps.has(step.id)) {
+      return { status: 'stopped', reply: '', marks: readMarks(step.text), verdict: null, error: null, rateLimited: false }
+    }
+
     const reported = new Set<string>()
     const written = new Set<string>()
     const { transcript, threadId, sessionScope } = turn.req
     const model = step.model || cfg.defaultModel || null
     const sessions = loadSessions(threadId)
     const previousDriver = [...transcript].reverse().find((entry) => entry.driverId)?.driverId
-    const ranThisTurn = turn.steps.slice(0, turn.idx).some((previous) => previous.profileId === cfg.id && previous.status === 'done')
+    const stepIndex = turn.steps.indexOf(step)
+    const ranThisTurn = turn.steps.slice(0, stepIndex >= 0 ? stepIndex : 0).some((previous) => previous.profileId === cfg.id && previous.status === 'done')
     const takingOver = cfg.id === turn.req.driver.profileId && !!previousDriver && previousDriver !== cfg.id && !ranThisTurn
-    const resume = sessions.scope === sessionScope ? canResume(sessions, cfg.id, cfg.kind, model, transcript, takingOver) : null
+    const resume = !isolateSession && !worktreeIsolated && sessions.scope === sessionScope
+      ? canResume(sessions, cfg.id, cfg.kind, model, transcript, takingOver)
+      : null
     const numberedTranscript = numberTranscript(transcript)
     const entries = unseenTranscript(numberedTranscript, cfg.id, !!resume)
     const caps = getProviderCapabilities(cfg.kind)
@@ -887,24 +1556,24 @@ export class Orchestrator {
         recap = budgetedHandoff(entries, budget, !resume, false)
       }
     }
-    if (turn.stopped || turn.ending) {
+    if (turn.stopped || turn.ending || turn.stoppedSteps.has(step.id)) {
       await history?.dispose().catch(() => {})
-      return
+      return { status: 'stopped', reply: '', marks: readMarks(step.text), verdict: null, error: null, rateLimited: false }
     }
     await this.writeTask(turn)
-    if (turn.stopped || turn.ending) {
+    if (turn.stopped || turn.ending || turn.stoppedSteps.has(step.id)) {
       await history?.dispose().catch(() => {})
-      return
+      return { status: 'stopped', reply: '', marks: readMarks(step.text), verdict: null, error: null, rateLimited: false }
     }
+
     step.status = 'running'
     void this.writeTask(turn)
-    this.emit({ kind: 'step-start', ...ids })
+    this.emit({ kind: 'step-start', ...ids, ...(worktreeIsolated ? { worktreeIsolated: true } : {}) })
     this.busy.set(cfg.id, (this.busy.get(cfg.id) ?? 0) + 1)
     this.onState()
-    const { prompt, system: fixed } = this.prompt(turn, step, recap.text, !!resume, handoffPreview)
+    const { prompt, system: fixed } = this.prompt(turn, step, recap.text, !!resume, handoffPreview, stepCwd)
     const inline = usesInlineSystemPrompt(cfg.kind, cfg.agyTransport)
     const sent = inline && resume ? this.sentSystem.get(resume) : undefined
-    // the resumed session already holds the fixed instructions (this turn's lines are in the prompt)
     const compact = !!sent && sent.fixed === fixed && sent.turns < SYSTEM_RESEND_TURNS
     const system = compact ? null : fixed
     let stepUsage: Usage | null = null
@@ -916,8 +1585,25 @@ export class Orchestrator {
     const providerLabel = resolveProviderLabel(cfg)
     const allowNativeTitle = turn.req.wantTitle === true && (step.kind === 'own' || step.kind === 'summary')
     let fileUpdates = Promise.resolve()
+
+    const toMainWorkspacePath = (filePath: string): string => {
+      const absInStep = isAbsolute(filePath) ? filePath : join(stepCwd, filePath)
+      if (worktreeIsolated && isInside(stepCwd, absInStep)) {
+        return join(turn.cwd, relative(stepCwd, absInStep))
+      }
+      return isAbsolute(filePath) ? filePath : join(turn.cwd, filePath)
+    }
+
     const emit = (event: AgentEvent): void => {
       if (turn.abortedProfile === cfg.id) return
+      if (event.t === 'session' && caps.supportsResume && !isolateSession && !worktreeIsolated &&
+          !turn.stopped && !turn.stoppedSteps.has(step.id) && /^[^\s\x00-\x1f\x7f]+$/.test(event.id)) {
+        try {
+          saveSession(threadId, cfg.id, event.id, { scope: sessionScope, model: historyModel(model, cfg.kind) })
+        } catch (error) {
+          this.log(cfg.id, `[native session] ${String(error)}\n`)
+        }
+      }
       if (event.t === 'quota') return recordQuota(cfg.id, event.quota, 'claude-stream')
       if (event.t === 'request_usage') {
         recordedRequests++
@@ -964,16 +1650,16 @@ export class Orchestrator {
       }
       if (event.t === 'output' || (event.t === 'activity' && event.type === 'write')) {
         const p = event.t === 'output' ? event.path : event.target
-        const abs = isAbsolute(p) ? p : join(turn.cwd, p)
+        const absInStep = isAbsolute(p) ? p : join(stepCwd, p)
+        const absMain = toMainWorkspacePath(p)
         if (event.t === 'activity') {
-          written.add(abs)
-          // finished edits without a CLI-supplied patch: diff against the pre-step baseline
+          written.add(absInStep)
           if (event.status !== 'running') {
             const activity = event
             fileUpdates = fileUpdates.then(async () => {
               let diff: string | null = null
-              if (activity.detail?.diff) await baseline.touch(abs)
-              else diff = await baseline.diff(abs)
+              if (activity.detail?.diff) await baseline.touch(absInStep)
+              else diff = await baseline.diff(absInStep)
               if (turn.abortedProfile !== cfg.id) {
                 this.emit({
                   kind: 'agent', ...ids,
@@ -985,10 +1671,13 @@ export class Orchestrator {
           }
         }
         if (event.t === 'output') {
-          if (reported.has(abs) || outputFilter.shouldIgnoreFile(abs)) return
-          reported.add(abs)
-          step.outputs.push(abs)
-          return this.emit({ kind: 'agent', ...ids, event: { t: 'output', path: abs } })
+          if (reported.has(absMain) || outputFilter.shouldIgnoreFile(absInStep)) return
+          // In worktree-isolated mode, only emit output immediately for shared outDir files;
+          // worktree project files are emitted after the wave merge gate succeeds.
+          if (worktreeIsolated && !isInside(turn.outDir, absMain)) return
+          reported.add(absMain)
+          step.outputs.push(absMain)
+          return this.emit({ kind: 'agent', ...ids, event: { t: 'output', path: absMain } })
         }
       }
       if (event.t === 'rate_limited') {
@@ -1007,26 +1696,35 @@ export class Orchestrator {
         prompt,
         promptWithoutThreadHistory: acp && recap.readable ? () => {
           const fallback = budgetedHandoff(entries, budget, !resume, false)
-          return this.prompt(turn, step, fallback.text, !!resume, handoffPreview).prompt
+          return this.prompt(turn, step, fallback.text, !!resume, handoffPreview, stepCwd).prompt
         } : undefined,
         freshPrompt: resume && (acp || cfg.kind === 'kiro') ? (hasHistory = !!threadHistory) => {
           const freshEntries = unseenTranscript(numberedTranscript, cfg.id, false)
           const freshRecap = budgetedHandoff(freshEntries, budget, true, hasHistory && !!threadHistory)
-          return this.prompt(turn, step, freshRecap.text, false, handoffPreview).prompt
+          return this.prompt(turn, step, freshRecap.text, false, handoffPreview, stepCwd).prompt
         } : undefined,
         system,
         freshSystem: cfg.kind === 'kiro' ? fixed ?? undefined : undefined,
-        cwd: turn.cwd,
+        cwd: stepCwd,
         attachments: turn.attachments,
         images: caps.supportsImageInput ? turn.attachments.filter((a) => a.isImage && /\.(png|jpe?g|gif|webp)$/i.test(a.absPath)).map((a) => a.absPath) : [],
         resume,
         outDir: turn.outDir,
-        threadHistory
+        threadHistory,
+        readOnly
       },
       emit,
       (text) => { if (turn.abortedProfile !== cfg.id) this.log(cfg.id, text) }
     )
-    turn.current = handle
+
+    const runningEntry = turn.running.get(step.id)
+    if (runningEntry) {
+      runningEntry.handle = handle
+    }
+    if (turn.stopped || turn.stoppedSteps.has(step.id)) {
+      handle.kill()
+    }
+
     const r = await handle.done.finally(async () => {
       try {
         await history?.dispose()
@@ -1035,26 +1733,22 @@ export class Orchestrator {
       }
     })
     await fileUpdates
-    turn.current = null
-    if (turn.abortedProfile === cfg.id) {
-      step.status = 'stopped'
-      this.emit({ kind: 'step-end', ...ids, status: 'stopped', marks: readMarks(step.text) })
-      return this.end(turn, 'stopped')
-    }
+
+    const wasStepStopped = r.stopped || turn.stopped || turn.stoppedSteps.has(step.id) || turn.abortedProfile === cfg.id
     this.busy.set(cfg.id, Math.max(0, (this.busy.get(cfg.id) ?? 1) - 1))
-    if (r.ok) {
+    if (r.ok && !wasStepStopped) {
       this.clearRateLimit(cfg.id)
       clearAccountRateLimitState(cfg.id)
       this.onRateLimitCleared?.(cfg.id)
     }
     this.onState()
-    // usage & quota bookkeeping never blocks the turn
+
     try {
       const resolvedModel = resolveRunModel(cfg, r.model, step.model)
       if (stepUsage || r.ok) recordRun(cfg.id, resolvedModel, stepUsage)
       const statusCode = mapStatusCode({
         ok: r.ok,
-        stopped: r.stopped || turn.stopped,
+        stopped: wasStepStopped,
         rateLimited: r.rateLimited,
         error: r.error
       })
@@ -1107,22 +1801,42 @@ export class Orchestrator {
     } catch (e) {
       this.log(cfg.id, `[usage] ${String(e)}\n`)
     }
-    if (r.sessionId) {
-      saveSession(threadId, cfg.id, r.sessionId, r.ok && !r.stopped && !turn.stopped
-        ? { scope: sessionScope, model: historyModel(model, cfg.kind) }
-        : { unconfirmed: true })
-    }
-    if (inline && r.ok && r.sessionId) this.sentSystem.set(r.sessionId, compact && sent ? { fixed, turns: sent.turns + 1 } : { fixed, turns: 0 })
 
-    // files changed on disk but not reported by the CLI's own events
-    outputFilter = createOutputFilter(turn.cwd, { allowDirs })
-    const after = await snapshot(turn.cwd, allowDirs, outputFilter)
-    let extra = 0
-    for (const [p, sig] of after) {
-      if (before.get(p) === sig || reported.has(p) || extra >= 30) continue
-      extra++
-      if (!written.has(p)) emit({ t: 'activity', type: 'write', target: relative(turn.cwd, p), status: 'done', detail: { tool: t('main.diskDetect') } })
-      emit({ t: 'output', path: p })
+    // Never overwrite the main thread's saved session from a parallel or worktree-isolated worker
+    if (!isolateSession && !worktreeIsolated && r.sessionId) {
+      try {
+        saveSession(threadId, cfg.id, r.sessionId, r.ok && !wasStepStopped
+          ? { scope: sessionScope, model: historyModel(model, cfg.kind) }
+          : { unconfirmed: true })
+      } catch (error) {
+        this.log(cfg.id, `[native session] ${String(error)}\n`)
+      }
+      if (inline && r.ok && !wasStepStopped) {
+        this.sentSystem.set(r.sessionId, compact && sent ? { fixed, turns: sent.turns + 1 } : { fixed, turns: 0 })
+      }
+    }
+
+    // Fallback disk snapshot for files changed on disk but not reported by CLI events
+    if (!worktreeIsolated) {
+      outputFilter = createOutputFilter(stepCwd, { allowDirs })
+      const after = await snapshot(stepCwd, allowDirs, outputFilter)
+      let extra = 0
+      for (const [p, sig] of after) {
+        if (before.get(p) === sig || reported.has(p) || extra >= 30) continue
+        extra++
+        if (!written.has(p)) emit({ t: 'activity', type: 'write', target: relative(stepCwd, p), status: 'done', detail: { tool: t('main.diskDetect') } })
+        emit({ t: 'output', path: p })
+      }
+    } else {
+      // Still check shared outDir in worktreeIsolated mode
+      outputFilter = createOutputFilter(turn.outDir, { allowDirs })
+      const afterOut = await snapshot(turn.outDir, [], outputFilter)
+      let extra = 0
+      for (const [p, sig] of afterOut) {
+        if (before.get(p) === sig || reported.has(p) || extra >= 30) continue
+        extra++
+        emit({ t: 'output', path: p })
+      }
     }
 
     await fileUpdates
@@ -1136,75 +1850,26 @@ export class Orchestrator {
       /* ignore */
     }
 
-    if (r.stopped || turn.stopped) {
-      step.status = 'stopped'
-      this.emit({ kind: 'step-end', ...ids, status: 'stopped', marks })
-      return this.end(turn, 'stopped')
+    if (wasStepStopped) {
+      return { status: 'stopped', reply, marks, verdict: null, error: null, rateLimited: r.rateLimited }
     }
     if (!r.ok) {
-      step.status = 'error'
       if (r.error) this.emit({ kind: 'agent', ...ids, event: { t: 'error', message: r.error } })
-      this.emit({ kind: 'step-end', ...ids, status: 'error', marks })
-      if (turn.req.mode === 'handoff')
-        this.emit({ kind: 'handoff', threadId: turn.req.threadId, turnId: turn.req.turnId, path: '', to: turn.req.handoffTo ?? step.profileId, ok: false, error: r.rateLimited ? 'rate_limited' : (r.error ?? t('chat.genFailed')) })
-      return this.end(turn, 'error')
+      return { status: 'error', reply, marks, verdict: null, error: r.error, rateLimited: r.rateLimited }
     }
 
-    step.status = 'done'
-    if (turn.req.mode === 'handoff') {
-      const to = turn.req.handoffTo ?? step.profileId
-      try {
-        const dir = join(turn.cwd, '.agentswitch', 'handoffs')
-        mkdirSync(dir, { recursive: true })
-        const file = join(dir, `${turn.req.turnId.replace(/[^\w-]/g, '')}.md`)
-        await writeFile(file, reply.trim() + '\n')
-        this.emit({ kind: 'handoff', threadId: turn.req.threadId, turnId: turn.req.turnId, path: file, to, ok: true })
-      } catch (e) {
-        this.emit({ kind: 'handoff', threadId: turn.req.threadId, turnId: turn.req.turnId, path: '', to, ok: false, error: String(e) })
-      }
-    }
     const verdict = step.review ? verdictOf(reply) : null
     if (step.review && !verdict) this.emit({ kind: 'agent', ...ids, event: { t: 'notice', message: t('main.noVerdict') } })
-    this.emit({ kind: 'step-end', ...ids, status: 'done', marks, verdict: verdict ?? undefined })
-
-    if (verdict?.status === 'REJECT') {
-      step.feedback = verdict.reason
-      const used = step.retry
-      if (used < turn.retryBudget) this.requeueRetry(turn, turn.idx, verdict.reason)
-      else {
-        const reason = t('main.rejectedN', { n: used + 1, reason: verdict.reason })
-        turn.paused = { reviewIdx: turn.idx, reason }
-        this.writeTask(turn)
-        this.emit({ kind: 'paused', threadId: turn.req.threadId, turnId: turn.req.turnId, reason })
-        return
-      }
-    }
-
-    if (step.allowDispatch) {
-      const items = dispatchOf(reply)
-        .map((d) => {
-          const id = this.dispatchable(turn, step.profileId).find((p) => p === d.account || getConfig(p).name === d.account)
-          // the sub-model the user asked for (@B(model)) unless the driver chose one
-          return id ? { id, model: d.model?.trim() || turn.named.find((r) => r.profileId === id)?.model || null, task: d.task.trim() } : null
-        })
-        .filter((x): x is { id: string; model: string | null; task: string } => !!x)
-        .slice(0, MAX_DISPATCH)
-      if (items.length) {
-        let at = turn.idx + 1
-        for (const d of items)
-          this.add(turn, { profileId: d.id, model: d.model, task: d.task, kind: 'dispatch', dispatchedBy: step.profileId, allowDispatch: false }, at++)
-        this.add(turn, { profileId: step.profileId, model: step.model, task: '', kind: 'summary', dispatchedBy: null, allowDispatch: false }, at)
-      }
-    }
-
-    this.writeTask(turn)
-    turn.idx++
-    void this.next(turn)
+    return { status: 'done', reply, marks, verdict, error: null, rateLimited: false }
   }
 
   /** Who a step may dispatch to: this turn's participants plus anyone the user @-named. */
   private dispatchable(turn: Turn, self: ProfileId): ProfileId[] {
     return [...new Set([...turn.req.participants, ...turn.named.map((r) => r.profileId)])].filter((p) => p !== self && hasProfile(p))
+  }
+
+  async stopAllAndWait(): Promise<void> {
+    await Promise.all([...this.turns.keys()].map((id) => this.stopAndWait(id)))
   }
 
   stopAll(): void {

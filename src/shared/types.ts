@@ -655,12 +655,50 @@ export interface HistoryThread {
 
 export type StepStatus = 'done' | 'error' | 'stopped'
 
+export type DispatchMode = 'serial' | 'parallel'
+export type DispatchAccess = 'read' | 'write'
+
+export interface DispatchConflictEntry {
+  path: string
+  reason: 'overlap' | 'external'
+  stepIds: string[]
+  accounts: string[]
+  savedCopies: Array<{ stepId: string; accountName: string; copyPath?: string; diffPath: string }>
+}
+
+export interface DispatchBatchMergeReport {
+  batchId: string
+  mode: DispatchMode
+  isolated: boolean
+  appliedFiles: string[]
+  conflicts: DispatchConflictEntry[]
+}
+
 export type ChatEvent =
   | { kind: 'turn-start'; threadId: string; turnId: string; cwd: string; archivedAttachments?: { from: string; to: string }[] }
-  | { kind: 'step-add'; threadId: string; turnId: string; stepId: string; profileId: ProfileId; name: string; profileKind: ProfileKind; model: string | null; dispatchedBy: { profileId: ProfileId; name: string; profileKind: ProfileKind } | null; retry: number; review: boolean; after: string | null }
-  | { kind: 'step-start'; threadId: string; turnId: string; stepId: string }
+  | {
+      kind: 'step-add'
+      threadId: string
+      turnId: string
+      stepId: string
+      profileId: ProfileId
+      name: string
+      profileKind: ProfileKind
+      model: string | null
+      dispatchedBy: { profileId: ProfileId; name: string; profileKind: ProfileKind } | null
+      retry: number
+      review: boolean
+      after: string | null
+      batchId?: string | null
+      batchMode?: DispatchMode | null
+      access?: DispatchAccess | null
+      files?: string[]
+      worktreeIsolated?: boolean
+    }
+  | { kind: 'step-start'; threadId: string; turnId: string; stepId: string; worktreeIsolated?: boolean }
   | { kind: 'agent'; threadId: string; turnId: string; stepId: string; event: AgentEvent }
   | { kind: 'step-end'; threadId: string; turnId: string; stepId: string; status: StepStatus; marks?: ReplyMarks; verdict?: { status: 'PASS' | 'REJECT'; reason: string } }
+  | { kind: 'batch-merge'; threadId: string; turnId: string; report: DispatchBatchMergeReport }
   | { kind: 'paused'; threadId: string; turnId: string; reason: string }
   /** Handoff document written (mode 'handoff', or exported from the transcript). */
   | { kind: 'handoff'; threadId: string; turnId: string; path: string; to: ProfileId; ok: boolean; error?: string }
@@ -751,6 +789,34 @@ export interface EnvPreview {
   shell: string
   args: string[]
   cwd: string
+}
+
+/** Main asks the renderer to persist pending chat state immediately (bounded by QUIT_FLUSH_TIMEOUT_MS). */
+export interface ChatFlushRequest {
+  requestId: string
+  reason: 'quit' | 'close' | 'update'
+}
+
+export interface ChatFlushAck {
+  requestId: string
+  /** false: the write failed (main treats it like a timeout and still proceeds after the dialog decision). */
+  ok: boolean
+}
+
+/** Upper bound the main process waits for a ChatFlushAck before continuing to quit. */
+export const QUIT_FLUSH_TIMEOUT_MS = 1500
+
+/** One detached CLI process group recorded in <userData>/active-procs.json (src/main/processRegistry.ts). */
+export interface ActiveProcEntry {
+  pid: number
+  pgid: number
+  /** null for pooled ACP processes that are not bound to one step. */
+  threadId: string | null
+  stepId: string | null
+  profileKind: ProfileKind
+  startedAt: number
+  /** Executable basename / trusted entry only (no args, prompts or secrets). Used to verify before killing. */
+  commandHint: string
 }
 
 export const IPC = {
@@ -879,8 +945,13 @@ export const IPC = {
   chatStoreSaveImportBatch: 'chat:save-import-batch',
   chatStoreSave: 'chat:storeSave',
   chatStoreFlush: 'chat:storeFlush',
+  /** main → renderer: flush pending chat writes now (before quit / close / update). Payload: ChatFlushRequest. */
+  chatFlushRequest: 'chat:flushRequest',
+  /** renderer → main: reply to chatFlushRequest. Payload: ChatFlushAck. */
+  chatFlushAck: 'chat:flushAck',
   chatSend: 'chat:send',
   chatStop: 'chat:stop',
+  chatStopStep: 'chat:stopStep',
   chatActive: 'chat:active',
   chatPermissionReply: 'chat:permissionReply',
   chatPendingPermissions: 'chat:pendingPermissions',

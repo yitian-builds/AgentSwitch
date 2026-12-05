@@ -2,7 +2,7 @@ import type { ActivityDetail, ChatEvent, PtyDataEvent } from '@shared/types'
 
 const MAX_CHARS = 32 * 1024
 
-/** Preserve event order within each session while retaining at most 16 pending chunks. */
+/** Preserve event order within each session/step while retaining at most 64 pending chunks. */
 export function createIpcBatch<T>(send: (event: T) => void, merge: (previous: T, next: T) => T | null, keyOf: (event: T) => string) {
   const pending = new Map<string, { event: T; timer: ReturnType<typeof setTimeout> }>()
   const flush = (key: string) => {
@@ -11,6 +11,12 @@ export function createIpcBatch<T>(send: (event: T) => void, merge: (previous: T,
     pending.delete(key)
     clearTimeout(item.timer)
     send(item.event)
+  }
+  const flushPrefix = (prefix: string) => {
+    const clean = prefix.endsWith(':') ? prefix.slice(0, -1) : prefix
+    for (const key of [...pending.keys()]) {
+      if (key === clean || key.startsWith(`${clean}:`)) flush(key)
+    }
   }
   const push = (event: T, batch = true) => {
     const key = keyOf(event)
@@ -28,12 +34,16 @@ export function createIpcBatch<T>(send: (event: T) => void, merge: (previous: T,
       }
       flush(key)
     }
-    if (pending.size >= 16) flush(pending.keys().next().value!)
+    if (pending.size >= 64) flush(pending.keys().next().value!)
     const timer = setTimeout(() => flush(key), 50)
     timer.unref()
     pending.set(key, { event, timer })
   }
-  return { push, flush }
+  return { push, flush, flushPrefix }
+}
+
+export function chatEventBatchKey(event: ChatEvent): string {
+  return 'stepId' in event && event.stepId ? `${event.threadId}:${event.stepId}` : event.threadId
 }
 
 export function mergePtyData(previous: PtyDataEvent, next: PtyDataEvent): PtyDataEvent | null {
