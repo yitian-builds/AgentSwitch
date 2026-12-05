@@ -1,4 +1,4 @@
-import type { Thread } from '@shared/chat'
+import type { ChatSearchHit, Thread } from '@shared/chat'
 
 export const SIDEBAR_THREAD_LIMIT = 5
 const COLLAPSED_PROJECTS_KEY = 'agentswitch.sidebar.collapsedProjects.v1'
@@ -11,21 +11,58 @@ interface SidebarGroupOptions {
   collapsedProjects: ReadonlySet<string>
   query: string
   bodyMatches?: ReadonlySet<string>
+  searchHits?: ReadonlyMap<string, ChatSearchHit>
+}
+
+function tokenizeQuery(query: string): string[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return []
+  return q.split(/\s+/).filter(Boolean)
+}
+
+function matchesTitleOrDir(title: string, dir: string, terms: readonly string[]): boolean {
+  if (!terms.length) return true
+  const lowerTitle = title.toLowerCase()
+  const lowerDir = dir.toLowerCase()
+  return terms.every((term) => lowerTitle.includes(term) || lowerDir.includes(term))
+}
+
+function compareThreadsWithSearch<T extends Pick<SidebarThread, 'id' | 'title' | 'updatedAt' | 'pinned'>>(
+  a: T,
+  b: T,
+  terms: readonly string[],
+  searchHits?: ReadonlyMap<string, ChatSearchHit>
+): number {
+  if (terms.length > 0) {
+    const aHit = searchHits?.get(a.id)
+    const bHit = searchHits?.get(b.id)
+    const aTitleAll = terms.every((t) => a.title.toLowerCase().includes(t))
+    const bTitleAll = terms.every((t) => b.title.toLowerCase().includes(t))
+    if (aTitleAll !== bTitleAll) return aTitleAll ? -1 : 1
+    const aTitleAny = aHit?.titleMatch ?? terms.some((t) => a.title.toLowerCase().includes(t))
+    const bTitleAny = bHit?.titleMatch ?? terms.some((t) => b.title.toLowerCase().includes(t))
+    if (aTitleAny !== bTitleAny) return aTitleAny ? -1 : 1
+    const aCount = aHit?.matchCount ?? 0
+    const bCount = bHit?.matchCount ?? 0
+    if (aCount !== bCount) return bCount - aCount
+  }
+  return Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt
 }
 
 export function getSidebarGroups<T extends SidebarThread>(
   threads: readonly T[],
-  { activeThreadId, expandedProjects, collapsedProjects, query, bodyMatches }: SidebarGroupOptions
+  { activeThreadId, expandedProjects, collapsedProjects, query, bodyMatches, searchHits }: SidebarGroupOptions
 ) {
   const q = query.trim().toLowerCase()
+  const terms = tokenizeQuery(q)
   const byProject = new Map<string, T[]>()
   const archivedThreads: T[] = []
 
   // The first thread encountered for each project sets its position in the sidebar.
-  for (const thread of [...threads].sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)) {
+  for (const thread of [...threads].sort((a, b) => compareThreadsWithSearch(a, b, terms, searchHits))) {
     if (thread.preview) continue
     const dir = thread.projectDir ?? ''
-    if (q && !thread.title.toLowerCase().includes(q) && !dir.toLowerCase().includes(q) && !bodyMatches?.has(thread.id)) continue
+    if (terms.length > 0 && !matchesTitleOrDir(thread.title, dir, terms) && !bodyMatches?.has(thread.id)) continue
     if (thread.archived) {
       archivedThreads.push(thread)
       continue
@@ -34,7 +71,11 @@ export function getSidebarGroups<T extends SidebarThread>(
     if (group) group.push(thread)
     else byProject.set(dir, [thread])
   }
-  archivedThreads.sort((a, b) => (b.archivedAt ?? b.updatedAt) - (a.archivedAt ?? a.updatedAt))
+  archivedThreads.sort((a, b) =>
+    terms.length > 0
+      ? compareThreadsWithSearch(a, b, terms, searchHits)
+      : (b.archivedAt ?? b.updatedAt) - (a.archivedAt ?? a.updatedAt)
+  )
 
   const groups = Array.from(byProject, ([dir, threads]) => {
     const collapsed = !q && collapsedProjects.has(dir)
@@ -54,16 +95,26 @@ export function getSidebarGroups<T extends SidebarThread>(
 }
 
 export function getTimeGroupedThreads<T extends Omit<SidebarThread, 'projectDir'>>(
-  threads: readonly T[], query: string, now: number, bodyMatches?: ReadonlySet<string>
+  threads: readonly T[],
+  query: string,
+  now: number,
+  bodyMatches?: ReadonlySet<string>,
+  searchHits?: ReadonlyMap<string, ChatSearchHit>
 ) {
   const q = query.trim().toLowerCase()
+  const terms = tokenizeQuery(q)
   const today = new Date(now)
   today.setHours(0, 0, 0, 0)
   const yesterday = new Date(today)
   yesterday.setDate(yesterday.getDate() - 1)
   const groups: Record<'today' | 'yesterday' | 'earlier', T[]> = { today: [], yesterday: [], earlier: [] }
-  const matching = threads.filter((thread) => !thread.archived && !thread.preview && (thread.title.toLowerCase().includes(q) || bodyMatches?.has(thread.id)))
-  matching.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt - a.updatedAt)
+  const matching = threads.filter(
+    (thread) =>
+      !thread.archived &&
+      !thread.preview &&
+      (matchesTitleOrDir(thread.title, '', terms) || bodyMatches?.has(thread.id))
+  )
+  matching.sort((a, b) => compareThreadsWithSearch(a, b, terms, searchHits))
   for (const thread of matching) {
     const group = thread.updatedAt >= today.getTime() ? 'today'
       : thread.updatedAt >= yesterday.getTime() ? 'yesterday' : 'earlier'

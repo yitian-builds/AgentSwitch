@@ -263,6 +263,30 @@ export interface OpenChats extends ChatState {
   migrationComplete: boolean
 }
 
+export interface ChatSearchBestMatch {
+  messageId: string
+  role: 'user' | 'assistant'
+  snippet: string
+  matchStart: number
+  matchEnd: number
+  timestamp: number
+}
+
+export interface ChatSearchHit {
+  chatId: string
+  title: string
+  titleMatch: boolean
+  matchCount: number
+  bestMatch?: ChatSearchBestMatch
+}
+
+export interface ChatSearchRequest {
+  query: string
+  limit?: number
+  projectDir?: string | null
+  projectId?: string | null
+}
+
 export function storedThread({ history: _history, historyState: _historyState, messageCount: _messageCount, ...thread }: Thread): StoredThread {
   return thread
 }

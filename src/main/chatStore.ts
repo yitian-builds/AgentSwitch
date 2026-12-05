@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { lstat, mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises'
+import { ChatSearchIndex } from './chatSearchIndex'
 import { chatMetadata } from './chatSummary'
 import { limitConcurrency } from './ioLimit'
 import { join } from 'node:path'
-import { storedThread, type ChatChanges, type ChatIndex, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread } from '@shared/chat'
+import { storedThread, type ChatChanges, type ChatIndex, type ChatSearchHit, type ChatSearchRequest, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread } from '@shared/chat'
 
 const INDEX = 'index.json'
 const BACKUP = 'legacy-localstorage-backup.json'
@@ -275,6 +276,7 @@ export class ChatStore {
   private legacyDeleted = new Set<string>()
   private selection: ChatIndex = { activeId: null, order: [] }
   private summaries = new Map<string, IndexedChat>()
+  private searchIndex = new ChatSearchIndex()
   private pending: Promise<unknown> = Promise.resolve()
 
   constructor(userData: string) {
@@ -319,6 +321,7 @@ export class ChatStore {
               typeof old.summary.messageCount === 'number' && old.summary.messages?.length === 0) {
             threads.set(old.summary.id, old.summary)
             summaries.set(old.summary.id, old)
+            this.searchIndex.updateMetadata(old.summary, name, info.mtimeMs, info.size)
             return
           }
           const metadata = full ? null : await chatMetadata(createReadStream(path, { encoding: 'utf8' }) as AsyncIterable<string>)
@@ -328,6 +331,11 @@ export class ChatStore {
           const summary = summarize(thread, metadata?.messageCount)
           summaries.set(thread.id, { file: name, bytes: info.size, mtime: info.mtimeMs, summary })
           threads.set(thread.id, full ? thread : summary)
+          if (full || !metadata) {
+            this.searchIndex.indexThread(thread, name, info.mtimeMs, info.size)
+          } else {
+            this.searchIndex.updateMetadata(summary, name, info.mtimeMs, info.size)
+          }
         } catch {
           console.warn('[chatStore] skipping unreadable chat file', name)
         }
@@ -390,8 +398,10 @@ export class ChatStore {
     return chatIo(async () => {
       const name = threadFile(id)
       const path = join(this.dir, name)
-      if (!(await optional(lstat(path)))?.isFile()) return null
+      const info = await optional(lstat(path))
+      if (!info?.isFile()) return null
       const thread = await optional(readThreadAsync(path, name))
+      if (thread) this.searchIndex.indexThread(thread, name, info.mtimeMs, info.size)
       return thread && !full ? projectThread(thread) : thread
     })
   }
@@ -422,9 +432,10 @@ export class ChatStore {
   }
 
   async search(query: string, isCurrent: () => boolean): Promise<string[]> {
-    const terms = query.toLowerCase().trim().split(/\s+/)
+    const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
+    if (!terms.length) return []
     const hits: string[] = []
-    for (const { summary } of this.summaries.values()) {
+    for (const { file, bytes, mtime, summary } of this.summaries.values()) {
       if (!isCurrent()) break
       const title = summary.title.toLowerCase()
       const missing = terms.filter((term) => !title.includes(term))
@@ -432,14 +443,24 @@ export class ChatStore {
         hits.push(summary.id)
         continue
       }
-      const thread = await this.loadThread(summary.id, true).catch(() => null)
-      if (!isCurrent()) break
-      if (!thread) continue
-      const texts = thread.messages.map((message) =>
-        (message.role === 'user' ? message.text : message.role === 'assistant' ? message.content : '').toLowerCase())
-      if (missing.every((term) => texts.some((body) => body.includes(term)))) hits.push(summary.id)
+      let indexed = this.searchIndex.getEntry(summary.id)
+      if (!indexed || indexed.mtimeMs !== mtime || indexed.bytes !== bytes) {
+        const thread = await this.loadThread(summary.id, true).catch(() => null)
+        if (!isCurrent()) break
+        if (!thread) continue
+        this.searchIndex.indexThread(thread, file, mtime, bytes)
+        indexed = this.searchIndex.getEntry(summary.id)
+      }
+      if (!indexed) continue
+      if (missing.every((term) => indexed.messages.some((msg) => msg.lowerText.includes(term)))) hits.push(summary.id)
     }
     return hits
+  }
+
+  async searchMessages(request: ChatSearchRequest | string, isCurrent: () => boolean = () => true): Promise<ChatSearchHit[]> {
+    await this.searchIndex.syncWithDisk(this.dir, this.summaries)
+    if (!isCurrent()) return []
+    return this.searchIndex.search(request, isCurrent)
   }
 
   private valid(session: unknown, revision: unknown): revision is number {
@@ -452,21 +473,42 @@ export class ChatStore {
     if (revision <= this.revision) return true
     try {
       mkdirSync(this.dir, { recursive: true })
+      const flushedThreads: { thread: StoredThread; file: string }[] = []
       for (const thread of changes.upserts) {
-        if (!thread.preview) atomicWrite(join(this.dir, threadFile(thread.id)), JSON.stringify(storedThread(thread)))
+        if (!thread.preview) {
+          const name = threadFile(thread.id)
+          const stored = storedThread(thread)
+          atomicWrite(join(this.dir, name), JSON.stringify(stored))
+          flushedThreads.push({ thread: stored, file: name })
+        }
       }
       for (const patch of changes.patches ?? []) {
         const name = threadFile(patch.fields.id)
         const path = join(this.dir, name)
         const prior = fileExists(path) ? readThread(path, name) : null
         if (!prior) throw new Error('Cannot apply a chat patch without its original file')
-        atomicWrite(path, JSON.stringify(mergePatch(prior, patch)))
+        const merged = mergePatch(prior, patch)
+        atomicWrite(path, JSON.stringify(merged))
+        flushedThreads.push({ thread: merged, file: name })
       }
       if (this.migrationPending && changes.deletes.length) {
         const deleted = new Set([...this.legacyDeleted, ...changes.deletes])
         atomicWrite(join(this.dir, INDEX), this.serializeIndex(changes.index ?? this.selection, this.summaries, deleted))
       }
-      this.publish([], changes, [])
+      const summaries: IndexedChat[] = flushedThreads.map(({ thread, file }) => {
+        try {
+          const st = lstatSync(join(this.dir, file))
+          return { file, bytes: st.size, mtime: st.mtimeMs, summary: summarize(thread) }
+        } catch {
+          return { file, bytes: 0, mtime: Date.now(), summary: summarize(thread) }
+        }
+      })
+      const indexedThreads = flushedThreads.map((item, idx) => ({
+        ...item,
+        bytes: summaries[idx].bytes,
+        mtime: summaries[idx].mtime
+      }))
+      this.publish([], changes, summaries, indexedThreads)
       atomicWrite(join(this.dir, INDEX), this.serializeIndex(this.selection))
       // Changed files will be re-indexed on the next open via the file fingerprint.
       this.revision = revision
@@ -490,6 +532,7 @@ export class ChatStore {
       if (revision <= this.revision) return true
       const staged: { temp: string; target: string }[] = []
       const summaries: IndexedChat[] = []
+      const stagedThreads: { thread: StoredThread; file: string; bytes: number; mtime: number }[] = []
       const stage = async (thread: StoredThread) => {
         if (thread.preview) return
         const file = threadFile(thread.id)
@@ -498,6 +541,7 @@ export class ChatStore {
         staged.push({ temp, target })
         const { size, mtimeMs } = await lstat(temp)
         summaries.push({ file, bytes: size, mtime: mtimeMs, summary: summarize(thread) })
+        stagedThreads.push({ thread, file, bytes: size, mtime: mtimeMs })
       }
       try {
         await mkdir(this.dir, { recursive: true })
@@ -522,7 +566,7 @@ export class ChatStore {
           if (revision <= this.revision) return true
           // Publish only after the last async step. Close/reload can never interleave a newer flush with these renames.
           if (this.migrationPending && changes.deletes.length) renameSync(indexTemp, indexPath)
-          this.publish(staged, changes, summaries)
+          this.publish(staged, changes, summaries, stagedThreads)
           if (!(this.migrationPending && changes.deletes.length)) renameSync(indexTemp, indexPath)
           this.revision = revision
           return true
@@ -535,14 +579,21 @@ export class ChatStore {
     })
   }
 
-  private publish(staged: { temp: string; target: string }[], changes: ChatChanges, summaries: IndexedChat[]): void {
+  private publish(
+    staged: { temp: string; target: string }[],
+    changes: ChatChanges,
+    summaries: IndexedChat[],
+    stagedThreads: { thread: StoredThread; file: string; bytes: number; mtime: number }[] = []
+  ): void {
     if (this.migrationPending) for (const id of changes.deletes) this.legacyDeleted.add(id)
     for (const { temp, target } of staged) renameSync(temp, target)
     for (const id of changes.deletes) {
       rmSync(join(this.dir, threadFile(id)), { force: true })
       this.summaries.delete(id)
+      this.searchIndex.removeThread(id)
     }
     for (const entry of summaries) this.summaries.set(entry.summary.id, entry)
+    for (const item of stagedThreads) this.searchIndex.indexThread(item.thread, item.file, item.mtime, item.bytes)
     if (changes.index) this.selection = changes.index
   }
 

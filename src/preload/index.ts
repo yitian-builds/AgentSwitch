@@ -4,7 +4,7 @@ import { gunzip } from 'node:zlib'
 import type { AppInstallRestriction, AppUpdateState } from '@shared/appUpdate'
 import type { CheckpointChoice, CheckpointResult, RewindCheckResult, RewindExecuteResult, TurnCheckpoint } from '@shared/checkpoints'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
-import type { ChatBodyPage, ChatChanges, OpenChats, StoredThread } from '@shared/chat'
+import type { ChatBodyPage, ChatChanges, ChatSearchHit, ChatSearchRequest, OpenChats, StoredThread } from '@shared/chat'
 import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceCacheSnapshot, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
 import type { CommitImportRequest, CommitImportResult, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
@@ -167,6 +167,8 @@ const api = {
     otherPayload: (id: string, messageId: string, index: number): Promise<string | null> =>
       ipcRenderer.invoke(IPC.chatLoadActivityDetail, id, messageId, index, 'other'),
     search: (query: string): Promise<string[]> => ipcRenderer.invoke(IPC.chatSearch, query),
+    searchMessages: (req: ChatSearchRequest | string): Promise<ChatSearchHit[]> =>
+      ipcRenderer.invoke(IPC.chatSearchMessages, typeof req === 'string' ? { query: req } : req),
     saveImportBatch: (session: number, revision: number, changes: ChatChanges): Promise<boolean> =>
       ipcRenderer.invoke(IPC.chatStoreSaveImportBatch, session, revision, changes),
     save: (session: number, revision: number, changes: ChatChanges): Promise<boolean> =>
@@ -210,6 +212,8 @@ const api = {
   },
   history: {
     list: (force = false): Promise<HistoryEntry[]> => ipcRenderer.invoke(IPC.historyList, force),
+    search: (req: ChatSearchRequest | string): Promise<ChatSearchHit[]> =>
+      ipcRenderer.invoke(IPC.historySearch, typeof req === 'string' ? { query: req } : req),
     open: (key: string): Promise<HistoryThread & { cwdExists: boolean }> => ipcRenderer.invoke(IPC.historyOpen, key),
     /** Links an AgentSwitch thread to the native session so the same account resumes it. */
     import: (threadId: string, profileId: ProfileId, nativeId: string): Promise<void> => ipcRenderer.invoke(IPC.historyImport, threadId, profileId, nativeId),

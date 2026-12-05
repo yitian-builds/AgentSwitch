@@ -965,8 +965,29 @@ label {
   animation: turn-jump-flash 820ms ease-out forwards;
 }
 
+@keyframes search-hit-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--accent) 16%, transparent);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  35% {
+    background-color: color-mix(in srgb, var(--accent) 13%, transparent);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 13%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+.search-hit-flash {
+  border-radius: 14px;
+  animation: search-hit-flash 1800ms ease-out forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .turn-jump-flash {
+  .turn-jump-flash,
+  .search-hit-flash {
     animation: none;
     background-color: color-mix(in srgb, var(--accent) 10%, transparent);
   }

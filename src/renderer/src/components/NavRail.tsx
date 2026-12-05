@@ -1,9 +1,11 @@
 import { usePopoverLayer } from './common'
 import { memo, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import type { ChatSearchHit } from '@shared/chat'
 import type { HistoryEntry, HistoryThread, ProfileKind } from '@shared/types'
 import { useAppActions, useAppData, useAppDrawer, useAppLayout, useAppOverlays } from '../state/AppContext'
 import { activeThread, archiveThread, chatMarkdown, clearUnread, deleteThread, ensureThreadLoaded, importedThreadOf, isThreadBusy, openHistory, renameThread, selectThread, stop, togglePin, unarchiveThread, useChat, type Thread } from '../state/chat'
+import { SearchRequestTracker, splitHighlightSegments } from '../lib/chatSearchUi'
 import { TRAFFIC_LIGHT_SAFE_LEFT_PX } from '../lib/editorLayout'
 import { useEscape } from '../lib/escStack'
 import { clampMenuPosition } from '../lib/floatingPosition'
@@ -27,6 +29,8 @@ const SIDEBAR_KEY = 'agentswitch.sidebar.width'
 const SIDEBAR_DEFAULT = 248
 const SIDEBAR_MIN = 220
 const SIDEBAR_MAX = 420
+const SEARCH_DEBOUNCE_MS = 160
+const SEARCH_SPINNER_DELAY_MS = 200
 const clampWidth = (w: number) => Math.round(Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, w)))
 
 const baseName = (p: string) => p.split('/').filter(Boolean).pop() ?? p
@@ -39,6 +43,37 @@ function ListTime({ ts }: { ts: number }) {
 
   return <time className="tabular-nums" dateTime={new Date(ts).toISOString()} title={title}>{listTime(ts)}</time>
 }
+
+const SearchHighlightedText = memo(function SearchHighlightedText({
+  text,
+  query,
+  explicitRange
+}: {
+  text: string
+  query: string
+  explicitRange?: { matchStart: number; matchEnd: number } | null
+}) {
+  const segments = useMemo(
+    () => splitHighlightSegments(text, query, explicitRange),
+    [text, query, explicitRange?.matchStart, explicitRange?.matchEnd]
+  )
+  return (
+    <>
+      {segments.map((seg, idx) =>
+        seg.highlighted ? (
+          <mark
+            key={idx}
+            className="rounded-[3px] bg-accent/18 px-0.5 font-semibold text-ink"
+          >
+            {seg.text}
+          </mark>
+        ) : (
+          <span key={idx}>{seg.text}</span>
+        )
+      )}
+    </>
+  )
+})
 
 export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTrafficLightSafeArea }: {
   chatsAvailable: boolean
@@ -63,18 +98,65 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
   const [searchOpen, setSearchOpen] = useState(false)
   const searchToggle = useRef<HTMLButtonElement>(null)
   const q = query.trim().toLowerCase()
-  const [bodySearch, setBodySearch] = useState<{ query: string; ids: Set<string> } | null>(null)
+  const searchTrackerRef = useRef(new SearchRequestTracker())
+  const [threadSearchState, setThreadSearchState] = useState<{
+    query: string
+    ids: Set<string>
+    hitsById: Map<string, ChatSearchHit>
+  } | null>(null)
+  const [searchBusy, setSearchBusy] = useState(false)
+
   useEffect(() => {
-    if (tab !== 'threads' || q.length < 2) return
-    let current = true
-    const timer = window.setTimeout(() => {
-      void window.agentswitch.chat.search(q).then((ids) => {
-        if (current) setBodySearch({ query: q, ids: new Set(ids) })
-      }).catch(() => {})
-    }, 300)
-    return () => { current = false; window.clearTimeout(timer) }
-  }, [q, tab])
-  const bodyMatches = bodySearch?.query === q ? bodySearch.ids : undefined
+    if (tab !== 'threads' || !q) {
+      searchTrackerRef.current.invalidate()
+      setSearchBusy(false)
+      return
+    }
+    const requestId = searchTrackerRef.current.next()
+    let slowTimer: number | null = null
+    const debounceTimer = window.setTimeout(() => {
+      slowTimer = window.setTimeout(() => {
+        if (searchTrackerRef.current.isCurrent(requestId)) setSearchBusy(true)
+      }, SEARCH_SPINNER_DELAY_MS)
+      const searchPromise =
+        typeof window.agentswitch.chat.searchMessages === 'function'
+          ? window.agentswitch.chat.searchMessages({ query: q, limit: 50 })
+          : window.agentswitch.chat.search(q).then((ids) =>
+              ids.map((chatId): ChatSearchHit => ({
+                chatId,
+                title: '',
+                titleMatch: false,
+                matchCount: 1
+              }))
+            )
+      void searchPromise
+        .then((hits) => {
+          if (!searchTrackerRef.current.isCurrent(requestId)) return
+          if (slowTimer !== null) window.clearTimeout(slowTimer)
+          setSearchBusy(false)
+          const ids = new Set<string>()
+          const hitsById = new Map<string, ChatSearchHit>()
+          for (const hit of hits) {
+            ids.add(hit.chatId)
+            hitsById.set(hit.chatId, hit)
+          }
+          setThreadSearchState({ query: q, ids, hitsById })
+        })
+        .catch(() => {
+          if (!searchTrackerRef.current.isCurrent(requestId)) return
+          if (slowTimer !== null) window.clearTimeout(slowTimer)
+          setSearchBusy(false)
+        })
+    }, SEARCH_DEBOUNCE_MS)
+
+    return () => {
+      window.clearTimeout(debounceTimer)
+      if (slowTimer !== null) window.clearTimeout(slowTimer)
+    }
+  }, [q, tab, chat.threads.length])
+
+  const bodyMatches = threadSearchState?.query === q ? threadSearchState.ids : undefined
+  const searchHitsById = threadSearchState?.query === q ? threadSearchState.hitsById : undefined
   const search = useRef<HTMLInputElement>(null)
   // The native menu can reveal the search field even when it is currently unmounted.
   useEffect(() => {
@@ -100,10 +182,21 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
   const [collapsedProjects, setCollapsedProjects] = useState(loadCollapsedProjects)
 
   const { groups, archivedThreads } = useMemo(
-    () => getSidebarGroups(chat.threads, { activeThreadId: chat.activeId, expandedProjects, collapsedProjects, query: q, bodyMatches }),
-    [chat.threads, chat.activeId, expandedProjects, collapsedProjects, q, bodyMatches]
+    () =>
+      getSidebarGroups(chat.threads, {
+        activeThreadId: chat.activeId,
+        expandedProjects,
+        collapsedProjects,
+        query: q,
+        bodyMatches,
+        searchHits: searchHitsById
+      }),
+    [chat.threads, chat.activeId, expandedProjects, collapsedProjects, q, bodyMatches, searchHitsById]
   )
-  const timeGroups = useMemo(() => developer ? null : getTimeGroupedThreads(chat.threads, q, Date.now(), bodyMatches), [developer, chat.threads, q, bodyMatches])
+  const timeGroups = useMemo(
+    () => (developer ? null : getTimeGroupedThreads(chat.threads, q, Date.now(), bodyMatches, searchHitsById)),
+    [developer, chat.threads, q, bodyMatches, searchHitsById]
+  )
   const showArchived = archivedOpen || (!!q && archivedThreads.length > 0) || !!current?.archived
 
   const setProjectCollapsed = (dir: string, collapsed: boolean) => {
@@ -143,10 +236,10 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
     })
     if (r?.failed.length) toast({ kind: 'warn', title: t('del.trashFailed', { n: r.failed.length }) })
     else if (r?.trashed.length) toast({ kind: 'success', title: t('del.trashed', { n: r.trashed.length }) })
-  }, [confirm, toast])
+  }, [confirm, toast, deleteMessage, developer])
 
-  const openThread = useCallback((id: string) => {
-    selectThread(id)
+  const openThread = useCallback((id: string, targetMessageId?: string) => {
+    selectThread(id, targetMessageId)
     navigate('workbench')
   }, [navigate])
   const renderThread = (th: Thread) => (
@@ -154,6 +247,8 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
       key={th.id}
       t={th}
       active={th.id === current?.id}
+      searchQuery={q}
+      searchHit={q ? searchHitsById?.get(th.id) : undefined}
       onOpen={openThread}
       onDelete={remove}
       onNewHere={start}
@@ -228,7 +323,8 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
 
       {chatsAvailable && searchOpen && (
         <div className="no-drag px-3 pb-2">
-          <div className="flex h-7 items-center gap-1.5 rounded-md bg-(--as-hover-bg) px-2 text-ink-3 focus-within:ring-1 focus-within:ring-accent">
+          <div className="flex h-7 items-center gap-1.5 rounded-md border border-editor-hairline bg-fill px-2 text-ink-3 transition-colors focus-within:border-(--as-border-strong)">
+            <IconSearch size={12.5} className="shrink-0 text-ink-3" aria-hidden />
             <input
               ref={search}
               value={query}
@@ -236,14 +332,26 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
               onKeyDown={(e) => {
                 if (e.key !== 'Escape') return
                 e.stopPropagation()
-                closeSearch()
+                if (query) {
+                  setQuery('')
+                  search.current?.focus()
+                } else {
+                  closeSearch()
+                }
               }}
               placeholder={t(developer && tab === 'history' ? 'nav.searchHistory' : 'nav.searchThreads')}
               aria-label={t(developer && tab === 'history' ? 'nav.searchHistory' : 'nav.searchThreads')}
               className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-3"
             />
+            {searchBusy && <Spinner size={11} className="shrink-0 text-ink-3" aria-label={t('nav.searching')} />}
             {query && (
-              <button type="button" onClick={() => { setQuery(''); search.current?.focus() }} className="rounded p-0.5 hover:bg-(--as-hover-bg)" title={t('common.clear')}>
+              <button
+                type="button"
+                onClick={() => { setQuery(''); search.current?.focus() }}
+                className="rounded p-0.5 text-ink-3 transition-colors hover:bg-(--as-hover-bg) hover:text-ink"
+                title={t('common.clear')}
+                aria-label={t('common.clear')}
+              >
                 <IconX size={11} />
               </button>
             )}
@@ -260,11 +368,13 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
       )}
 
       {!chatsAvailable ? <div className="flex-1" /> : developer && tab === 'history' ? (
-        <HistoryList query={q} />
+        <HistoryList query={q} onSearchBusyChange={setSearchBusy} />
       ) : (
       <div className="no-drag min-h-0 flex-1 overflow-y-auto px-3 pb-3">
         {(timeGroups ? Object.values(timeGroups).every((threads) => threads.length === 0) : groups.length === 0) && archivedThreads.length === 0 && (
-          <div className="px-3 pt-6 text-center text-[13px] leading-relaxed text-ink-3">{q ? t('nav.noMatchThreads') : t('nav.noThreads')}</div>
+          <div className="px-3 pt-6 text-center text-[13px] leading-relaxed text-ink-3">
+            {q ? (searchBusy ? t('nav.searching') : t('nav.noMatchThreads')) : t('nav.noThreads')}
+          </div>
         )}
         {timeGroups ? (['today', 'yesterday', 'earlier'] as const).flatMap((period) => timeGroups[period].length ? [
           <h2 key={`period-${period}`} className="mt-3 mb-1 px-2.5 text-[11px] font-medium text-ink-3 first:mt-1">{t(`nav.period.${period}`)}</h2>,
@@ -390,7 +500,7 @@ function historyMarkdown(title: string, h: HistoryThread, agentName: string): st
 
 const errText = (err: unknown) => String(err instanceof Error ? err.message : err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
-function HistoryList({ query }: { query: string }) {
+function HistoryList({ query, onSearchBusyChange }: { query: string; onSearchBusyChange?: (busy: boolean) => void }) {
   const developer = useSettings().uiMode === 'developer'
   const { profiles, byId } = useAppData()
   const { navigate, toast, confirm } = useAppActions()
@@ -401,6 +511,12 @@ function HistoryList({ query }: { query: string }) {
   const [loading, setLoading] = useState(false)
   const [opening, setOpening] = useState<string | null>(null)
   const [meta, setMeta] = useState<HistoryMeta>(loadHistoryMeta)
+  const historyTrackerRef = useRef(new SearchRequestTracker())
+  const [historySearchState, setHistorySearchState] = useState<{
+    query: string
+    hitsByKey: Map<string, ChatSearchHit>
+  } | null>(null)
+
   const patchMeta = (key: string, patch: { title?: string; pinned?: boolean }) =>
     setMeta((m) => {
       const v = { ...m[key], ...patch }
@@ -428,29 +544,91 @@ function HistoryList({ query }: { query: string }) {
     void load(false)
   }, [load])
 
+  useEffect(() => {
+    if (!query || typeof window.agentswitch.history.search !== 'function') {
+      historyTrackerRef.current.invalidate()
+      onSearchBusyChange?.(false)
+      return
+    }
+    const requestId = historyTrackerRef.current.next()
+    let slowTimer: number | null = null
+    const debounceTimer = window.setTimeout(() => {
+      slowTimer = window.setTimeout(() => {
+        if (historyTrackerRef.current.isCurrent(requestId)) onSearchBusyChange?.(true)
+      }, SEARCH_SPINNER_DELAY_MS)
+      void window.agentswitch.history
+        .search({ query, limit: 50 })
+        .then((hits) => {
+          if (!historyTrackerRef.current.isCurrent(requestId)) return
+          if (slowTimer !== null) window.clearTimeout(slowTimer)
+          onSearchBusyChange?.(false)
+          const hitsByKey = new Map<string, ChatSearchHit>()
+          for (const hit of hits) hitsByKey.set(hit.chatId, hit)
+          setHistorySearchState({ query, hitsByKey })
+        })
+        .catch(() => {
+          if (!historyTrackerRef.current.isCurrent(requestId)) return
+          if (slowTimer !== null) window.clearTimeout(slowTimer)
+          onSearchBusyChange?.(false)
+        })
+    }, SEARCH_DEBOUNCE_MS)
+
+    return () => {
+      window.clearTimeout(debounceTimer)
+      if (slowTimer !== null) window.clearTimeout(slowTimer)
+    }
+  }, [query, onSearchBusyChange])
+
+  const hitsByKey = historySearchState?.query === query ? historySearchState.hitsByKey : undefined
   const titleOf = (e: HistoryEntry) => meta[e.key]?.title ?? e.title
 
   const groups = useMemo(() => {
     const map = new Map<string, HistoryEntry[]>()
+    const terms = query ? query.split(/\s+/).filter(Boolean) : []
     // pinned sessions lead their project group (and bring the group up with them)
-    const sorted = [...(items ?? [])].sort((a, b) => Number(!!meta[b.key]?.pinned) - Number(!!meta[a.key]?.pinned))
+    const sorted = [...(items ?? [])].sort((a, b) => {
+      if (terms.length > 0) {
+        const aTitle = (meta[a.key]?.title ?? a.title).toLowerCase()
+        const bTitle = (meta[b.key]?.title ?? b.title).toLowerCase()
+        const aAll = terms.every((t) => aTitle.includes(t))
+        const bAll = terms.every((t) => bTitle.includes(t))
+        if (aAll !== bAll) return aAll ? -1 : 1
+        const aCount = hitsByKey?.get(a.key)?.matchCount ?? 0
+        const bCount = hitsByKey?.get(b.key)?.matchCount ?? 0
+        if (aCount !== bCount) return bCount - aCount
+      }
+      return Number(!!meta[b.key]?.pinned) - Number(!!meta[a.key]?.pinned) || b.updatedAt - a.updatedAt
+    })
     for (const e of sorted) {
       if (!byId(e.profileId)) continue
       const title = meta[e.key]?.title ?? e.title
-      if (query && !title.toLowerCase().includes(query) && !e.title.toLowerCase().includes(query) && !(e.cwd ?? '').toLowerCase().includes(query)) continue
+      if (terms.length > 0) {
+        const lowerTitle = title.toLowerCase()
+        const lowerRawTitle = e.title.toLowerCase()
+        const lowerCwd = (e.cwd ?? '').toLowerCase()
+        const titleOrDirMatched = terms.every(
+          (term) => lowerTitle.includes(term) || lowerRawTitle.includes(term) || lowerCwd.includes(term)
+        )
+        if (!titleOrDirMatched && !hitsByKey?.has(e.key)) continue
+      }
       const k = e.cwd ?? ''
       map.set(k, [...(map.get(k) ?? []), e])
     }
     return [...map.entries()]
-  }, [items, query, byId, meta])
+  }, [items, query, byId, meta, hitsByKey])
 
-  const open = async (e: HistoryEntry) => {
+  const open = async (e: HistoryEntry, targetMessageId?: string) => {
     const p = byId(e.profileId)
     if (!p || opening) return
     setOpening(e.key)
     try {
       const fresh = !importedThreadOf(e.key)
-      const id = await openHistory(e, { profileId: p.id, name: p.name, kind: p.kind, model: null }, profiles.filter(isSignedIn).map((x) => x.id))
+      const id = await openHistory(
+        e,
+        { profileId: p.id, name: p.name, kind: p.kind, model: null },
+        profiles.filter(isSignedIn).map((x) => x.id),
+        targetMessageId
+      )
       const alias = meta[e.key]?.title
       if (fresh && alias) renameThread(id, alias)
       navigate('workbench')
@@ -504,12 +682,12 @@ function HistoryList({ query }: { query: string }) {
   return (
     <div className="no-drag min-h-0 flex-1 overflow-y-auto px-3 pb-3">
       <div className="flex h-7 items-center justify-between px-2.5 text-[12px] text-ink-3">
-        <span>{items ? t('hist.count', { n: items.length }) : t('hist.scanning')}</span>
+        <span className="tabular-nums">{items ? t('hist.count', { n: items.length }) : t('hist.scanning')}</span>
         <button onClick={() => void load(true)} className="flex items-center gap-1 rounded px-1 hover:bg-black/[0.05] hover:text-ink-2" title={t('hist.rescan')}>
           {loading ? <Spinner size={12} /> : <IconRefresh size={12} />}
         </button>
       </div>
-      {items && groups.length === 0 && <div className="px-3 pt-6 text-center text-[13.5px] text-ink-3">{query ? t('hist.noMatch') : t('hist.none')}</div>}
+      {items && groups.length === 0 && <div className="px-3 pt-6 text-center text-[13px] leading-relaxed text-ink-3">{query ? t('nav.noMatchThreads') : t('hist.none')}</div>}
       {groups.map(([dir, list]) => (
         <div key={dir || '_'} className="mb-3.5">
           <div className="group flex h-8 items-center gap-2 pr-1 pl-2.5 text-[13.5px] font-semibold text-ink-2" title={developer ? dir || t('hist.unknownProject') : undefined}>
@@ -527,6 +705,7 @@ function HistoryList({ query }: { query: string }) {
           </div>
           {list.map((e) => {
             const linked = importedThreadOf(e.key)
+            const hit = query ? hitsByKey?.get(e.key) : undefined
             return (
               <HistoryRow
                 key={e.key}
@@ -535,7 +714,9 @@ function HistoryList({ query }: { query: string }) {
                 pinned={!!meta[e.key]?.pinned}
                 active={!!linked && linked.id === current?.id}
                 opening={opening === e.key}
-                onOpen={() => void open(e)}
+                searchQuery={query}
+                searchHit={hit}
+                onOpen={() => void open(e, hit?.bestMatch?.messageId)}
                 onRename={(name) => rename(e, name)}
                 onPin={() => patchMeta(e.key, { pinned: !meta[e.key]?.pinned })}
                 onCopyChat={() => void copyChat(e)}
@@ -556,6 +737,8 @@ function HistoryRow(props: {
   pinned: boolean
   active: boolean
   opening: boolean
+  searchQuery?: string
+  searchHit?: ChatSearchHit
   onOpen: () => void
   onRename: (name: string) => void
   onPin: () => void
@@ -563,7 +746,7 @@ function HistoryRow(props: {
   onNewHere: () => void
   onDelete: () => void
 }) {
-  const { e, title, pinned, active, opening } = props
+  const { e, title, pinned, active, opening, searchQuery = '', searchHit } = props
   const developer = useSettings().uiMode === 'developer'
   const { byId } = useAppData()
   const { toast } = useAppActions()
@@ -584,6 +767,8 @@ function HistoryRow(props: {
     void window.agentswitch.sys.copy(text)
     toast({ kind: 'success', title: t('common.copied') })
   }
+  const bestMatch = searchQuery ? searchHit?.bestMatch : undefined
+  const matchCount = searchQuery ? (searchHit?.matchCount ?? 0) : 0
 
   return (
     <div
@@ -614,19 +799,39 @@ function HistoryRow(props: {
           onClick={props.onOpen}
           onDoubleClick={() => setEditing(true)}
           title={`${title}\n${p.name} · ${formatFullLocalTime(e.updatedAt)}${developer && e.cwd ? `\n${e.cwd}` : ''}`}
-          className={`flex h-[50px] w-full items-center gap-2.5 rounded-lg pr-8 pl-2.5 text-left transition-colors ${active ? 'bg-black/[0.07]' : 'hover:bg-black/[0.035]'}`}
+          className={`flex w-full items-center gap-2.5 rounded-lg pr-8 pl-2.5 text-left transition-colors ${bestMatch ? 'min-h-[54px] py-1.5' : 'h-[50px]'} ${active ? 'bg-(--as-active-bg)' : 'hover:bg-(--as-hover-bg)'}`}
         >
           <KindAvatar kind={e.kind} size={18} />
           <span className="flex min-w-0 flex-1 flex-col">
             <span className={`flex items-center gap-1 text-[14px] leading-[20px] ${active ? 'font-medium text-ink' : 'text-ink/85'}`}>
               {pinned && <IconPin size={12} className="shrink-0 text-ink-3" aria-label={t('nav.pinned')} />}
-              <span className="truncate">{title}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {searchQuery ? <SearchHighlightedText text={title} query={searchQuery} /> : title}
+              </span>
+              {matchCount > 0 && (
+                <span className="ml-1 shrink-0 rounded bg-fill px-1.5 py-px text-[10.5px] leading-4 font-normal text-ink-3 tabular-nums">
+                  {t('nav.searchMatchCount', { n: matchCount })}
+                </span>
+              )}
             </span>
-            <span className="flex items-center gap-1 truncate text-[12px] leading-[17px] text-ink-3">
-              {(opening || busy) && <Spinner size={11} className="text-accent" />}
-              <span className="min-w-0 truncate"><ListTime ts={e.updatedAt} /> · {p.name}</span>
-              {linked && !linked.preview && <span className="text-accent">{t('hist.continued')}</span>}
-            </span>
+            {bestMatch ? (
+              <span className="mt-0.5 line-clamp-2 text-[11.5px] leading-[16px] break-words text-ink-3">
+                <span className="mr-1 font-medium text-ink-2">
+                  {bestMatch.role === 'user' ? t('nav.searchRoleYou') : t('nav.searchRoleAi')}
+                </span>
+                <SearchHighlightedText
+                  text={bestMatch.snippet}
+                  query={searchQuery}
+                  explicitRange={bestMatch}
+                />
+              </span>
+            ) : (
+              <span className="flex items-center gap-1 truncate text-[12px] leading-[17px] text-ink-3">
+                {(opening || busy) && <Spinner size={11} className="text-accent" />}
+                <span className="min-w-0 truncate"><ListTime ts={e.updatedAt} /> · {p.name}</span>
+                {linked && !linked.preview && <span className="text-accent">{t('hist.continued')}</span>}
+              </span>
+            )}
           </span>
         </button>
       )}
@@ -690,8 +895,22 @@ function MoreButton({ open, active, onToggle }: { open: boolean; active: boolean
   )
 }
 
-const ThreadRow = memo(function ThreadRow({ t: th, active, onOpen, onDelete, onNewHere }: {
-  t: Thread; active: boolean; onOpen: (id: string) => void; onDelete: (thread: Thread) => void; onNewHere: (dir: string | null) => void
+const ThreadRow = memo(function ThreadRow({
+  t: th,
+  active,
+  searchQuery = '',
+  searchHit,
+  onOpen,
+  onDelete,
+  onNewHere
+}: {
+  t: Thread
+  active: boolean
+  searchQuery?: string
+  searchHit?: ChatSearchHit
+  onOpen: (id: string, targetMessageId?: string) => void
+  onDelete: (thread: Thread) => void
+  onNewHere: (dir: string | null) => void
 }) {
   const developer = getThreadMenuDisclosure(useSettings().uiMode).projectActions
   const { byId } = useAppData()
@@ -714,6 +933,14 @@ const ThreadRow = memo(function ThreadRow({ t: th, active, onOpen, onDelete, onN
     if (name.trim() && name.trim() !== th.title) renameThread(th.id, name)
     else setName(th.title)
   }
+
+  const bestMatch = searchQuery ? searchHit?.bestMatch : undefined
+  const matchCount = searchQuery ? (searchHit?.matchCount ?? 0) : 0
+  const rowHeightCls = bestMatch
+    ? 'min-h-[52px] py-1.5'
+    : developer
+      ? 'h-[50px]'
+      : 'h-[34px]'
 
   return (
     <div
@@ -741,11 +968,11 @@ const ThreadRow = memo(function ThreadRow({ t: th, active, onOpen, onDelete, onN
         />
       ) : (
         <button
-          onClick={() => onOpen(th.id)}
+          onClick={() => onOpen(th.id, bestMatch?.messageId)}
           onDoubleClick={() => setEditing(true)}
           aria-current={active || undefined}
           title={developer ? undefined : th.title}
-          className={`flex w-full items-center gap-2.5 rounded-[8px] pr-8 pl-2.5 text-left transition-colors ${developer ? 'h-[50px]' : 'h-[34px]'} ${
+          className={`flex w-full items-center gap-2.5 rounded-[8px] pr-8 pl-2.5 text-left transition-colors ${rowHeightCls} ${
             active
               ? 'bg-(--as-active-bg)'
               : th.unread === 'done'
@@ -759,37 +986,57 @@ const ThreadRow = memo(function ThreadRow({ t: th, active, onOpen, onDelete, onN
         >
           {developer && kind && <KindAvatar kind={kind} size={18} />}
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className={`flex items-center gap-1 ${developer ? 'text-[14px] leading-5' : 'text-[13px]'} ${active || th.unread ? 'font-medium text-ink' : 'text-ink-2'}`}>
+            <span className={`flex items-center gap-1 ${developer ? 'text-[14px] leading-5' : 'text-[13px] leading-[18px]'} ${active || th.unread ? 'font-medium text-ink' : 'text-ink-2'}`}>
               {th.pinned && <IconPin size={12} className="shrink-0 text-ink-3" aria-label={t('nav.pinned')} />}
-              <span className="truncate">{th.title}</span>
+              <span className="min-w-0 flex-1 truncate">
+                {searchQuery ? <SearchHighlightedText text={th.title} query={searchQuery} /> : th.title}
+              </span>
               {!developer && busy && <span className="shrink-0" aria-label={t('nav.replying')} role="img"><Spinner size={11} className="text-accent" /></span>}
-            </span>
-            {developer && <span className="flex items-center gap-1 text-[12px] leading-[17px] text-ink-3">
-              {busy ? (
-                <>
-                  <Spinner size={11} className="text-accent" />
-                  {t('nav.replying')}
-                </>
-              ) : th.unread === 'done' ? (
-                <>
-                  <IconCheck size={11} className="shrink-0 text-ok" />
-                  <span className="font-medium text-ok">{t('nav.done')}</span>
-                  <span>· <ListTime ts={th.updatedAt} /></span>
-                </>
-              ) : th.unread === 'error' ? (
-                <>
-                  <span className="font-medium text-danger">{t('nav.failed')}</span>
-                  <span>· <ListTime ts={th.updatedAt} /></span>
-                </>
-              ) : th.unread === 'paused' ? (
-                <>
-                  <span className="font-medium text-warn">{t('nav.paused')}</span>
-                  <span>· <ListTime ts={th.updatedAt} /></span>
-                </>
-              ) : (
-                <ListTime ts={th.updatedAt} />
+              {matchCount > 0 && (
+                <span className="ml-1 shrink-0 rounded bg-fill px-1.5 py-px text-[10.5px] leading-4 font-normal text-ink-3 tabular-nums">
+                  {t('nav.searchMatchCount', { n: matchCount })}
+                </span>
               )}
-            </span>}
+            </span>
+            {bestMatch ? (
+              <span className="mt-0.5 line-clamp-2 text-[11.5px] leading-[16px] break-words text-ink-3">
+                <span className="mr-1 font-medium text-ink-2">
+                  {bestMatch.role === 'user' ? t('nav.searchRoleYou') : t('nav.searchRoleAi')}
+                </span>
+                <SearchHighlightedText
+                  text={bestMatch.snippet}
+                  query={searchQuery}
+                  explicitRange={bestMatch}
+                />
+              </span>
+            ) : (
+              developer && <span className="flex items-center gap-1 text-[12px] leading-[17px] text-ink-3">
+                {busy ? (
+                  <>
+                    <Spinner size={11} className="text-accent" />
+                    {t('nav.replying')}
+                  </>
+                ) : th.unread === 'done' ? (
+                  <>
+                    <IconCheck size={11} className="shrink-0 text-ok" />
+                    <span className="font-medium text-ok">{t('nav.done')}</span>
+                    <span>· <ListTime ts={th.updatedAt} /></span>
+                  </>
+                ) : th.unread === 'error' ? (
+                  <>
+                    <span className="font-medium text-danger">{t('nav.failed')}</span>
+                    <span>· <ListTime ts={th.updatedAt} /></span>
+                  </>
+                ) : th.unread === 'paused' ? (
+                  <>
+                    <span className="font-medium text-warn">{t('nav.paused')}</span>
+                    <span>· <ListTime ts={th.updatedAt} /></span>
+                  </>
+                ) : (
+                  <ListTime ts={th.updatedAt} />
+                )}
+              </span>
+            )}
           </span>
         </button>
       )}
@@ -919,7 +1166,7 @@ function RowMenu({ at, onClose, children }: { at: MenuAt; onClose: () => void; c
 }
 
 function MenuItem({ onClick, danger = false, children }: { onClick: () => void; danger?: boolean; children: ReactNode }) {
-  const close = useContext(MenuClose)
+  const close = useContext<() => void>(MenuClose)
   const labelTitle = typeof children === 'string' ? children : undefined
   return (
     <button

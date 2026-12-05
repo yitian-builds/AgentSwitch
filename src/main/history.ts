@@ -7,7 +7,9 @@ import { createInterface } from 'node:readline'
 import { createTwoFilesPatch } from 'diff'
 import { queryHistory } from './historySqlite'
 import type { AgentEvent, HistoryActivity, HistoryEntry, HistoryMessage, HistoryStat, HistoryThread, ProfileConfig, ProfileId } from '@shared/types'
+import type { ChatSearchHit, ChatSearchRequest } from '@shared/chat'
 import { agyTool, capJson, capText, claudeResult, claudeTool, createdDiff, unwrapShell } from './agentRunner'
+import { ChatSearchIndex, cleanSearchableText, tokenizeSearchQuery, type IndexedMessageEntry } from './chatSearchIndex'
 import { expandHome, listConfigs } from './profiles'
 import { getProviderCapabilities } from '@shared/providerCapabilities'
 import { t } from './i18n'
@@ -901,4 +903,102 @@ export async function writeHandoff(cwd: string, turnId: string, markdown: string
   const file = join(dir, `${turnId.replace(/[^\w-]/g, '')}.md`)
   await writeFile(file, markdown)
   return file
+}
+
+// ---- full-text search across local CLI history (cached by mtimeMs + size) -------------------------
+
+const historySearchIndex = new ChatSearchIndex()
+const historyIndexedKeys = new Set<string>()
+
+function extractHistoryIndexMessages(messages: readonly HistoryMessage[]): IndexedMessageEntry[] {
+  const seen = new Map<string, number>()
+  const out: IndexedMessageEntry[] = []
+  for (const m of messages) {
+    const base = `h${m.role[0]}${m.at}`
+    const n = seen.get(base) ?? 0
+    seen.set(base, n + 1)
+    const id = n ? `${base}-${n}` : base
+    const text = cleanSearchableText(m.text)
+    if (!text) continue
+    const timestamp = m.role === 'assistant' ? (m.endAt || m.at || 0) : (m.at || 0)
+    out.push({
+      id,
+      role: m.role,
+      timestamp,
+      text,
+      lowerText: text.toLowerCase()
+    })
+  }
+  return out
+}
+
+export async function searchHistory(
+  request: ChatSearchRequest | string,
+  isCurrent: () => boolean = () => true
+): Promise<ChatSearchHit[]> {
+  const req: ChatSearchRequest = typeof request === 'string' ? { query: request } : request
+  const terms = tokenizeSearchQuery(req?.query ?? '')
+  if (!terms.length) return []
+
+  const entries = await listHistory(false)
+  if (!isCurrent()) return []
+
+  const activeKeys = new Set(entries.map((e) => e.key))
+  await Promise.all(
+    entries.map((entry) =>
+      historyIoGate(async () => {
+        if (!isCurrent()) return
+        const st = await historyStat(entry.key).catch(() => null)
+        const mtimeMs = st?.mtimeMs ?? entry.updatedAt
+        const bytes = st?.size ?? 0
+        const existing = historySearchIndex.getEntry(entry.key)
+        if (existing && existing.mtimeMs === mtimeMs && existing.bytes === bytes) {
+          historySearchIndex.updateMetadata(
+            { id: entry.key, title: entry.title, projectDir: entry.cwd, updatedAt: entry.updatedAt },
+            entry.key,
+            mtimeMs,
+            bytes
+          )
+          historyIndexedKeys.add(entry.key)
+          return
+        }
+        try {
+          const opened = await openHistory(entry.key)
+          if (!isCurrent()) return
+          historySearchIndex.setIndexedEntry({
+            chatId: entry.key,
+            file: entry.key,
+            title: entry.title,
+            projectDir: entry.cwd,
+            updatedAt: entry.updatedAt,
+            mtimeMs,
+            bytes,
+            messages: extractHistoryIndexMessages(opened.messages)
+          })
+          historyIndexedKeys.add(entry.key)
+        } catch {
+          historySearchIndex.setIndexedEntry({
+            chatId: entry.key,
+            file: entry.key,
+            title: entry.title,
+            projectDir: entry.cwd,
+            updatedAt: entry.updatedAt,
+            mtimeMs,
+            bytes,
+            messages: []
+          })
+          historyIndexedKeys.add(entry.key)
+        }
+      })
+    )
+  )
+
+  for (const key of [...historyIndexedKeys]) {
+    if (!activeKeys.has(key)) {
+      historySearchIndex.removeThread(key)
+      historyIndexedKeys.delete(key)
+    }
+  }
+
+  return isCurrent() ? historySearchIndex.search(req, isCurrent) : []
 }

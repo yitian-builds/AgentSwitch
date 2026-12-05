@@ -317,7 +317,46 @@ export async function continueInNewThread(threadId: string, driver: Thread['driv
   newThread({ projectDir: source.projectDir, title: source.title, driver, participants, messages, carriedMessageCount: messages.length })
 }
 
-export const selectThread = (id: string) => {
+export interface PendingMessageJump {
+  threadId: string
+  messageId: string
+  requestedAt: number
+}
+
+let pendingMessageJump: PendingMessageJump | null = null
+const jumpListeners = new Set<() => void>()
+
+function notifyJumpListeners(): void {
+  jumpListeners.forEach((listener) => listener())
+}
+
+export function requestMessageJump(threadId: string, messageId: string): void {
+  if (!threadId || !messageId) return
+  pendingMessageJump = { threadId, messageId, requestedAt: now() }
+  notifyJumpListeners()
+}
+
+export function clearPendingMessageJump(threadId?: string, messageId?: string): void {
+  if (!pendingMessageJump) return
+  if (threadId && pendingMessageJump.threadId !== threadId) return
+  if (messageId && pendingMessageJump.messageId !== messageId) return
+  pendingMessageJump = null
+  notifyJumpListeners()
+}
+
+export function usePendingMessageJump(): PendingMessageJump | null {
+  return useSyncExternalStore(
+    (cb) => {
+      jumpListeners.add(cb)
+      return () => jumpListeners.delete(cb)
+    },
+    () => pendingMessageJump
+  )
+}
+
+export const selectThread = (id: string, targetMessageId?: string) => {
+  if (targetMessageId) requestMessageJump(id, targetMessageId)
+  else clearPendingMessageJump()
   const hasUnread = state.threads.some((t) => t.id === id && t.unread)
   set({
     ...state,
@@ -1364,10 +1403,10 @@ function fromHistory(h: { messages: HistoryMessage[] }, agent: AgentRef): Messag
 export const importedThreadOf = (key: string): Thread | null => state.threads.find((t) => t.imported?.key === key) ?? null
 
 /** Shows a CLI history entry (a preview; or selects the chat it was already continued in). */
-export async function openHistory(entry: HistoryEntry, agent: AgentRef, participants: ProfileId[]): Promise<string> {
+export async function openHistory(entry: HistoryEntry, agent: AgentRef, participants: ProfileId[], targetMessageId?: string): Promise<string> {
   const existing = importedThreadOf(entry.key)
   if (existing) {
-    selectThread(existing.id)
+    selectThread(existing.id, targetMessageId)
     if (!existing.history) void loadHistory(existing.id, agent)
     return existing.id
   }
@@ -1399,6 +1438,8 @@ export async function openHistory(entry: HistoryEntry, agent: AgentRef, particip
     history: fromHistory(h, agent),
     preview: true
   }
+  if (targetMessageId) requestMessageJump(id, targetMessageId)
+  else clearPendingMessageJump()
   set({ threads: [t, ...state.threads], activeId: id })
   return id
 }

@@ -72,8 +72,10 @@ import { Markdown, MarkdownBase, OutputImage } from '../components/Markdown'
 import { TurnNavigator } from '../components/TurnNavigator'
 import { IconAlert, IconArchive, IconArrowRight, IconArrowUp, IconAt, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconEdit, IconFile, IconFolder, IconFolderTree, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconStop, IconTerminal, IconX, Spinner } from '../components/icons'
 import { findModel, getModelList, loadModels, useModels, useModelsVersion } from '../state/models'
+import { computeExpandedWindowForMessage } from '../lib/chatSearchUi'
 import {
   activeThread,
+  clearPendingMessageJump,
   clearQueuedMessages,
   clearSuggestion,
   continueInNewThread,
@@ -98,6 +100,7 @@ import {
   unarchiveThread,
   updateThread,
   useChat,
+  usePendingMessageJump,
   type Activity,
   type AgentRef,
   type AssistantMessage,
@@ -321,6 +324,9 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   }
   const [flashingAnchorId, setFlashingAnchorId] = useState<string | null>(null)
   const flashTimerRef = useRef<number | null>(null)
+  const [flashingMessageId, setFlashingMessageId] = useState<string | null>(null)
+  const messageFlashTimerRef = useRef<number | null>(null)
+  const pendingMessageJump = usePendingMessageJump()
   const scrollToTurn = useCallback((anchorId: string) => {
     const el = scroller.current
     if (!el) return
@@ -360,9 +366,57 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     const el = scroller.current
     if (previous && previous.threadId === threadId && el) el.scrollTop = previous.top + el.scrollHeight - previous.height
   }, [firstVisible, scrollToTurn, threadId])
+  useLayoutEffect(() => {
+    if (!pendingMessageJump || !threadId || pendingMessageJump.threadId !== threadId || !thread) return
+    if (thread.messageCount !== undefined) return
+    if (thread.imported && (!thread.history || thread.historyState === 'loading')) return
+    const currentCount = messageWindow.threadId === threadId ? messageWindow.count : 30
+    const { targetIndex, nextCount, needsExpansion } = computeExpandedWindowForMessage(
+      messages,
+      pendingMessageJump.messageId,
+      currentCount
+    )
+    if (targetIndex < 0) {
+      clearPendingMessageJump(threadId, pendingMessageJump.messageId)
+      return
+    }
+    if (needsExpansion) {
+      stick.current = false
+      scrollingToBottom.current = false
+      setMessageWindow({ threadId, count: nextCount })
+      return
+    }
+    const el = scroller.current
+    if (!el) return
+    const targetId = pendingMessageJump.messageId
+    const target = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(targetId)}"]`)
+    if (!target) return
+    clearPendingMessageJump(threadId, targetId)
+    stick.current = false
+    scrollingToBottom.current = false
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setFlashingMessageId(null)
+    if (messageFlashTimerRef.current !== null) window.clearTimeout(messageFlashTimerRef.current)
+    window.requestAnimationFrame(() => {
+      setFlashingMessageId(targetId)
+      messageFlashTimerRef.current = window.setTimeout(() => {
+        setFlashingMessageId(null)
+        messageFlashTimerRef.current = null
+      }, 1800)
+    })
+  }, [
+    pendingMessageJump,
+    threadId,
+    thread,
+    messages,
+    firstVisible,
+    messageWindow.threadId,
+    messageWindow.count
+  ])
   useEffect(() => () => {
     if (scrollTimer.current) window.clearTimeout(scrollTimer.current)
     if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current)
+    if (messageFlashTimerRef.current !== null) window.clearTimeout(messageFlashTimerRef.current)
   }, [])
   const showWizard = thread?.messageCount === undefined && messages.length === 0 && shouldShowZeroAccountWizard(loaded, profiles)
   const wasInWizard = useRef(false)
@@ -690,12 +744,15 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     }
   }, [messages, composerH])
   useEffect(() => {
-    stick.current = true
+    const hasPendingJump = !!threadId && pendingMessageJump?.threadId === threadId
+    stick.current = !hasPendingJump
     scrollingToBottom.current = false
-    setAtBottom(true)
-    const el = scroller.current
-    if (el) el.scrollTop = el.scrollHeight
-    setMessageWindow({ threadId, count: 30 })
+    if (!hasPendingJump) {
+      setAtBottom(true)
+      const el = scroller.current
+      if (el) el.scrollTop = el.scrollHeight
+      setMessageWindow({ threadId, count: 30 })
+    }
   }, [threadId])
 
   const [composerSeed, setComposerSeed] = useState<{ seq: number; text: string; atts: Attachment[]; quote: MessageQuote | null; append?: boolean } | null>(null)
@@ -1010,8 +1067,9 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                         return (
                           <div
                             key={m.id}
+                            data-message-id={m.id}
                             data-turn-anchor={m.kind !== 'handoff' ? m.id : undefined}
-                            className={`scroll-mt-4 ${flashingAnchorId === m.id ? 'turn-jump-flash' : ''}`}
+                            className={`scroll-mt-4 ${flashingAnchorId === m.id ? 'turn-jump-flash' : ''} ${flashingMessageId === m.id ? 'search-hit-flash' : ''}`}
                           >
                             <UserBubble
                               msg={m}
@@ -1025,17 +1083,22 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                       }
                       const checkpoint = checkpointReplies.get(m.id)
                       return (
-                        <AssistantBlock
+                        <div
                           key={m.id}
-                          msg={m}
-                          fileExists={fileExists}
-                          latest={m.id === lastReplyId}
-                          onQuote={m.content.trim() ? onQuote : undefined}
-                          checkpoint={checkpoint}
-                          threadId={activeThreadId}
-                          threadBusy={checkpoint ? threadBusy : false}
-                          onCheckpointChange={checkpoint ? onCheckpointChange : undefined}
-                        />
+                          data-message-id={m.id}
+                          className={`scroll-mt-4 ${flashingMessageId === m.id ? 'search-hit-flash' : ''}`}
+                        >
+                          <AssistantBlock
+                            msg={m}
+                            fileExists={fileExists}
+                            latest={m.id === lastReplyId || flashingMessageId === m.id}
+                            onQuote={m.content.trim() ? onQuote : undefined}
+                            checkpoint={checkpoint}
+                            threadId={activeThreadId}
+                            threadBusy={checkpoint ? threadBusy : false}
+                            onCheckpointChange={checkpoint ? onCheckpointChange : undefined}
+                          />
+                        </div>
                       )
                     })
                   })()}

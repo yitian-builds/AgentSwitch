@@ -106,7 +106,7 @@ function keyError(e: unknown): Error {
 }
 import { PtyManager } from './ptyManager'
 import { Orchestrator, importSession, threadCwd } from './orchestrator'
-import { cwdExists, historyStat, listHistory, openHistory, writeHandoff } from './history'
+import { cwdExists, historyStat, listHistory, openHistory, searchHistory, writeHandoff } from './history'
 import { deleteThreadData, trashHistorySession } from './threadDelete'
 import { clearAccountRateLimitState, clearAccountUsageCache, getAccountQuotaRateLimit, nextQuotaRateLimitExpiry, onQuotaReconcile, onUsageChange, pruneExpiredQuotaErrors, pauseAccountQuota, refreshAccountQuota, refreshUsage, setCustomPrice, syncPrices, snapshot as usageSnapshot, startUsage } from './usage'
 import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from './requestLog'
@@ -744,6 +744,21 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
     const seq = ++searchSequence
     return typeof query === 'string' && query.trim() ? chatStore.search(query.slice(0, 500), () => seq === searchSequence) : []
   })
+  let searchMessagesSequence = 0
+  ipcMain.handle(IPC.chatSearchMessages, (_e, raw: unknown) => {
+    const seq = ++searchMessagesSequence
+    if (typeof raw === 'string') {
+      return raw.trim() ? chatStore.searchMessages({ query: raw.slice(0, 500) }, () => seq === searchMessagesSequence) : []
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+    const req = raw as Record<string, unknown>
+    const query = typeof req.query === 'string' ? req.query.slice(0, 500).trim() : ''
+    if (!query) return []
+    const limit = typeof req.limit === 'number' && Number.isFinite(req.limit) ? req.limit : undefined
+    const projectId = typeof req.projectId === 'string' ? req.projectId : undefined
+    const projectDir = typeof req.projectDir === 'string' ? req.projectDir : undefined
+    return chatStore.searchMessages({ query, limit, projectId, projectDir }, () => seq === searchMessagesSequence)
+  })
   ipcMain.handle(IPC.chatStoreSave, (_e, session: unknown, revision: unknown, changes: unknown) => chatStore.save(session, revision, changes))
   ipcMain.handle(IPC.chatStoreSaveImportBatch, async (e, session: unknown, revision: unknown, changes: unknown) => {
     const active = finishingImport
@@ -925,6 +940,21 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
 
   // ---- local CLI history (read-only) ------------------------------------------------------
   ipcMain.handle(IPC.historyList, (_e, force?: boolean) => listHistory(force === true))
+  let historySearchSequence = 0
+  ipcMain.handle(IPC.historySearch, (_e, raw: unknown) => {
+    const seq = ++historySearchSequence
+    if (typeof raw === 'string') {
+      return raw.trim() ? searchHistory({ query: raw.slice(0, 500) }, () => seq === historySearchSequence) : []
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+    const req = raw as Record<string, unknown>
+    const query = typeof req.query === 'string' ? req.query.slice(0, 500).trim() : ''
+    if (!query) return []
+    const limit = typeof req.limit === 'number' && Number.isFinite(req.limit) ? req.limit : undefined
+    const projectId = typeof req.projectId === 'string' ? req.projectId : undefined
+    const projectDir = typeof req.projectDir === 'string' ? req.projectDir : undefined
+    return searchHistory({ query, limit, projectId, projectDir }, () => seq === historySearchSequence)
+  })
   ipcMain.handle(IPC.historyOpen, async (_e, key: unknown) => {
     if (typeof key !== 'string') throw new Error('bad key')
     const h = await openHistory(key)
