@@ -7,6 +7,7 @@ import { useAppActions, useAppData, useAppDrawer, useAppLayout, useAppOverlays }
 import { activeThread, archiveThread, chatMarkdown, clearUnread, deleteThread, ensureThreadLoaded, importedThreadOf, isThreadBusy, openHistory, renameThread, selectThread, stop, togglePin, unarchiveThread, useChat, type Thread } from '../state/chat'
 import { SearchRequestTracker, splitHighlightSegments } from '../lib/chatSearchUi'
 import { TRAFFIC_LIGHT_SAFE_LEFT_PX } from '../lib/editorLayout'
+import { handleTitleBarDoubleClick } from '../lib/titleBarZoom'
 import { useEscape } from '../lib/escStack'
 import { clampMenuPosition } from '../lib/floatingPosition'
 import { formatFullLocalTime, formatListTime } from '../lib/listTime'
@@ -284,7 +285,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
         />
       )}
       {/* traffic-light zone + native macOS sidebar toggle */}
-      <div className="as-drag-region drag flex h-[var(--workbench-header-height)] shrink-0 items-center justify-end px-3"
+      <div onDoubleClick={handleTitleBarDoubleClick} className="as-drag-region drag flex h-[var(--workbench-header-height)] shrink-0 items-center justify-end px-3"
         style={needsTrafficLightSafeArea ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
         <button
           onClick={toggleSidebar}
@@ -296,7 +297,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
         </button>
       </div>
 
-      <div className="as-drag-region drag flex items-center gap-2.5 px-5 pb-4">
+      <div onDoubleClick={handleTitleBarDoubleClick} className="as-drag-region drag flex items-center gap-2.5 px-5 pb-4">
         <BrandMark size={32} />
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="truncate text-[15px] leading-5 font-semibold tracking-tight text-ink">AgentSwitch</span>

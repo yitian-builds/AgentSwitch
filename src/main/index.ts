@@ -20,6 +20,7 @@ import { getActiveTransferType } from './threadTransfer'
 import { writeCrashLog } from './crashLog'
 import { appUpdater } from './appUpdater'
 import { gitWindowManager } from './gitWindowManager'
+import { sanitizeSavedWindowBounds, windowZoomController } from './windowZoom'
 
 const isolatedData = process.env.AGENTSWITCH_USER_DATA
 app.on('second-instance', () => {
@@ -49,62 +50,34 @@ interface SavedWindowBounds {
 
 function loadWindowBounds(): SavedWindowBounds {
   const raw = readSettings().windowBounds as Partial<SavedWindowBounds> | undefined
-  if (!raw || typeof raw !== 'object') return { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT }
-  const width = typeof raw.width === 'number' && Number.isFinite(raw.width) ? Math.max(MIN_WIDTH, Math.round(raw.width)) : DEFAULT_WIDTH
-  const height = typeof raw.height === 'number' && Number.isFinite(raw.height) ? Math.max(MIN_HEIGHT, Math.round(raw.height)) : DEFAULT_HEIGHT
-  const out: SavedWindowBounds = {
-    width,
-    height,
-    maximized: raw.maximized === true,
-    fullScreen: raw.fullScreen === true
+  let workAreas: { x: number; y: number; width: number; height: number }[] = []
+  try {
+    workAreas = screen.getAllDisplays().map((d) => d.workArea)
+  } catch {
+    workAreas = []
   }
-  if (typeof raw.x === 'number' && Number.isFinite(raw.x) && typeof raw.y === 'number' && Number.isFinite(raw.y)) {
-    const x = Math.round(raw.x)
-    const y = Math.round(raw.y)
-    // Ensure at least a reachable portion of the window sits on a currently connected display.
-    const visible = screen.getAllDisplays().some(({ workArea: wa }) => {
-      const overlapX = Math.min(x + width, wa.x + wa.width) - Math.max(x, wa.x)
-      const overlapY = Math.min(y + height, wa.y + wa.height) - Math.max(y, wa.y)
-      return overlapX >= 100 && overlapY >= 60 && y >= wa.y - 20
-    })
-    if (visible) {
-      out.x = x
-      out.y = y
-    }
-  }
-  return out
+  return sanitizeSavedWindowBounds({
+    raw,
+    workAreas,
+    defaultWidth: DEFAULT_WIDTH,
+    defaultHeight: DEFAULT_HEIGHT,
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT
+  })
 }
 
-function trackWindowBounds(win: BrowserWindow): void {
-  let timer: NodeJS.Timeout | null = null
-  const save = (): void => {
-    if (timer) {
-      clearTimeout(timer)
-      timer = null
+function trackWindowBounds(win: BrowserWindow, initialBounds: SavedWindowBounds): void {
+  windowZoomController.track({
+    win,
+    initialNormalBounds: initialBounds,
+    defaultWidth: DEFAULT_WIDTH,
+    defaultHeight: DEFAULT_HEIGHT,
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
+    writeBounds: (payload) => {
+      writeSettings({ windowBounds: payload })
     }
-    if (win.isDestroyed()) return
-    const b = win.getNormalBounds()
-    const payload: SavedWindowBounds = {
-      x: b.x,
-      y: b.y,
-      width: Math.max(MIN_WIDTH, b.width),
-      height: Math.max(MIN_HEIGHT, b.height),
-      maximized: win.isMaximized(),
-      fullScreen: win.isFullScreen()
-    }
-    writeSettings({ windowBounds: payload })
-  }
-  const schedule = (): void => {
-    if (timer) clearTimeout(timer)
-    timer = setTimeout(save, 300)
-  }
-  win.on('resize', schedule)
-  win.on('move', schedule)
-  win.on('maximize', save)
-  win.on('unmaximize', save)
-  win.on('enter-full-screen', save)
-  win.on('leave-full-screen', save)
-  win.on('close', save)
+  })
 }
 
 let mainWindow: BrowserWindow | null = null
@@ -230,7 +203,7 @@ function createWindow(editorWatcher: EditorFileWatcher, workspaceWatcher: Worksp
   win.on('enter-full-screen', sendFullScreen)
   win.on('leave-full-screen', sendFullScreen)
 
-  trackWindowBounds(mainWindow)
+  trackWindowBounds(mainWindow, saved)
   trackChatClose(mainWindow)
 
   mainWindow.once('ready-to-show', () => {

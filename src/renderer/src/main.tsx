@@ -4,9 +4,11 @@ import './state/i18n' // before first paint: UI language from settings.json
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { installAutoHideScrollbars } from './lib/scrollbar'
+import { initWindowZoomBridge } from './lib/titleBarZoom'
 import './index.css'
 
 installAutoHideScrollbars()
+initWindowZoomBridge()
 
 const root = createRoot(document.getElementById('root')!)
 const isGitWindow = new URLSearchParams(window.location.search).get('window') === 'git'

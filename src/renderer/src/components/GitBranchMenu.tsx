@@ -67,7 +67,7 @@ export function GitSyncBar({
   const [options, setOptions] = useState(false)
   const optionsTrigger = useRef<HTMLButtonElement>(null)
   const syncItem = compact
-    ? desktopToolbarButton.replace('gap-1.5', 'gap-1') + ' disabled:opacity-45 @min-[520px]:min-w-[22px] @min-[520px]:shrink'
+    ? desktopToolbarButton.replace('gap-1.5', 'gap-1') + ' disabled:opacity-45 sm:min-w-[22px] sm:shrink'
     : itemBase
 
   const sync = (kind: 'fetch' | 'pull' | 'push') => {
@@ -91,7 +91,7 @@ export function GitSyncBar({
   }
 
   return (
-    <div className={compact ? 'flex shrink-0 items-center gap-0.5 @min-[520px]:min-w-0 @min-[520px]:shrink' : 'flex items-center gap-1'}>
+    <div className={compact ? 'flex shrink-0 items-center gap-0.5 sm:min-w-0 sm:shrink' : 'flex items-center gap-1'}>
       {syncActions.map(({ kind, Icon, progress }) => {
         const active = kind === pending
         const label = t(kind === 'push' && !status.upstream ? 'git.publish' : `git.${kind}`)
@@ -101,18 +101,18 @@ export function GitSyncBar({
         const blocked = kind === 'fetch' ? undefined : gitOperationReason(status.inProgress)
         return (
           <button type="button" key={kind}
-            className={syncItem + (compact ? ' px-1 @min-[520px]:px-1.5' : ' flex-1 justify-center gap-1 px-1.5') + (active ? ' disabled:opacity-100!' : '')}
+            className={syncItem + (compact ? ' px-1 sm:px-1.5' : ' flex-1 justify-center gap-1 px-1.5') + (active ? ' disabled:opacity-100!' : '')}
             disabled={disabled || unavailable || !!blocked} aria-label={active ? t(progress) : label}
             title={active ? t(progress) : blocked ?? [label, count].filter(Boolean).join(' ')} onClick={() => void sync(kind)}>
             {active ? <Spinner size={13} className="shrink-0 text-accent" /> : <Icon size={13} className={`shrink-0 ${kind === 'push' ? 'text-ok' : kind === 'pull' ? 'text-info' : 'text-ink-2'}`} />}
-            <span className={compact ? 'hidden min-w-0 truncate @min-[520px]:inline' : 'truncate'}>{active ? t(progress) : label}</span>
+            <span className={compact ? 'hidden min-w-0 truncate sm:inline' : 'truncate'}>{active ? t(progress) : label}</span>
             {!compact && !active && count && <span className="shrink-0 text-[10px] tabular-nums text-ink-3">{count}</span>}
           </button>
         )
       })}
       {showOptions && (
         <div className="shrink-0">
-          <button ref={optionsTrigger} type="button" className={syncItem + (compact ? ' px-1 @min-[520px]:px-1.5' : ' px-1.5')} aria-expanded={options}
+          <button ref={optionsTrigger} type="button" className={syncItem + (compact ? ' px-1 sm:px-1.5' : ' px-1.5')} aria-expanded={options}
             aria-label={t('git.syncOptions')} title={t('git.syncOptions')} onClick={() => setOptions(!options)}>
             <IconGear size={14} />
           </button>

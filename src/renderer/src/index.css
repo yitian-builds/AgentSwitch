@@ -337,6 +337,14 @@ button {
   -webkit-user-select: none;
 }
 
+/* When zoomed to workArea on macOS, Electron 45's performWindowDragWithEvent: drops mouse events
+   on -webkit-app-region: drag without unzooming or firing DOM dblclick. Switching to no-drag
+   while zoomed lets double-clicking the title bar deterministically restore pre-zoom bounds. */
+html[data-window-zoomed='true'] :is(.as-drag-region, .drag) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
 .as-no-drag,
 .no-drag,
 button,

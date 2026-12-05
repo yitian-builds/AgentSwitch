@@ -2,6 +2,7 @@ import { useSettings } from './state/settings'
 import { AppProvider, useAppActions, useAppData, useAppDrawer, useAppLayout, useAppOverlays } from './state/AppContext'
 import { Modal, ModalBody, ModalFooter } from './components/common'
 import { EDITOR_CHAT_MIN_H, EDITOR_PANEL_MIN_H, TRAFFIC_LIGHT_SAFE_LEFT_PX } from './lib/editorLayout'
+import { handleTitleBarDoubleClick } from './lib/titleBarZoom'
 import { btnPrimary, btnSecondary } from './lib/ui'
 import { IconSidebar } from './components/icons'
 import { NavRail } from './components/NavRail'
@@ -142,19 +143,19 @@ function DrawerMainArea({ bottomEditor, insetLeft, children }: { bottomEditor: b
   const showDrawer = useSettings().uiMode === 'developer'
   const { height: drawerHeight } = useDrawerLayout()
   const visibleDrawerHeight = bottomEditor
-    ? `min(${drawerHeight}px, max(0px, calc(100cqh - ${EDITOR_CHAT_MIN_H + EDITOR_PANEL_MIN_H}px)))`
+    ? `min(${drawerHeight}px, max(0px, calc(100vh - 16px - ${EDITOR_CHAT_MIN_H + EDITOR_PANEL_MIN_H}px)))`
     : drawerHeight
   return (
     <div className={`relative flex min-w-0 flex-1 py-[8px] pr-[8px] ${insetLeft ? 'pl-[8px]' : ''}`}>
       <div
         data-window-top-drag-strip
         aria-hidden="true"
-        className="as-drag-region drag pointer-events-none absolute inset-x-0 top-0 h-[8px]"
+        onDoubleClick={handleTitleBarDoubleClick}
+        className="as-drag-region drag absolute inset-x-0 top-0 z-30 h-[8px]"
       />
-      <main className="as-inset-canvas relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-[12px] bg-chat-canvas shadow-[var(--as-canvas-shadow)]"
-        style={bottomEditor ? { containerType: 'size' } : undefined}>
+      <main className="as-inset-canvas relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-[12px] bg-chat-canvas shadow-[var(--as-canvas-shadow)]">
         <div
-          className="min-h-0 flex-1 overflow-clip"
+          className="min-h-0 flex-1 overflow-hidden"
           style={{ paddingBottom: showDrawer && drawer.open ? visibleDrawerHeight : 0 }}
         >
           {children}

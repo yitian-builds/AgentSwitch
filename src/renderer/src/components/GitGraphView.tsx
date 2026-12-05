@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { normalizeGitCommitQuery } from '@shared/gitCommitMatch'
 import type { GitBranch, GitCommitDetail, GitGraphCommit, GitGraphData, GitMutation, GitMutationResult, GitStatus } from '@shared/types'
 import { TRAFFIC_LIGHT_SAFE_LEFT_PX } from '../lib/editorLayout'
+import { handleTitleBarDoubleClick } from '../lib/titleBarZoom'
 import {
   appendGraphPage, getGraphNodes, graphCommits, graphLinePath, layoutGitGraph,
   resolveDefaultSelectedCommitHash, summarizeCommitRefs,
@@ -438,7 +439,8 @@ export function GitGraphView({
   const headerNode = (
     <header
       data-git-workbench-header
-      className="drag flex h-11 shrink-0 flex-nowrap items-center gap-1 border-b border-hairline bg-(--git-tier-0) pr-3 pl-3 select-none"
+      onDoubleClick={handleTitleBarDoubleClick}
+      className="as-drag-region drag flex h-11 shrink-0 flex-nowrap items-center gap-1 border-b border-hairline bg-(--git-tier-0) pr-3 pl-3 select-none"
       style={needsTrafficLightSafeArea ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}
     >
           <button

@@ -114,6 +114,7 @@ import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind, setK
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
 import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags } from './gitOps'
 import { broadcastGitRepoChanged, gitWindowManager } from './gitWindowManager'
+import { windowZoomController } from './windowZoom'
 import { invalidateFileIndex, searchProjectFiles, setFileSearchCacheStore } from './fileSearch'
 import { allowFile, allowedAttachmentPath, allowRoot, attachmentsDir, fileAccessSnapshot, isAllowedEditorAttachment, isAllowedEditorWorkspace, isAllowedPath } from './fileProtocol'
 import { EditorFileWatcher, WorkspaceSingleWatcher, listEditorDir, readEditorFile, resolveAuthorizedEditorPath, saveEditorFile, statEditorFile } from './editorFiles'
@@ -171,6 +172,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null): {
   ipcMain.on(IPC.windowFullScreenGetSync, (e) => {
     const senderWindow = BrowserWindow.fromWebContents(e.sender) ?? getWindow()
     e.returnValue = senderWindow && !senderWindow.isDestroyed() ? senderWindow.isFullScreen() : false
+  })
+  ipcMain.on(IPC.windowZoomStateGetSync, (e) => {
+    const senderWindow = BrowserWindow.fromWebContents(e.sender) ?? getWindow()
+    e.returnValue = senderWindow && !senderWindow.isDestroyed() ? windowZoomController.isWindowZoomed(senderWindow) : false
+  })
+  ipcMain.handle(IPC.windowToggleMaximize, (e) => {
+    const senderWindow = BrowserWindow.fromWebContents(e.sender) ?? getWindow()
+    if (!senderWindow || senderWindow.isDestroyed()) return { action: 'none' }
+    return windowZoomController.toggleZoom(senderWindow)
   })
 
   // ---- state snapshot ---------------------------------------------------------

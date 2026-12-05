@@ -19,6 +19,7 @@ import { fillStarterPrompt, shouldShowZeroAccountWizard } from '../lib/starterCa
 import { getModeCopyKey, getSimpleEngineNameKey, getUiModeVisibility } from '../lib/uiMode'
 import { useAppActions, useAppData, useAppDrawer, useAppLayout, useSortedAccounts } from '../state/AppContext'
 import { applyCapabilityInsert, buildCapabilityInsert, buildCommandMenuView, extensionPinKey, hasFriendlyDescription, isEverydayCapability, matchSlashTrigger, scanCapabilityReferences, type QuickCapabilityItem } from '../lib/slashTrigger'
+import { handleTitleBarDoubleClick } from '../lib/titleBarZoom'
 import { closedComposerPopovers, ComposerPopoverAnchorContext, composerPopoverPosition, updateComposerPopovers } from '../lib/composerPopover'
 import {
   clampFileTreeWidth, clampPanelHeight, clampPanelWidth, defaultPanelWidth, EDITOR_CHAT_MIN_W,
@@ -908,10 +909,11 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   )
 
   const chatPanel = (
-      <div className="@container/chat-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <header
           data-workbench-header
-          className="as-drag-region drag relative z-30 flex h-[var(--workbench-header-height)] shrink-0 items-center gap-1 border-b border-editor-hairline bg-chat-canvas px-3 select-none @min-[520px]:gap-2.5"
+          onDoubleClick={handleTitleBarDoubleClick}
+          className="as-drag-region drag relative z-30 flex h-[var(--workbench-header-height)] shrink-0 items-center gap-1 border-b border-editor-hairline bg-chat-canvas px-3 select-none sm:gap-2.5"
           style={trafficLightOwner === 'chat' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}
         >
           {!sidebarOpen && !editorOnLeft && (
@@ -947,13 +949,13 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           )}
           <div
             data-workbench-header-actions
-            className="flex shrink-0 items-center gap-0.5 whitespace-nowrap @min-[520px]:min-w-0 @min-[520px]:gap-1.5"
+            className="flex shrink-0 items-center gap-0.5 whitespace-nowrap sm:min-w-0 sm:gap-1.5"
           >
             {visibility.gitStatus && git.status && <GitSyncBar key={ctx.projectDir} status={git.status} disabled={git.disabled}
               pending={git.pending} run={git.run} compact />}
             {developer && !changesOpen && conflictLabel && <button type="button" onClick={() => setChangesVisible(true)}
               className="as-no-drag no-drag flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium whitespace-nowrap text-danger hover:bg-danger-soft"
-              title={conflictLabel}><IconAlert size={14} className="shrink-0" /><span className="hidden @min-[520px]:inline">{conflictLabel}</span></button>}
+              title={conflictLabel}><IconAlert size={14} className="shrink-0" /><span className="hidden sm:inline">{conflictLabel}</span></button>}
             <ParticipantsButton participants={participants} driverId={driverP?.id ?? null} onChange={(ids) => update({ participants: ids })} />
             {visibility.debugTerminal && <DebugTerminalButton />}
             {developer && (
@@ -961,30 +963,32 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                 <button
                   onClick={toggleChanges}
                   aria-pressed={changesOpen}
-                  className={`${desktopToolbarButton} px-1.5 @min-[520px]:px-2`}
+                  className={`${desktopToolbarButton} px-1.5 sm:px-2`}
                   title={nChanged ? t('chg.btnHint', { n: nChanged }) : t('chg.title')}
                 >
                   <IconFile size={15} className={changesOpen ? 'text-accent' : 'text-ink-2'} />
                   {nChanged > 0 ? (
                     <>
-                      <span className="hidden text-[13px] tabular-nums @min-[520px]:inline">{nChanged}</span>
-                      <span className="hidden @min-[520px]:inline"><Counts added={fc.changes!.added} removed={fc.changes!.removed} className="text-[11.5px]" /></span>
+                      <span className="hidden text-[13px] tabular-nums sm:inline">{nChanged}</span>
+                      <span className="hidden sm:inline"><Counts added={fc.changes!.added} removed={fc.changes!.removed} className="text-[11.5px]" /></span>
                     </>
                   ) : (
-                    <span className="hidden text-[13px] text-ink-2 @min-[520px]:inline">{t('chg.short')}</span>
+                    <span className="hidden text-[13px] text-ink-2 sm:inline">{t('chg.short')}</span>
                   )}
                 </button>
                 <button type="button" onClick={codeEditor.togglePanel}
-                  className={`${desktopToolbarButton} px-1.5 @min-[520px]:px-2`}
+                  className={`${desktopToolbarButton} px-1.5 sm:px-2`}
                   title={t('editor.togglePanel')} aria-label={t('editor.togglePanel')} aria-pressed={codeEditor.open}>
                   <IconFolderTree size={15} className={codeEditor.open ? 'text-accent' : undefined} />
-                  <span className="hidden text-[13px] @min-[520px]:inline">{t('editor.panelShort')}</span>
+                  <span className="hidden text-[13px] sm:inline">{t('editor.panelShort')}</span>
                 </button>
               </>
             )}
             <UiModeControl />
           </div>
         </header>
+
+        <div className="@container/chat-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
 
         <div className="relative flex min-h-0 flex-1 flex-col">
           <TurnNavigator
@@ -1348,6 +1352,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             />
           ) : undefined}
         />}
+        </div>
 
       </div>
   )
@@ -1554,8 +1559,8 @@ function ParticipantsButton({ participants, driverId, onChange }: { participants
   const active = accounts.filter((p) => participants.includes(p.id))
 
   return (
-    <div className="as-no-drag no-drag shrink-0 @min-[520px]:relative">
-      <button ref={trigger} onClick={() => setOpen((o) => !o)} aria-expanded={open} className={`${desktopToolbarButton} px-1 @min-[420px]:px-1.5`} title={`${t('wb.participantsHint')}\n${active.map((p) => p.name).join(' · ')}`}>
+    <div className="as-no-drag no-drag shrink-0 sm:relative">
+      <button ref={trigger} onClick={() => setOpen((o) => !o)} aria-expanded={open} className={`${desktopToolbarButton} px-1 sm:px-1.5`} title={`${t('wb.participantsHint')}\n${active.map((p) => p.name).join(' · ')}`}>
         {active[0] ? (
           <span className="relative">
             <ProfileAvatar profile={active.find((p) => p.id === driverId) ?? active[0]} size={18} />
@@ -1563,8 +1568,8 @@ function ParticipantsButton({ participants, driverId, onChange }: { participants
         ) : (
           <span className="size-[18px] rounded-md border border-dashed border-black/20 dark:border-white/25" />
         )}
-        <span className="hidden text-[13px] text-ink-2 tabular-nums @min-[420px]:inline">{active.length}</span>
-        <IconChevronDown size={13} className="hidden text-ink-3 @min-[420px]:block" />
+        <span className="hidden text-[13px] text-ink-2 tabular-nums sm:inline">{active.length}</span>
+        <IconChevronDown size={13} className="hidden text-ink-3 sm:block" />
       </button>
       {open && (
         <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="bottom-end"

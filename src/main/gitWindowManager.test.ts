@@ -84,6 +84,14 @@ class FakeGitWindow implements GitBrowserWindowLike {
     this.maximized = true
   }
 
+  unmaximize(): void {
+    this.maximized = false
+  }
+
+  minimize(): void {
+    this.minimized = true
+  }
+
   setFullScreen(flag: boolean): void {
     this.fullScreen = flag
   }
@@ -107,8 +115,16 @@ class FakeGitWindow implements GitBrowserWindowLike {
     this.emit('closed')
   }
 
+  getBounds(): { x: number; y: number; width: number; height: number } {
+    return { ...this.normalBounds }
+  }
+
   getNormalBounds(): { x: number; y: number; width: number; height: number } {
     return { ...this.normalBounds }
+  }
+
+  setBounds(bounds: { x: number; y: number; width: number; height: number }): void {
+    this.normalBounds = { ...bounds }
   }
 
   setNormalBounds(bounds: { x: number; y: number; width: number; height: number }): void {
@@ -153,13 +169,22 @@ describe('gitWindowManager helpers', () => {
     expect(formatGitWindowTitle('/Users/yitian/Project/AgentSwitch')).toBe('AgentSwitch — AgentSwitch Git')
   })
 
-  it('clamps persisted window bounds inside connected displays and recovers off-screen windows', () => {
+  it('clamps persisted window bounds inside connected displays, recovers off-screen windows, and heals zoomed workArea bounds', () => {
     const displays = [{ x: 0, y: 25, width: 1440, height: 875 }]
 
     // Default dimensions when no saved bounds exist
     const defaults = clampGitWindowBounds(null, displays)
     expect(defaults.width).toBe(DEFAULT_GIT_WINDOW_WIDTH)
     expect(defaults.height).toBe(DEFAULT_GIT_WINDOW_HEIGHT)
+
+    // Heals persisted bounds that were previously overwritten with full workArea size during zoom
+    const healedZoomed = clampGitWindowBounds(
+      { x: 0, y: 25, width: 1440, height: 875, maximized: true },
+      displays
+    )
+    expect(healedZoomed.width).toBe(DEFAULT_GIT_WINDOW_WIDTH)
+    expect(healedZoomed.height).toBe(DEFAULT_GIT_WINDOW_HEIGHT)
+    expect(healedZoomed.maximized).toBe(false)
 
     // Enforces minimum size and recovers off-screen coordinates into primary display workArea
     const offscreen = clampGitWindowBounds(
@@ -265,12 +290,10 @@ describe('GitWindowManager lifecycle, deduplication & broadcasts', () => {
     expect(win.restoreCalls).toBe(1)
     expect(win.showCalls).toBe(1)
     expect(win.focusCalls).toBe(1)
-    expect(win.sentEvents).toEqual([
-      {
-        channel: IPC.gitWindowNavigate,
-        payload: { repoPath: '/repos/alpha', tab: 'status' }
-      }
-    ])
+    expect(win.sentEvents).toContainEqual({
+      channel: IPC.gitWindowNavigate,
+      payload: { repoPath: '/repos/alpha', tab: 'status' }
+    })
   })
 
   it('supports opening separate windows for different repositories and cleans up on close or quit', async () => {
@@ -285,8 +308,9 @@ describe('GitWindowManager lifecycle, deduplication & broadcasts', () => {
     expect(created[1].bounds.x).toBe((created[0].bounds.x ?? 0) + 26)
     expect(created[1].bounds.y).toBe((created[0].bounds.y ?? 0) + 26)
 
-    // Resizing / closing a window persists its bounds
+    // Resizing / closing a window persists its normal bounds
     created[0].win.setNormalBounds({ x: 140, y: 90, width: 1360, height: 860 })
+    created[0].win.emit('resize')
     created[0].win.emit('close')
     expect(getSavedBounds()).toMatchObject({ x: 140, y: 90, width: 1360, height: 860 })
 

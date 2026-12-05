@@ -12,6 +12,12 @@ import {
 import { readSettings, writeSettings } from './appSettings'
 import { gitWorktree } from './gitOps'
 import { applyWindowMaterial, themeState, windowBackgroundColor } from './theme'
+import {
+  sanitizeSavedWindowBounds,
+  windowZoomController,
+  type WindowBoundsRect,
+  type ZoomableWindowLike
+} from './windowZoom'
 
 export const DEFAULT_GIT_WINDOW_WIDTH = 1280
 export const DEFAULT_GIT_WINDOW_HEIGHT = 820
@@ -51,10 +57,14 @@ export interface GitBrowserWindowLike {
   show(): void
   focus(): void
   maximize(): void
+  unmaximize?(): void
+  minimize?(): void
   setFullScreen(flag: boolean): void
   setTitle(title: string): void
   close(): void
   destroy(): void
+  getBounds?(): { x: number; y: number; width: number; height: number }
+  setBounds?(bounds: { x: number; y: number; width: number; height: number }, animate?: boolean): void
   getNormalBounds(): { x: number; y: number; width: number; height: number }
   on(event: string, listener: (...args: unknown[]) => void): void
   once(event: string, listener: (...args: unknown[]) => void): void
@@ -80,60 +90,20 @@ export function normalizeGitRepoKey(rawPath: string): string {
 
 /**
  * Validates and clamps saved Git window bounds against active display work areas so the window
- * never opens off-screen in multi-monitor setups.
+ * never opens off-screen in multi-monitor setups, and heals any bounds previously saved while zoomed to workArea.
  */
 export function clampGitWindowBounds(
   raw: Partial<SavedGitWindowBounds> | undefined | null,
   workAreas: readonly DisplayWorkArea[]
 ): SavedGitWindowBounds {
-  const width =
-    typeof raw?.width === 'number' && Number.isFinite(raw.width)
-      ? Math.max(MIN_GIT_WINDOW_WIDTH, Math.round(raw.width))
-      : DEFAULT_GIT_WINDOW_WIDTH
-  const height =
-    typeof raw?.height === 'number' && Number.isFinite(raw.height)
-      ? Math.max(MIN_GIT_WINDOW_HEIGHT, Math.round(raw.height))
-      : DEFAULT_GIT_WINDOW_HEIGHT
-
-  const out: SavedGitWindowBounds = {
-    width,
-    height,
-    maximized: raw?.maximized === true,
-    fullScreen: raw?.fullScreen === true
-  }
-
-  if (
-    typeof raw?.x === 'number' &&
-    Number.isFinite(raw.x) &&
-    typeof raw?.y === 'number' &&
-    Number.isFinite(raw.y)
-  ) {
-    const x = Math.round(raw.x)
-    const y = Math.round(raw.y)
-    if (workAreas.length === 0) {
-      out.x = x
-      out.y = y
-      return out
-    }
-    const visible = workAreas.some((wa) => {
-      const overlapX = Math.min(x + width, wa.x + wa.width) - Math.max(x, wa.x)
-      const overlapY = Math.min(y + height, wa.y + wa.height) - Math.max(y, wa.y)
-      return overlapX >= 100 && overlapY >= 60 && y >= wa.y - 20
-    })
-    if (visible) {
-      out.x = x
-      out.y = y
-    } else {
-      const primary = workAreas[0]
-      const clampedW = Math.min(width, primary.width)
-      const clampedH = Math.min(height, primary.height)
-      out.width = Math.max(MIN_GIT_WINDOW_WIDTH, clampedW)
-      out.height = Math.max(MIN_GIT_WINDOW_HEIGHT, clampedH)
-      out.x = primary.x + Math.max(0, Math.round((primary.width - out.width) / 2))
-      out.y = primary.y + Math.max(0, Math.round((primary.height - out.height) / 2))
-    }
-  }
-  return out
+  return sanitizeSavedWindowBounds({
+    raw,
+    workAreas,
+    defaultWidth: DEFAULT_GIT_WINDOW_WIDTH,
+    defaultHeight: DEFAULT_GIT_WINDOW_HEIGHT,
+    minWidth: MIN_GIT_WINDOW_WIDTH,
+    minHeight: MIN_GIT_WINDOW_HEIGHT
+  })
 }
 
 export function formatGitWindowTitle(repoPath: string): string {
@@ -302,7 +272,7 @@ export class GitWindowManager {
       })
 
       this.windows.set(canonicalRepoPath, win)
-      this.trackBounds(canonicalRepoPath, win)
+      this.trackBounds(canonicalRepoPath, win, bounds)
       return { ok: true, repoPath: canonicalRepoPath, reused: false }
     })().finally(() => {
       this.pendingOpens.delete(canonicalRepoPath)
@@ -312,40 +282,48 @@ export class GitWindowManager {
     return task
   }
 
-  private trackBounds(repoPath: string, win: GitBrowserWindowLike): void {
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const save = (): void => {
-      if (timer) {
-        clearTimeout(timer)
-        timer = null
+  private trackBounds(repoPath: string, win: GitBrowserWindowLike, initialBounds: SavedGitWindowBounds): void {
+    const rawGetBounds = typeof win.getBounds === 'function' ? win.getBounds.bind(win) : () => win.getNormalBounds()
+    const rawSetBounds = typeof win.setBounds === 'function' ? win.setBounds.bind(win) : () => {}
+    const rawUnmaximize = typeof win.unmaximize === 'function' ? win.unmaximize.bind(win) : () => {}
+    const rawMinimize = typeof win.minimize === 'function' ? win.minimize.bind(win) : () => {}
+    const zoomable: ZoomableWindowLike = Object.assign(win, {
+      getBounds: rawGetBounds,
+      setBounds: rawSetBounds,
+      unmaximize: rawUnmaximize,
+      minimize: rawMinimize
+    })
+
+    const stopTracking = windowZoomController.track({
+      win: zoomable,
+      initialNormalBounds: initialBounds,
+      defaultWidth: DEFAULT_GIT_WINDOW_WIDTH,
+      defaultHeight: DEFAULT_GIT_WINDOW_HEIGHT,
+      minWidth: MIN_GIT_WINDOW_WIDTH,
+      minHeight: MIN_GIT_WINDOW_HEIGHT,
+      getWorkArea: (rect) => {
+        const workAreas = this.deps.getWorkAreas()
+        if (workAreas.length === 0) return { x: 0, y: 25, width: 1440, height: 875 }
+        let best = workAreas[0]
+        let bestArea = -1
+        for (const wa of workAreas) {
+          const ox = Math.max(0, Math.min(rect.x + rect.width, wa.x + wa.width) - Math.max(rect.x, wa.x))
+          const oy = Math.max(0, Math.min(rect.y + rect.height, wa.y + wa.height) - Math.max(rect.y, wa.y))
+          const area = ox * oy
+          if (area > bestArea) {
+            bestArea = area
+            best = wa
+          }
+        }
+        return best
+      },
+      writeBounds: (payload) => {
+        this.deps.writeBounds(payload)
       }
-      if (win.isDestroyed()) return
-      const b = win.getNormalBounds()
-      this.deps.writeBounds({
-        x: b.x,
-        y: b.y,
-        width: Math.max(MIN_GIT_WINDOW_WIDTH, b.width),
-        height: Math.max(MIN_GIT_WINDOW_HEIGHT, b.height),
-        maximized: win.isMaximized(),
-        fullScreen: win.isFullScreen()
-      })
-    }
-    const schedule = (): void => {
-      if (timer) clearTimeout(timer)
-      timer = setTimeout(save, 300)
-    }
-    win.on('resize', schedule)
-    win.on('move', schedule)
-    win.on('maximize', save)
-    win.on('unmaximize', save)
-    win.on('enter-full-screen', save)
-    win.on('leave-full-screen', save)
-    win.on('close', save)
+    })
+
     win.on('closed', () => {
-      if (timer) {
-        clearTimeout(timer)
-        timer = null
-      }
+      stopTracking()
       if (this.windows.get(repoPath) === win) {
         this.windows.delete(repoPath)
       }
