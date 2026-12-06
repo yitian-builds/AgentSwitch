@@ -610,8 +610,8 @@ describe('KiroUsageCard', () => {
     expect(dangerHtml).toContain('text-danger')
   })
 
-  it('renders bonus credits row when bonusLimit > 0', () => {
-    const html = renderToStaticMarkup(createElement(KiroUsageCard, {
+  it('renders bonus credits remaining clearly when bonusLimit > 0 and handles base=0 with active/low/exhausted bonus', () => {
+    const baseHealthyHtml = renderToStaticMarkup(createElement(KiroUsageCard, {
       p: baseProfile,
       u: {
         ...baseUsage,
@@ -630,8 +630,82 @@ describe('KiroUsageCard', () => {
         }
       }
     }))
-    expect(html).toContain('Bonus credits 12.5 / 500')
-    expect(html).toContain('Trial credits')
+    expect(baseHealthyHtml).toContain('Bonus credits 487.5 / 500 left')
+    expect(baseHealthyHtml).toContain('Trial credits')
+
+    // Base = 0, bonus > 20% (397.39 / 500 left) -> Using bonus credits, violet bar, NOT red/danger
+    const usingBonusHtml = renderToStaticMarkup(createElement(KiroUsageCard, {
+      p: baseProfile,
+      u: {
+        ...baseUsage,
+        kiroUsage: {
+          planName: 'Pro',
+          usedCredits: 1000,
+          limitCredits: 1000,
+          remainingCredits: 0,
+          usedPercent: 100,
+          bonusUsed: 102.61,
+          bonusLimit: 500,
+          bonusLabel: 'Bonus',
+          resetAt: new Date(2027, 0, 1).getTime(),
+          fetchedAt: now,
+          source: 'acp_v3'
+        }
+      }
+    }))
+    expect(usingBonusHtml).toContain('Using bonus credits')
+    expect(usingBonusHtml).toContain('397.39 / 500')
+    expect(usingBonusHtml).toContain('var(--engine-kiro)')
+    expect(usingBonusHtml).not.toContain('Credits exhausted')
+    expect(usingBonusHtml).not.toContain('text-danger')
+
+    // Base = 0, bonus <= 20% (50 / 500 left) -> Bonus credits low, amber bar
+    const bonusLowHtml = renderToStaticMarkup(createElement(KiroUsageCard, {
+      p: baseProfile,
+      u: {
+        ...baseUsage,
+        kiroUsage: {
+          planName: 'Pro',
+          usedCredits: 1000,
+          limitCredits: 1000,
+          remainingCredits: 0,
+          usedPercent: 100,
+          bonusUsed: 450,
+          bonusLimit: 500,
+          bonusLabel: 'Bonus',
+          resetAt: new Date(2027, 0, 1).getTime(),
+          fetchedAt: now,
+          source: 'acp_v3'
+        }
+      }
+    }))
+    expect(bonusLowHtml).toContain('Bonus credits low')
+    expect(bonusLowHtml).toContain('50 / 500')
+    expect(bonusLowHtml).toContain('var(--orange)')
+    expect(bonusLowHtml).not.toContain('Credits exhausted')
+
+    // Base = 0, bonus = 0 -> truly exhausted, red bar
+    const exhaustedHtml = renderToStaticMarkup(createElement(KiroUsageCard, {
+      p: baseProfile,
+      u: {
+        ...baseUsage,
+        kiroUsage: {
+          planName: 'Pro',
+          usedCredits: 1000,
+          limitCredits: 1000,
+          remainingCredits: 0,
+          usedPercent: 100,
+          bonusUsed: 500,
+          bonusLimit: 500,
+          bonusLabel: 'Bonus',
+          resetAt: new Date(2027, 0, 1).getTime(),
+          fetchedAt: now,
+          source: 'acp_v3'
+        }
+      }
+    }))
+    expect(exhaustedHtml).toContain('var(--red)')
+    expect(exhaustedHtml).toContain('text-danger')
   })
 
   it('falls back cleanly to local usage view when no real credits snapshot is available', () => {

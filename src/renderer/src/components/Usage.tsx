@@ -1,6 +1,7 @@
 import { AnchoredPopover } from './AnchoredPopover'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { GEMINI_AI_STUDIO_USAGE_URL, KIRO_CONSOLE_URL, type AccountBalance, type AccountUsage, type AccountWindowLogRequest, type AccountWindowLogSummary, type BalanceInfo, type BankedResets, type GeminiKeyCheck, type ModelPrice, type PriceRate, type ProfileId, type ProfileKind, type ProfileState, type QuotaGroup, type QuotaWindow, type RequestLogPage, type UsageTotals } from '@shared/types'
+import { resolveKiroCreditsState } from '@shared/kiroCredits'
 import { canUseSubscriptionQuota } from '@shared/providerCapabilities'
 import { activeQuotaLimitResetAt, isProfileRateLimited, isQuotaErrorRateLimitedActive, quotaWindowLimitResetAt } from '@shared/rateLimit'
 import { formatUsageUpdatedLabel, normalizeTimestampMs, resolveLatestUsageSyncedAt } from '@shared/usageTime'
@@ -494,6 +495,7 @@ export function KiroUsageCard({ p, u, nowMs }: { p: ProfileState; u: AccountUsag
   const now = nowMs ?? Date.now()
   const badge = accountBadge(p)
   const kiroUsage = u?.kiroUsage ?? null
+  const credits = kiroUsage ? resolveKiroCreditsState(kiroUsage) : null
   const authExpired = u?.kiroUsageErrorKind === 'auth_expired'
   const fetchError = u?.kiroUsageErrorKind === 'error' ? u.kiroUsageError : null
   const ready = !authExpired && p.loggedIn && !!p.binaryPath && p.status !== 'rate_limited'
@@ -506,10 +508,43 @@ export function KiroUsageCard({ p, u, nowMs }: { p: ProfileState; u: AccountUsag
       : badge.cls
   const badgeLabel = authExpired ? t('usage.authExpiredBadge') : (planBadge ?? fallbackStatus)
   const identity = [u?.email, u?.planType].filter(Boolean).join(' · ')
-  const pct = kiroUsage ? Math.min(100, Math.max(0, Number.isFinite(kiroUsage.usedPercent) ? kiroUsage.usedPercent : 0)) : 0
-  const level = kiroCreditBarLevel(pct)
-  const hasBonus = kiroUsage !== null && kiroUsage.bonusLimit !== null && kiroUsage.bonusLimit > 0
-  const remainingCls = level === 'danger' ? 'text-danger' : level === 'warn' ? 'text-warn' : 'text-ink-2'
+  const pct = credits ? credits.baseUsedPct : 0
+  const hasBonus = credits?.hasBonus ?? false
+  const isBonusActive = credits?.mode === 'bonus'
+  const hasBonusCushion = hasBonus && (credits?.bonusRemaining ?? 0) > 0
+  const baseBarLevel: KiroCreditLevel = hasBonusCushion
+    ? (isBonusActive ? 'normal' : (credits && credits.totalRemainingPct <= 20 ? 'warn' : 'normal'))
+    : kiroCreditBarLevel(pct)
+  const baseBarColor = isBonusActive
+    ? 'var(--ink-3)'
+    : baseBarLevel === 'danger'
+      ? 'var(--red)'
+      : baseBarLevel === 'warn'
+        ? 'var(--orange)'
+        : ENGINE_TONE.kiro.color
+  const remainingCls = isBonusActive
+    ? 'text-ink-3'
+    : baseBarLevel === 'danger'
+      ? 'text-danger'
+      : baseBarLevel === 'warn'
+        ? 'text-warn'
+        : 'text-ink-2'
+  const bonusBarColor = !credits
+    ? ENGINE_TONE.kiro.color
+    : credits.bonusRemaining <= 0
+      ? 'var(--red)'
+      : credits.bonusRemainingPct <= 20
+        ? 'var(--orange)'
+        : ENGINE_TONE.kiro.color
+  const bonusRemainingCls = !credits
+    ? 'text-ink-2'
+    : credits.bonusRemaining <= 0
+      ? 'text-danger'
+      : isBonusActive && credits.bonusRemainingPct <= 20
+        ? 'text-warn'
+        : isBonusActive
+          ? 'text-ok'
+          : 'text-ink-2'
   return (
     <article className={`${CARD} px-4 py-3.5`}>
       <div className="flex min-w-0 items-start justify-between gap-2">
@@ -519,24 +554,33 @@ export function KiroUsageCard({ p, u, nowMs }: { p: ProfileState; u: AccountUsag
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
               <span className="min-w-0 truncate text-[13.5px] font-semibold text-ink">{p.name}</span>
               <span className={`shrink-0 rounded-md px-1.5 py-px text-[11px] font-medium ${badgeCls}`}>{badgeLabel}</span>
+              {!authExpired && isBonusActive && credits && (
+                <span
+                  className={`shrink-0 rounded-md px-1.5 py-px text-[11px] font-medium ${
+                    credits.health === 'warning' ? 'bg-warn-soft text-warn' : 'bg-ok-soft text-ok'
+                  }`}
+                >
+                  {t(credits.health === 'warning' ? 'usage.kiroBonusLow' : 'usage.kiroUsingBonus')}
+                </span>
+              )}
             </div>
             {identity && <div className="mt-0.5 truncate text-[11px] leading-4 text-ink-3" title={identity}>{identity}</div>}
           </div>
         </div>
       </div>
 
-      {kiroUsage ? (
+      {kiroUsage && credits ? (
         <>
           <div className="mt-3">
             <div className="flex items-baseline justify-between gap-2 tabular-nums">
-              <span className="text-[12.5px] font-semibold text-ink">
+              <span className={`text-[12.5px] font-semibold ${isBonusActive ? 'text-ink-2' : 'text-ink'}`}>
                 {t('usage.kiroCredits', {
-                  used: formatKiroCredits(kiroUsage.usedCredits, locale),
-                  limit: formatKiroCredits(kiroUsage.limitCredits, locale)
+                  used: formatKiroCredits(credits.baseUsed, locale),
+                  limit: formatKiroCredits(credits.baseLimit, locale)
                 })}
               </span>
               <span className={`shrink-0 text-[11.5px] font-medium ${remainingCls}`}>
-                {t('usage.kiroCreditsRemaining', { n: formatKiroCredits(kiroUsage.remainingCredits, locale) })}
+                {t('usage.kiroCreditsRemaining', { n: formatKiroCredits(credits.baseRemaining, locale) })}
               </span>
             </div>
             <span
@@ -548,8 +592,8 @@ export function KiroUsageCard({ p, u, nowMs }: { p: ProfileState; u: AccountUsag
             >
               {pct > 0 && (
                 <span
-                  className="block h-full rounded-full transition-[width] duration-500"
-                  style={{ width: `${Math.max(pct, 3)}%`, backgroundColor: kiroCreditBarColor(pct) }}
+                  className={`block h-full rounded-full transition-[width] duration-500 ${isBonusActive ? 'opacity-40' : ''}`}
+                  style={{ width: `${Math.max(pct, 3)}%`, backgroundColor: baseBarColor }}
                 />
               )}
             </span>
@@ -560,17 +604,53 @@ export function KiroUsageCard({ p, u, nowMs }: { p: ProfileState; u: AccountUsag
               <span className="shrink-0">{Math.round(pct)}%</span>
             </div>
             {hasBonus && (
-              <div
-                className="mt-1.5 inline-flex max-w-full items-center rounded bg-fill px-1.5 py-0.5 text-[11px] leading-4 text-ink-2 tabular-nums"
-                title={kiroUsage.bonusLabel ?? undefined}
-              >
-                <span className="truncate">
-                  {t('usage.kiroBonusCredits', {
-                    used: formatKiroCredits(kiroUsage.bonusUsed ?? 0, locale),
-                    limit: formatKiroCredits(kiroUsage.bonusLimit!, locale)
-                  })}
-                </span>
-              </div>
+              isBonusActive ? (
+                <div className="mt-2.5 rounded-lg bg-fill px-2.5 py-2" title={kiroUsage.bonusLabel ?? undefined}>
+                  <div className="flex items-baseline justify-between gap-2 text-[11.5px] leading-4 tabular-nums">
+                    <span className="font-medium text-ink">{t('usage.kiroBonusCreditsLabel')}</span>
+                    <span className={`shrink-0 font-semibold ${bonusRemainingCls}`}>
+                      {t('usage.kiroBonusRemainingOf', { remaining: formatKiroCredits(credits.bonusRemaining, locale), limit: formatKiroCredits(credits.bonusLimit, locale) })}
+                    </span>
+                  </div>
+                  <span
+                    className="relative mt-1.5 block h-1.5 overflow-hidden rounded-full bg-black/[0.08] dark:bg-white/[0.10]"
+                    role="progressbar"
+                    aria-label={t('usage.kiroBonusCreditsLabel')}
+                    aria-valuenow={Math.round(credits.bonusUsedPct)}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    {credits.bonusUsedPct > 0 && (
+                      <span
+                        className="block h-full rounded-full transition-[width] duration-500"
+                        style={{ width: `${Math.max(credits.bonusUsedPct, 3)}%`, backgroundColor: bonusBarColor }}
+                      />
+                    )}
+                  </span>
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] leading-4 text-ink-3 tabular-nums">
+                    <span className="truncate">
+                      {t('usage.kiroBonusCardDetail', {
+                        remaining: formatKiroCredits(credits.bonusRemaining, locale),
+                        used: formatKiroCredits(credits.bonusUsed, locale),
+                        limit: formatKiroCredits(credits.bonusLimit, locale)
+                      })}
+                    </span>
+                    <span className="shrink-0">{Math.round(credits.bonusUsedPct)}%</span>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="mt-1.5 inline-flex max-w-full items-center rounded bg-fill px-1.5 py-0.5 text-[11px] leading-4 text-ink-2 tabular-nums"
+                  title={kiroUsage.bonusLabel ?? undefined}
+                >
+                  <span className="truncate">
+                    {t('usage.kiroBonusCredits', {
+                      remaining: formatKiroCredits(credits.bonusRemaining, locale),
+                      limit: formatKiroCredits(credits.bonusLimit, locale)
+                    })}
+                  </span>
+                </div>
+              )
             )}
           </div>
           <div className="mt-2.5 grid grid-cols-2 gap-3 text-[11.5px] tabular-nums">

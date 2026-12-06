@@ -149,10 +149,11 @@ describe('resolveAccountUsageIndicator across all 5 engines', () => {
     expect(danger.alertLevel).toBe('danger')
   })
 
-  it('resolves Kiro credits (ok / warn / danger / auth_expired) with credit summary and reset date', () => {
+  it('resolves Kiro credits (base healthy / using bonus / bonus low / exhausted / auth_expired) with clear base and bonus copy', () => {
     const driver = makeDriver('kiro', 'Kiro 账号 1')
     const resetAt = new Date('2027-01-01T00:00:00Z').getTime()
 
+    // 1. Base healthy + bonus present
     const healthy = resolveAccountUsageIndicator({
       account: driver,
       usage: makeAccountUsage({
@@ -179,13 +180,70 @@ describe('resolveAccountUsageIndicator across all 5 engines', () => {
     expect(healthy.health).toBe('ok')
     expect(healthy.tone.dotClass).toBe('bg-green')
     expect(healthy.status).toBe('用量正常')
+    expect(healthy.details[0]).toContain('基础积分')
     expect(healthy.details[0]).toContain('381.83')
     expect(healthy.details[0]).toContain('1,000')
-    expect(healthy.details[0]).toContain('62%')
     expect(healthy.details.some((d) => d.includes('重置'))).toBe(true)
-    expect(healthy.details.some((d) => d.includes('奖励积分'))).toBe(true)
+    expect(healthy.details.some((d) => d.includes('赠送积分') && d.includes('40') && d.includes('50'))).toBe(true)
     expect(healthy.details.some((d) => d.includes('今日 3 次请求') && d.includes('本周 18 次请求'))).toBe(true)
 
+    // 2. Base exhausted (0 / 1,000) + bonus > 20% (397.39 / 500 left) -> normal green, NOT exhausted
+    const usingBonus = resolveAccountUsageIndicator({
+      account: driver,
+      usage: makeAccountUsage({
+        kiroUsage: {
+          planName: 'KIRO PRO',
+          usedCredits: 1000,
+          limitCredits: 1000,
+          remainingCredits: 0,
+          usedPercent: 100,
+          resetAt,
+          bonusUsed: 102.61,
+          bonusLimit: 500,
+          bonusLabel: 'Bonus',
+          fetchedAt: now,
+          source: 'acp_v3'
+        }
+      }),
+      now,
+      locale: 'zh-CN',
+      t
+    })
+    expect(usingBonus.health).toBe('ok')
+    expect(usingBonus.tone.dotClass).toBe('bg-green')
+    expect(usingBonus.tone.titleClass).toBe('text-green')
+    expect(usingBonus.status).toBe('使用赠送积分')
+    expect(usingBonus.details[0]).toContain('基础积分 剩余 0 / 1,000')
+    expect(usingBonus.details[1]).toContain('赠送积分 剩余 397.39 / 500')
+
+    // 3. Base exhausted + bonus <= 20% (80 / 500 left, 16%) -> amber warning
+    const bonusLow = resolveAccountUsageIndicator({
+      account: driver,
+      usage: makeAccountUsage({
+        kiroUsage: {
+          planName: 'KIRO PRO',
+          usedCredits: 1000,
+          limitCredits: 1000,
+          remainingCredits: 0,
+          usedPercent: 100,
+          resetAt,
+          bonusUsed: 420,
+          bonusLimit: 500,
+          bonusLabel: 'Bonus',
+          fetchedAt: now,
+          source: 'acp_v3'
+        }
+      }),
+      now,
+      locale: 'zh-CN',
+      t
+    })
+    expect(bonusLow.health).toBe('warn')
+    expect(bonusLow.tone.dotClass).toBe('bg-orange')
+    expect(bonusLow.status).toBe('赠送积分偏低')
+    expect(bonusLow.details[1]).toContain('赠送积分 剩余 80 / 500')
+
+    // 4. Base low without bonus -> amber warning
     const low = resolveAccountUsageIndicator({
       account: driver,
       usage: makeAccountUsage({
@@ -211,6 +269,7 @@ describe('resolveAccountUsageIndicator across all 5 engines', () => {
     expect(low.tone.dotClass).toBe('bg-orange')
     expect(low.status).toBe('积分偏低')
 
+    // 5. Truly exhausted: base = 0 AND bonus = 0 -> danger red
     const exhausted = resolveAccountUsageIndicator({
       account: driver,
       usage: makeAccountUsage({
@@ -221,9 +280,9 @@ describe('resolveAccountUsageIndicator across all 5 engines', () => {
           remainingCredits: 0,
           usedPercent: 100,
           resetAt,
-          bonusUsed: null,
-          bonusLimit: null,
-          bonusLabel: null,
+          bonusUsed: 500,
+          bonusLimit: 500,
+          bonusLabel: 'Bonus',
           fetchedAt: now,
           source: 'acp_v3'
         }

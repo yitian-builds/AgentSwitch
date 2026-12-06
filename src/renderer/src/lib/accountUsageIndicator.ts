@@ -1,4 +1,5 @@
 import type { MsgKey, Vars } from '@shared/i18n'
+import { resolveKiroCreditsState } from '@shared/kiroCredits'
 import { EFFORT_SUFFIX_RE, splitSpec } from '@shared/modelSpec'
 import { canUseSubscriptionQuota } from '@shared/providerCapabilities'
 import { isProfileRateLimited, isQuotaErrorRateLimitedActive, isQuotaLimitedAt, isQuotaWindowCurrent } from '@shared/rateLimit'
@@ -173,11 +174,12 @@ function makeResult(
     extraTooltipLines?: string[]
     alertLevel?: 'ok' | 'warn' | 'danger'
     suggestSwitch?: boolean
+    tone?: QuotaDotTone
   }
 ): AccountUsageIndicator {
   return {
     health,
-    tone: QUOTA_DOT_TONE[health],
+    tone: opts?.tone ?? QUOTA_DOT_TONE[health],
     status,
     subtitle: opts?.subtitle ?? null,
     details: opts?.details ?? [],
@@ -237,33 +239,47 @@ export function resolveAccountUsageIndicator({
     return makeResult('danger', t('status.notLoggedIn'), { suggestSwitch: true })
   }
 
-  // 2. Kiro (credits + local requests)
+  // 2. Kiro (credits + bonus credits + local requests)
   if (account.kind === 'kiro') {
     const kiroUsage = u?.kiroUsage ?? null
     const localLines = formatKiroLocalRequests(u, locale, t)
     const creditDetails: string[] = []
-    let usedPct = 0
-    let remaining = 0
-    if (kiroUsage) {
-      usedPct = Math.min(100, Math.max(0, Number.isFinite(kiroUsage.usedPercent) ? kiroUsage.usedPercent : 0))
-      remaining = Math.max(0, Number.isFinite(kiroUsage.remainingCredits) ? kiroUsage.remainingCredits : 0)
-      creditDetails.push(
-        t('usage.kiroRemainingDetail', {
-          remaining: formatKiroCredits(remaining, locale),
-          limit: formatKiroCredits(kiroUsage.limitCredits, locale),
-          pct: Math.round(usedPct)
-        })
-      )
-      if (kiroUsage.resetAt) {
-        creditDetails.push(t('usage.kiroResetsOn', { date: formatKiroResetDate(kiroUsage.resetAt, locale) }))
-      }
-      if (kiroUsage.bonusLimit !== null && kiroUsage.bonusLimit > 0) {
+    const credits = kiroUsage ? resolveKiroCreditsState(kiroUsage) : null
+    if (kiroUsage && credits) {
+      if (credits.hasBonus) {
+        if (kiroUsage.resetAt) {
+          creditDetails.push(
+            t('usage.kiroBaseRemainingDetail', {
+              remaining: formatKiroCredits(credits.baseRemaining, locale),
+              limit: formatKiroCredits(credits.baseLimit, locale),
+              reset: t('usage.kiroResetsOn', { date: formatKiroResetDate(kiroUsage.resetAt, locale) })
+            })
+          )
+        } else {
+          creditDetails.push(
+            t('usage.kiroBaseRemainingNoReset', {
+              remaining: formatKiroCredits(credits.baseRemaining, locale),
+              limit: formatKiroCredits(credits.baseLimit, locale)
+            })
+          )
+        }
         creditDetails.push(
-          t('usage.kiroBonusCredits', {
-            used: formatKiroCredits(kiroUsage.bonusUsed ?? 0, locale),
-            limit: formatKiroCredits(kiroUsage.bonusLimit, locale)
+          t('usage.kiroBonusRemainingDetail', {
+            remaining: formatKiroCredits(credits.bonusRemaining, locale),
+            limit: formatKiroCredits(credits.bonusLimit, locale)
           })
         )
+      } else {
+        creditDetails.push(
+          t('usage.kiroRemainingDetail', {
+            remaining: formatKiroCredits(credits.baseRemaining, locale),
+            limit: formatKiroCredits(credits.baseLimit, locale),
+            pct: Math.round(credits.baseUsedPct)
+          })
+        )
+        if (kiroUsage.resetAt) {
+          creditDetails.push(t('usage.kiroResetsOn', { date: formatKiroResetDate(kiroUsage.resetAt, locale) }))
+        }
       }
     }
 
@@ -281,12 +297,23 @@ export function resolveAccountUsageIndicator({
         suggestSwitch: true
       })
     }
-    if (kiroUsage) {
+    if (kiroUsage && credits) {
       const details = [...creditDetails, ...localLines]
-      if (remaining <= 0 || usedPct >= 95) {
+      if (credits.health === 'exhausted') {
         return makeResult('danger', t('usage.kiroExhausted'), { details, alertLevel: 'danger', suggestSwitch: true })
       }
-      if (usedPct >= 80) {
+      if (credits.mode === 'bonus') {
+        if (credits.health === 'warning') {
+          return makeResult('warn', t('usage.kiroBonusLow'), { details, alertLevel: 'warn', suggestSwitch: true })
+        }
+        // Running on bonus credits is healthy, but the title uses the vivid green so it reads
+        // differently from the regular "base credits OK" state.
+        return makeResult('ok', t('usage.kiroUsingBonus'), {
+          details,
+          tone: { ...QUOTA_DOT_TONE.ok, titleClass: 'text-green' }
+        })
+      }
+      if (credits.health === 'warning') {
         return makeResult('warn', t('usage.kiroLow'), { details, alertLevel: 'warn', suggestSwitch: true })
       }
       return makeResult('ok', t('usage.okShort'), { details })
