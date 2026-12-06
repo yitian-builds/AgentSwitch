@@ -67,7 +67,7 @@ type RepoStatus = Extract<GitStatus, { repo: true }>
 
 const sampleStatus: RepoStatus = {
   repo: true,
-  repoPath: '/Users/yitian/Project/XSeamlessTranslator',
+  repoPath: '/Users/dev/Project/XSeamlessTranslator',
   branch: 'main',
   detached: null,
   upstream: 'origin/main',
@@ -97,7 +97,7 @@ describe('GitGraphView standalone window top toolbar drag & no-drag hit regions'
     const okResult: GitMutationResult = { ok: true }
     const html = renderToStaticMarkup(
       createElement(GitGraphView, {
-        dir: '/Users/yitian/Project/XSeamlessTranslator',
+        dir: '/Users/dev/Project/XSeamlessTranslator',
         open: true,
         standalone: true,
         initialView: 'history',

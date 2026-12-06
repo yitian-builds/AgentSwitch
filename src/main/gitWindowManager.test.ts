@@ -161,12 +161,12 @@ class FakeGitWindow implements GitBrowserWindowLike {
 
 describe('gitWindowManager helpers', () => {
   it('normalizes repository keys and initial tabs', () => {
-    expect(normalizeGitRepoKey('  /Users/yitian/Project/AgentSwitch/  ')).toBe('/Users/yitian/Project/AgentSwitch')
+    expect(normalizeGitRepoKey('  /Users/dev/Project/AgentSwitch/  ')).toBe('/Users/dev/Project/AgentSwitch')
     expect(normalizeGitRepoKey('')).toBe('')
     expect(normalizeInitialGitTab('status')).toBe('status')
     expect(normalizeInitialGitTab('history')).toBe('history')
     expect(normalizeInitialGitTab(undefined)).toBe('history')
-    expect(formatGitWindowTitle('/Users/yitian/Project/AgentSwitch')).toBe('AgentSwitch — AgentSwitch Git')
+    expect(formatGitWindowTitle('/Users/dev/Project/AgentSwitch')).toBe('AgentSwitch — AgentSwitch Git')
   })
 
   it('clamps persisted window bounds inside connected displays, recovers off-screen windows, and heals zoomed workArea bounds', () => {

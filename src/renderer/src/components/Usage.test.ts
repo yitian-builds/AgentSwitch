@@ -495,7 +495,7 @@ describe('KiroUsageCard', () => {
     defaultModel: '',
     autoApprove: 'cli',
     createdAt: 0,
-    binaryPath: '/Users/oneday/.local/bin/kiro-cli',
+    binaryPath: '/Users/dev/.local/bin/kiro-cli',
     loggedIn: true,
     installing: false,
     status: 'idle',

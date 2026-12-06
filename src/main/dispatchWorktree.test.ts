@@ -17,9 +17,9 @@ import {
 describe('dispatch path helpers & concurrency pool', () => {
   it('detects external volume paths under /Volumes/ and auto-downgrades write concurrency to 2', () => {
     expect(isExternalVolumePath('/Volumes/PortableSSD/Project')).toBe(true)
-    expect(isExternalVolumePath('/Users/yitian/Project')).toBe(false)
+    expect(isExternalVolumePath('/Users/dev/Project')).toBe(false)
 
-    const localPool = new DispatchConcurrencyPool({ cwd: '/Users/yitian/Project' })
+    const localPool = new DispatchConcurrencyPool({ cwd: '/Users/dev/Project' })
     expect({
       maxWrite: localPool.writeLimit,
       maxRead: localPool.readLimit,

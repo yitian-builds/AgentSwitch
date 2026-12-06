@@ -202,21 +202,21 @@ describe('isGitTagsSectionExpanded', () => {
 describe('matchesRepoChangedPath & parseGitWindowParams', () => {
   it('matches exact repo path, trailing slashes, and subdirectory project paths', async () => {
     const { matchesRepoChangedPath } = await import('./gitSidebar')
-    expect(matchesRepoChangedPath('/Users/yitian/Project/AgentSwitch', '/Users/yitian/Project/AgentSwitch/', null)).toBe(true)
-    expect(matchesRepoChangedPath('/Users/yitian/Project/AgentSwitch', '/Users/yitian/Project/AgentSwitch/packages/ui', null)).toBe(true)
-    expect(matchesRepoChangedPath('/Users/yitian/Project/AgentSwitch', '/Users/yitian/Project/Other', '/Users/yitian/Project/AgentSwitch')).toBe(true)
-    expect(matchesRepoChangedPath('/Users/yitian/Project/AgentSwitch', '/Users/yitian/Project/AgentSwitchPro', null)).toBe(false)
-    expect(matchesRepoChangedPath('', '/Users/yitian/Project/AgentSwitch', null)).toBe(false)
+    expect(matchesRepoChangedPath('/Users/dev/Project/AgentSwitch', '/Users/dev/Project/AgentSwitch/', null)).toBe(true)
+    expect(matchesRepoChangedPath('/Users/dev/Project/AgentSwitch', '/Users/dev/Project/AgentSwitch/packages/ui', null)).toBe(true)
+    expect(matchesRepoChangedPath('/Users/dev/Project/AgentSwitch', '/Users/dev/Project/Other', '/Users/dev/Project/AgentSwitch')).toBe(true)
+    expect(matchesRepoChangedPath('/Users/dev/Project/AgentSwitch', '/Users/dev/Project/AgentSwitchPro', null)).toBe(false)
+    expect(matchesRepoChangedPath('', '/Users/dev/Project/AgentSwitch', null)).toBe(false)
   })
 
   it('parses standalone Git window URL search params for repoPath and initialView', async () => {
     const { parseGitWindowParams } = await import('./gitSidebar')
-    expect(parseGitWindowParams('?window=git&repo=%2FUsers%2Fyitian%2FProject%2FAgentSwitch&tab=history')).toEqual({
-      repoPath: '/Users/yitian/Project/AgentSwitch',
+    expect(parseGitWindowParams('?window=git&repo=%2FUsers%2Fdev%2FProject%2FAgentSwitch&tab=history')).toEqual({
+      repoPath: '/Users/dev/Project/AgentSwitch',
       initialView: 'history'
     })
-    expect(parseGitWindowParams('?window=git&repo=%2FUsers%2Fyitian%2FProject%2FAgentSwitch&tab=status')).toEqual({
-      repoPath: '/Users/yitian/Project/AgentSwitch',
+    expect(parseGitWindowParams('?window=git&repo=%2FUsers%2Fdev%2FProject%2FAgentSwitch&tab=status')).toEqual({
+      repoPath: '/Users/dev/Project/AgentSwitch',
       initialView: 'working-copy'
     })
   })
