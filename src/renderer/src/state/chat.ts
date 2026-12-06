@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 import type { ChatEvent, ChatFlushRequest, HistoryEntry, HistoryMessage, HistoryStat, HistoryThread, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, RunAttachment } from '@shared/types'
 import { isProfileRateLimited } from '@shared/rateLimit'
 import { CHAT_CLOSE_EVENT, type ChatCloseDecision } from '@shared/chat'
-import type { Activity, AgentRef, AssistantMessage, Attachment, ChatState, Message, MessageInput, MessageQuote, QueuedMessage, SystemMessage, Thinking, Thread, UserMessage } from '@shared/chat'
+import type { Activity, AgentRef, AssistantMessage, Attachment, ChatSaveResult, ChatState, Message, MessageInput, MessageQuote, QueuedMessage, SystemMessage, Thinking, Thread, UserMessage } from '@shared/chat'
 import type { CheckpointChoice, RewindExecuteResult } from '@shared/checkpoints'
 import { LEGACY_BUNDLE_FORMAT, type ExportedThread, type ThreadBundle } from '@shared/transfer'
 import { deriveRelativePath, joinPosixRelative, outputRefsForMessage, toPosixPath } from '@shared/fileResolve'
@@ -45,10 +45,39 @@ let microPersistScheduled = false
 let permissionEventsDuringRestore: Map<string, PermissionResolution | null> | null = new Map()
 let eventsDuringLoad: ChatEvent[] | null = []
 
+/** Real cause of the last failed save, shown in the warning banner. Cleared by the next successful save. */
+export type ChatSaveError = { code: string; threadId?: string }
+let saveError: ChatSaveError | null = null
+
 function setStatus(next: ChatStatus) {
   if (status === next) return
   status = next
   statusListeners.forEach((listener) => listener())
+}
+
+/** Accepts the current result object and the older boolean reply. */
+export function normalizeSaveResult(result: ChatSaveResult | boolean | null | undefined): ChatSaveResult {
+  if (result === true) return { ok: true }
+  if (result && typeof result === 'object' && typeof result.ok === 'boolean') {
+    if (result.ok) return { ok: true }
+    const code = typeof result.code === 'string' && result.code ? result.code : 'UNKNOWN'
+    return { ok: false, code, message: typeof result.message === 'string' ? result.message : '', ...(result.threadId ? { threadId: result.threadId } : {}) }
+  }
+  return { ok: false, code: 'UNKNOWN', message: '' }
+}
+
+function recordSaveResult(result: ChatSaveResult) {
+  const next: ChatSaveError | null = result.ok ? null : { code: result.code, ...(result.threadId ? { threadId: result.threadId } : {}) }
+  if (saveError?.code === next?.code && saveError?.threadId === next?.threadId) return
+  saveError = next
+  statusListeners.forEach((listener) => listener())
+}
+
+export const getChatSaveError = (): ChatSaveError | null => saveError
+export const getChatStatus = (): ChatStatus => status
+
+export function useChatSaveError(): ChatSaveError | null {
+  return useSyncExternalStore(subscribeStatus, getChatSaveError)
 }
 
 export function useChatStatus(): ChatStatus {
@@ -116,8 +145,13 @@ function persist() {
   if (!batch) return
   immediatePersistPending = false
   const attempt = ++revision
-  saving = window.agentswitch.chat.save(session, attempt, batch.changes).catch(() => false).then((saved) => {
+  saving = window.agentswitch.chat.save(session, attempt, batch.changes).then(normalizeSaveResult, (error: unknown): ChatSaveResult => ({
+    // IPC itself failed, e.g. the payload could not be cloned. The main process never saw it.
+    ok: false, code: 'E_IPC', message: error instanceof Error ? error.message : String(error)
+  })).then((result) => {
+    const saved = result.ok
     if (attempt === revision) {
+      recordSaveResult(result)
       if (saved) {
         batch.acknowledge()
         evictThreads()
@@ -151,6 +185,7 @@ export async function persistThreadImport(): Promise<void> {
   saving = job
   try {
     await job
+    recordSaveResult({ ok: true })
     setStatus('ready')
   } catch (error) {
     setStatus('saveFailed')
@@ -165,13 +200,15 @@ function flushPendingChats(): boolean {
   const batch = writes.snapshot()
   if (!session || !batch) return true
   clearPersistTimer()
-  let saved = false
+  let result: ChatSaveResult
   try {
-    saved = window.agentswitch.chat.flush(session, ++revision, batch.changes)
-  } catch {
+    result = normalizeSaveResult(window.agentswitch.chat.flush(session, ++revision, batch.changes))
+  } catch (error) {
     // Keep the pending changes available if the synchronous IPC fails.
+    result = { ok: false, code: 'E_IPC', message: error instanceof Error ? error.message : String(error) }
   }
-  if (saved) {
+  recordSaveResult(result)
+  if (result.ok) {
     immediatePersistPending = false
     batch.acknowledge()
     setStatus('ready')

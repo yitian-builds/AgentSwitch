@@ -73,6 +73,7 @@ import { limitConcurrency } from './ioLimit'
 import { storedThread } from '@shared/chat'
 import { ChatTransport } from './chatTransport'
 import { ChatStore } from './chatStore'
+import { writeCrashLog } from './crashLog'
 import { createCliUpdateHandler } from './cliUpdate'
 import type { ApiKeyConfig } from '@shared/types'
 
@@ -717,7 +718,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
 
   // ---- models / chat ------------------------------------------------------------------
   ipcMain.handle(IPC.modelsList, (_e, id: unknown, refresh?: boolean) => listModels(assertId(id), refresh === true))
-  const chatStore = new ChatStore(app.getPath('userData'), (threadId) => orchestrator.hasActiveTurn(threadId))
+  const chatSaveLog = join(app.getPath('logs'), 'chat-save.log')
+  const chatStore = new ChatStore(app.getPath('userData'), (threadId) => orchestrator.hasActiveTurn(threadId),
+    (event, details) => writeCrashLog(chatSaveLog, event, details))
   const chatTransport = new ChatTransport()
   let stageCleanup: ReturnType<typeof setTimeout> | undefined
   let searchSequence = 0
@@ -775,7 +778,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     const projectDir = typeof req.projectDir === 'string' ? req.projectDir : undefined
     return chatStore.searchMessages({ query, limit, projectId, projectDir }, () => seq === searchMessagesSequence)
   })
-  ipcMain.handle(IPC.chatStoreSave, (_e, session: unknown, revision: unknown, changes: unknown) => chatStore.save(session, revision, changes))
+  ipcMain.handle(IPC.chatStoreSave, (_e, session: unknown, revision: unknown, changes: unknown) => chatStore.saveDetailed(session, revision, changes))
   ipcMain.handle(IPC.chatStoreSaveImportBatch, async (e, session: unknown, revision: unknown, changes: unknown) => {
     const active = finishingImport
     if (active?.sender !== e.sender) throw new Error(t('xfer.rendererStopped'))
@@ -787,7 +790,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     }
   })
   ipcMain.on(IPC.chatStoreFlush, (e, session: unknown, revision: unknown, changes: unknown) => {
-    e.returnValue = chatStore.flush(session, revision, changes)
+    e.returnValue = chatStore.flushDetailed(session, revision, changes)
   })
   ipcMain.handle(IPC.chatSend, (_e, req: RunRequest) => {
     if (shutdown.sendsPaused()) throw new Error(t('main.busy'))

@@ -20,7 +20,7 @@ const SettingsDialog = lazy(() => import('./components/SettingsDialog').then((m)
 const OnboardingPage = lazy(() => import('./pages/OnboardingPage').then((m) => ({ default: m.OnboardingPage })))
 import { useI18n, t } from './state/i18n'
 import { useStartThread } from './state/threads'
-import { activeThread, clearUnread, onTurnFinished, resolveUnsavedChatClose, selectThread, useChat, useChatStatus, useUnsavedChatClose } from './state/chat'
+import { activeThread, clearUnread, onTurnFinished, resolveUnsavedChatClose, selectThread, useChat, useChatSaveError, useChatStatus, useUnsavedChatClose } from './state/chat'
 
 /** Native menu bar → navigation (About / Settings… ⌘, / New Chat ⌘N / Search ⌘K). */
 function MenuBridge({ chatsAvailable }: { chatsAvailable: boolean }) {
@@ -273,12 +273,29 @@ function ChatShell({ locale }: { locale: string }) {
         {status === 'saveFailed' && (
           <div role="alert" className="shrink-0 bg-warn-soft py-2 pr-4 pl-3 text-sm text-ink"
             style={trafficLightOwner !== 'none' ? { paddingLeft: TRAFFIC_LIGHT_SAFE_LEFT_PX } : undefined}>
-            {t('chat.saveFailed')}
+            <SaveFailedMessage />
           </div>
         )}
       </div>
       {confirmClose && <UnsavedChatDialog />}
     </>
+  )
+}
+
+// Errno codes where the disk-space / permission hint is actually relevant.
+const DISK_SAVE_ERRORS = new Set(['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EROFS', 'EIO'])
+
+function SaveFailedMessage() {
+  const error = useChatSaveError()
+  return (
+    <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+      <span>{t(error && DISK_SAVE_ERRORS.has(error.code) ? 'chat.saveFailedDisk' : 'chat.saveFailed')}</span>
+      {error && (
+        <span className="min-w-0 truncate font-mono text-[12px] text-warn-muted" title={error.threadId ? `${error.code} · ${error.threadId}` : error.code}>
+          {t('chat.saveFailedCode', { code: error.code })}
+        </span>
+      )}
+    </span>
   )
 }
 

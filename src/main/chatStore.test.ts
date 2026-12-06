@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AssistantMessage, OutputFileRef, Thread } from '@shared/chat'
@@ -385,4 +385,40 @@ it('never publishes a repair over a newer synchronous renderer flush', async () 
   }
   expect(await healing.loadThread('race', true)).toEqual(newest)
   expect(JSON.parse(readFileSync(join(chats, 'race.json'), 'utf8'))).toEqual(newest)
+})
+
+describe('save failure reporting', () => {
+  it('returns and logs the real code, message and thread id instead of a bare false', async () => {
+    const log = vi.fn()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const logged = new ChatStore(userData, undefined, log)
+    const { session } = await logged.open(null, false, true)
+    expect(await logged.save(session, 1, { upserts: [thread('t')], deletes: [] })).toBe(true)
+
+    const conflict = await logged.saveDetailed(session, 2, { upserts: [], deletes: [], patches: [{ fields: { id: 't' }, order: ['ghost'] }] })
+    expect(conflict).toMatchObject({ ok: false, code: 'E_PATCH_CONFLICT', threadId: 't' })
+    expect(log).toHaveBeenLastCalledWith('chat save failed', expect.objectContaining({ code: 'E_PATCH_CONFLICT', threadId: 't', message: expect.stringContaining('ghost') }))
+
+    expect(await logged.saveDetailed(session + 1, 3, { upserts: [], deletes: [] })).toMatchObject({ ok: false, code: 'E_STALE_SESSION' })
+    expect(await logged.saveDetailed(session, 3, { upserts: [{ id: 'bad' }], deletes: [] })).toMatchObject({ ok: false, code: 'E_INVALID_CHANGES' })
+    expect(logged.flushDetailed(session, 3, { upserts: [], deletes: [], patches: [{ fields: { id: 'missing' } }] }))
+      .toMatchObject({ ok: false, code: 'E_PATCH_BASE_MISSING', threadId: 'missing' })
+  })
+
+  it.skipIf(process.getuid?.() === 0)('passes through filesystem errno codes such as EACCES', async () => {
+    const log = vi.fn()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const logged = new ChatStore(userData, undefined, log)
+    const { session } = await logged.open(null, false, true)
+    expect(await logged.save(session, 1, { upserts: [thread('t')], deletes: [] })).toBe(true)
+    chmodSync(chats, 0o500)
+    try {
+      const result = await logged.saveDetailed(session, 2, { upserts: [thread('t', 'Renamed')], deletes: [] })
+      expect(result).toMatchObject({ ok: false, code: 'EACCES', threadId: 't' })
+      expect(logged.flushDetailed(session, 2, { upserts: [thread('t', 'Renamed')], deletes: [] })).toMatchObject({ ok: false, code: 'EACCES', threadId: 't' })
+      expect(log).toHaveBeenCalledWith('chat flush failed', expect.objectContaining({ code: 'EACCES', threadId: 't' }))
+    } finally {
+      chmodSync(chats, 0o700)
+    }
+  })
 })

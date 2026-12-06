@@ -270,6 +270,14 @@ export interface ChatChanges {
   index?: ChatIndex
 }
 
+/**
+ * Result of a chat save/flush. A failure carries a short, real error summary (errno code such as
+ * ENOSPC/EACCES, or a store code such as E_PATCH_CONFLICT) so the UI does not have to guess.
+ */
+export type ChatSaveResult =
+  | { ok: true }
+  | { ok: false; code: string; message: string; threadId?: string }
+
 export interface ChatBodyPage {
   bytes: Uint8Array
   cursor: string | null

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatChanges, MessageInput, OpenChats, Thread } from '@shared/chat'
+import type { ChatChanges, ChatSaveResult, MessageInput, OpenChats, Thread } from '@shared/chat'
 import type { ChatEvent, ChatFlushAck, ChatFlushRequest, RunRequest } from '@shared/types'
 
 vi.mock('./i18n', () => ({ t: (key: string) => key }))
@@ -27,7 +27,7 @@ const api = {
   stop: vi.fn(),
   stopStep: vi.fn(),
   deleteThread: vi.fn(),
-  save: vi.fn<(session: number, revision: number, changes: ChatChanges) => Promise<{ ok: boolean; revision: number }>>(),
+  save: vi.fn<(session: number, revision: number, changes: ChatChanges) => Promise<ChatSaveResult | { ok: boolean; revision: number }>>(),
   flush: vi.fn<(session: number, revision: number, changes: ChatChanges) => boolean>(),
   onFlushRequest: vi.fn<(callback: (req: ChatFlushRequest) => void) => () => void>(),
   ackFlush: vi.fn<(ack: ChatFlushAck) => void>(),
@@ -822,5 +822,39 @@ describe('immediate persistence, quit flush, and interrupted turn recovery', () 
       endedAt: null,
       dispatchedBy: input.driver
     })
+  })
+})
+
+describe('save failure reporting', () => {
+  it('keeps the real error code from the main process and clears it after the next successful save', async () => {
+    await open()
+    api.save.mockResolvedValueOnce({ ok: false, code: 'E_PATCH_CONFLICT', message: 'patch references unavailable message u1', threadId: fixture.id })
+    chat.updateThread(fixture.id, { projectDir: '/tmp/renamed' })
+    await vi.advanceTimersByTimeAsync(900)
+    expect(api.save).toHaveBeenCalledTimes(1)
+    expect(chat.getChatStatus()).toBe('saveFailed')
+    expect(chat.getChatSaveError()).toEqual({ code: 'E_PATCH_CONFLICT', threadId: fixture.id })
+
+    // The failed batch is retried; success clears both the banner and the code.
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(api.save).toHaveBeenCalledTimes(2)
+    expect(chat.getChatStatus()).toBe('ready')
+    expect(chat.getChatSaveError()).toBeNull()
+  })
+
+  it('reports an IPC rejection as E_IPC instead of a disk problem', async () => {
+    await open()
+    api.save.mockRejectedValueOnce(new Error('An object could not be cloned.'))
+    chat.updateThread(fixture.id, { projectDir: '/tmp/renamed' })
+    await vi.advanceTimersByTimeAsync(900)
+    expect(chat.getChatSaveError()).toEqual({ code: 'E_IPC' })
+  })
+
+  it('accepts both result objects and legacy boolean replies', async () => {
+    await open()
+    expect(chat.normalizeSaveResult(true)).toEqual({ ok: true })
+    expect(chat.normalizeSaveResult({ ok: true })).toEqual({ ok: true })
+    expect(chat.normalizeSaveResult(false)).toMatchObject({ ok: false, code: 'UNKNOWN' })
+    expect(chat.normalizeSaveResult({ ok: false, code: 'ENOSPC', message: 'no space' })).toEqual({ ok: false, code: 'ENOSPC', message: 'no space' })
   })
 })

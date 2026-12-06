@@ -4,7 +4,7 @@ import { gunzip } from 'node:zlib'
 import type { AppInstallRestriction, AppUpdateState } from '@shared/appUpdate'
 import type { CheckpointChoice, CheckpointResult, RewindCheckResult, RewindExecuteResult, TurnCheckpoint } from '@shared/checkpoints'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
-import type { ChatBodyPage, ChatChanges, ChatSearchHit, ChatSearchRequest, OpenChats, StoredThread } from '@shared/chat'
+import type { ChatBodyPage, ChatChanges, ChatSaveResult, ChatSearchHit, ChatSearchRequest, OpenChats, StoredThread } from '@shared/chat'
 import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceCacheSnapshot, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
 import type { CommitImportRequest, CommitImportResult, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
@@ -173,9 +173,9 @@ const api = {
       ipcRenderer.invoke(IPC.chatSearchMessages, typeof req === 'string' ? { query: req } : req),
     saveImportBatch: (session: number, revision: number, changes: ChatChanges): Promise<boolean> =>
       ipcRenderer.invoke(IPC.chatStoreSaveImportBatch, session, revision, changes),
-    save: (session: number, revision: number, changes: ChatChanges): Promise<boolean> =>
+    save: (session: number, revision: number, changes: ChatChanges): Promise<ChatSaveResult> =>
       ipcRenderer.invoke(IPC.chatStoreSave, session, revision, changes),
-    flush: (session: number, revision: number, changes: ChatChanges): boolean =>
+    flush: (session: number, revision: number, changes: ChatChanges): ChatSaveResult =>
       ipcRenderer.sendSync(IPC.chatStoreFlush, session, revision, changes),
     /** Main asks for an immediate flush before quitting; reply with ackFlush using the same requestId. */
     onFlushRequest: (cb: (req: ChatFlushRequest) => void): (() => void) => subscribe(IPC.chatFlushRequest, cb),

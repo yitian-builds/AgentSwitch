@@ -5,7 +5,7 @@ import { ChatSearchIndex } from './chatSearchIndex'
 import { chatMetadata } from './chatSummary'
 import { limitConcurrency } from './ioLimit'
 import { join } from 'node:path'
-import { storedThread, type ChatChanges, type ChatIndex, type ChatSearchHit, type ChatSearchRequest, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread } from '@shared/chat'
+import { storedThread, type ChatChanges, type ChatIndex, type ChatSaveResult, type ChatSearchHit, type ChatSearchRequest, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread } from '@shared/chat'
 
 const INDEX = 'index.json'
 const BACKUP = 'legacy-localstorage-backup.json'
@@ -163,6 +163,7 @@ function healInterruptedThread(thread: StoredThread): StoredThread {
 }
 
 type IndexedChat = { file: string; bytes: number; mtime: number; summary: Thread }
+type StagedThread = { thread: StoredThread; file: string; bytes: number; mtime: number }
 type DiskIndex = ChatIndex & { legacyDeleted?: string[]; summaries?: IndexedChat[] }
 
 function projectThread(thread: StoredThread): StoredThread {
@@ -203,7 +204,7 @@ function mergePatch(previous: StoredThread | null, { fields, unset, messages, or
   const ordered = order ?? previous?.messages.map((message) => message.id) ?? []
   const next = ordered.map((id) => {
     const message = existing.get(id)
-    if (!message) throw new Error('Chat patch references an unavailable message')
+    if (!message) throw new ChatSaveError('E_PATCH_CONFLICT', `patch references unavailable message ${id}`, fields.id)
     return message
   })
   // Metadata-only changes must retain the original array even for old messages without unique IDs.
@@ -211,7 +212,33 @@ function mergePatch(previous: StoredThread | null, { fields, unset, messages, or
   for (const key of unset ?? []) delete merged[key]
   return parseThread(merged)
 }
-type ChatFault = { code?: string; name?: string }
+type ChatFault = { code?: string; name?: string; message?: string }
+
+/** A save failure with a stable code, so the UI and logs can show what actually went wrong. */
+export class ChatSaveError extends Error {
+  constructor(readonly code: string, message: string, readonly threadId?: string) {
+    super(message)
+    this.name = 'ChatSaveError'
+  }
+}
+
+export type ChatStoreLog = (event: string, details: Record<string, unknown>) => void
+
+/** Short summary for the renderer. The full message stays in the log file. */
+export function chatSaveFailure(error: unknown, threadId?: string): Extract<ChatSaveResult, { ok: false }> {
+  const fault = (error ?? {}) as ChatFault & { threadId?: string }
+  const code = typeof fault.code === 'string' && fault.code ? fault.code : (typeof fault.name === 'string' && fault.name ? fault.name : 'UNKNOWN')
+  const message = (typeof fault.message === 'string' ? fault.message : String(error)).replace(/\s+/g, ' ').slice(0, 160)
+  const thread = typeof fault.threadId === 'string' ? fault.threadId : threadId
+  return { ok: false, code, message, ...(thread ? { threadId: thread } : {}) }
+}
+
+const withThread = (error: unknown, threadId: string): unknown => {
+  if (error && typeof error === 'object' && !('threadId' in error && (error as { threadId?: unknown }).threadId)) {
+    try { Object.assign(error, { threadId }) } catch { /* Frozen errors keep their own context. */ }
+  }
+  return error
+}
 const missing = (error: unknown) => (error as ChatFault | null)?.code === 'ENOENT'
 
 function fileExists(path: string): boolean {
@@ -301,8 +328,21 @@ export class ChatStore {
   private searchIndex = new ChatSearchIndex()
   private pending: Promise<unknown> = Promise.resolve()
 
-  constructor(userData: string, private readonly hasActiveTurn?: (threadId: string) => boolean) {
+  constructor(
+    userData: string,
+    private readonly hasActiveTurn?: (threadId: string) => boolean,
+    private readonly log: ChatStoreLog = () => {}
+  ) {
     this.dir = join(userData, 'chats')
+  }
+
+  private reportFailure(event: string, error: unknown, threadId?: string): Extract<ChatSaveResult, { ok: false }> {
+    const failure = chatSaveFailure(error, threadId)
+    console.error(`[chatStore] ${event}`, failure.code, failure.threadId ?? '-', failure.message)
+    try {
+      this.log(event, { code: failure.code, threadId: failure.threadId ?? null, message: (error as ChatFault | null)?.message ?? String(error) })
+    } catch { /* Logging must never turn a save failure into a crash. */ }
+    return failure
   }
 
   private runSerial<T>(job: () => Promise<T>): Promise<T> {
@@ -515,31 +555,41 @@ export class ChatStore {
 
   /** Close/reload can supersede a staged asynchronous save. No async rename is left in flight. */
   flush(session: unknown, revision: unknown, changes: unknown): boolean {
-    if (!this.valid(session, revision) || !isChatChanges(changes)) return false
-    if (revision <= this.revision) return true
+    return this.flushDetailed(session, revision, changes).ok
+  }
+
+  flushDetailed(session: unknown, revision: unknown, changes: unknown): ChatSaveResult {
+    const rejected = this.rejectRequest(session, revision, changes)
+    if (rejected) return this.reportFailure('chat flush rejected', rejected)
+    if ((revision as number) <= this.revision) return { ok: true }
+    const request = changes as ChatChanges
+    let threadId: string | undefined
     try {
       mkdirSync(this.dir, { recursive: true })
       const flushedThreads: { thread: StoredThread; file: string }[] = []
-      for (const thread of changes.upserts) {
+      for (const thread of request.upserts) {
         if (!thread.preview) {
+          threadId = thread.id
           const name = threadFile(thread.id)
           const stored = storedThread(thread)
           atomicWrite(join(this.dir, name), JSON.stringify(stored))
           flushedThreads.push({ thread: stored, file: name })
         }
       }
-      for (const patch of changes.patches ?? []) {
+      for (const patch of request.patches ?? []) {
+        threadId = patch.fields.id
         const name = threadFile(patch.fields.id)
         const path = join(this.dir, name)
         const prior = fileExists(path) ? readThread(path, name) : null
-        if (!prior) throw new Error('Cannot apply a chat patch without its original file')
+        if (!prior) throw new ChatSaveError('E_PATCH_BASE_MISSING', 'cannot apply a chat patch without its original file', patch.fields.id)
         const merged = mergePatch(prior, patch)
         atomicWrite(path, JSON.stringify(merged))
         flushedThreads.push({ thread: merged, file: name })
       }
-      if (this.migrationPending && changes.deletes.length) {
-        const deleted = new Set([...this.legacyDeleted, ...changes.deletes])
-        atomicWrite(join(this.dir, INDEX), this.serializeIndex(changes.index ?? this.selection, this.summaries, deleted))
+      threadId = undefined
+      if (this.migrationPending && request.deletes.length) {
+        const deleted = new Set([...this.legacyDeleted, ...request.deletes])
+        atomicWrite(join(this.dir, INDEX), this.serializeIndex(request.index ?? this.selection, this.summaries, deleted))
       }
       const summaries: IndexedChat[] = flushedThreads.map(({ thread, file }) => {
         try {
@@ -554,68 +604,98 @@ export class ChatStore {
         bytes: summaries[idx].bytes,
         mtime: summaries[idx].mtime
       }))
-      this.publish([], changes, summaries, indexedThreads)
+      this.publish([], request, summaries, indexedThreads)
       atomicWrite(join(this.dir, INDEX), this.serializeIndex(this.selection))
       // Changed files will be re-indexed on the next open via the file fingerprint.
-      this.revision = revision
-      return true
+      this.revision = revision as number
+      return { ok: true }
     } catch (error) {
-      console.error('[chatStore] chat flush failed', (error as ChatFault).code ?? (error as ChatFault).name)
-      return false
+      return this.reportFailure('chat flush failed', error, threadId)
     }
   }
 
   save(session: unknown, revision: unknown, changes: unknown): Promise<boolean> {
-    return this.saveImportBatch(session, revision, changes, () => true).catch((error) => {
-      console.error('[chatStore] chat save failed', (error as ChatFault).code ?? (error as ChatFault).name)
-      return false
-    })
+    return this.saveDetailed(session, revision, changes).then((result) => result.ok)
+  }
+
+  /** Debounced renderer save. Never rejects: failures come back as a short coded summary. */
+  saveDetailed(session: unknown, revision: unknown, changes: unknown): Promise<ChatSaveResult> {
+    return this.writeBatch(session, revision, changes, () => true).then((result) =>
+      result.ok ? result : this.reportFailure('chat save rejected', result), (error) =>
+      this.reportFailure('chat save failed', error))
   }
 
   saveImportBatch(session: unknown, revision: unknown, changes: unknown, isCurrent: () => boolean): Promise<boolean> {
-    return this.runSerial(async () => {
-      if (!this.valid(session, revision) || !isChatChanges(changes) || !isCurrent()) return false
-      if (revision <= this.revision) return true
+    return this.writeBatch(session, revision, changes, isCurrent).then((result) => result.ok, (error) => {
+      this.reportFailure('chat import batch failed', error)
+      throw error
+    })
+  }
+
+  /** Why a request cannot be applied at all, or null. A stale session means another window reopened the store. */
+  private rejectRequest(session: unknown, revision: unknown, changes: unknown): ChatSaveError | null {
+    if (session !== this.session || !session) {
+      return new ChatSaveError('E_STALE_SESSION', `save for session ${String(session)} but the store is on session ${this.session}`)
+    }
+    if (!this.valid(session, revision)) return new ChatSaveError('E_BAD_REVISION', `invalid revision ${String(revision)}`)
+    if (!isChatChanges(changes)) return new ChatSaveError('E_INVALID_CHANGES', 'malformed chat changes')
+    return null
+  }
+
+  private writeBatch(session: unknown, revision: unknown, changes: unknown, isCurrent: () => boolean): Promise<ChatSaveResult> {
+    return this.runSerial(async (): Promise<ChatSaveResult> => {
+      const rejected = this.rejectRequest(session, revision, changes)
+      if (rejected) return chatSaveFailure(rejected)
+      const superseded = (): ChatSaveResult => chatSaveFailure(new ChatSaveError('E_SUPERSEDED', 'a newer store session or import replaced this save'))
+      if (!isCurrent()) return superseded()
+      if ((revision as number) <= this.revision) return { ok: true }
+      const request = changes as ChatChanges
       const staged: { temp: string; target: string }[] = []
       const summaries: IndexedChat[] = []
-      const stagedThreads: { thread: StoredThread; file: string; bytes: number; mtime: number }[] = []
+      const stagedThreads: StagedThread[] = []
       const stage = async (thread: StoredThread) => {
         if (thread.preview) return
         const file = threadFile(thread.id)
         const target = join(this.dir, file)
-        const temp = await stageWrite(target, JSON.stringify(thread))
-        staged.push({ temp, target })
-        const { size, mtimeMs } = await lstat(temp)
-        summaries.push({ file, bytes: size, mtime: mtimeMs, summary: summarize(thread) })
-        stagedThreads.push({ thread, file, bytes: size, mtime: mtimeMs })
+        try {
+          const temp = await stageWrite(target, JSON.stringify(thread))
+          staged.push({ temp, target })
+          const { size, mtimeMs } = await lstat(temp)
+          summaries.push({ file, bytes: size, mtime: mtimeMs, summary: summarize(thread) })
+          stagedThreads.push({ thread, file, bytes: size, mtime: mtimeMs })
+        } catch (error) {
+          throw withThread(error, thread.id)
+        }
       }
       try {
         await mkdir(this.dir, { recursive: true })
-        for (const thread of changes.upserts) await stage(storedThread(thread))
-        for (const patch of changes.patches ?? []) {
-          const prior = await this.readThreadBody(patch.fields.id, true)
-          if (revision <= this.revision) return true
-          if (!prior) throw new Error('Cannot apply a chat patch without its original file')
-          await stage(mergePatch(prior, patch))
+        for (const thread of request.upserts) await stage(storedThread(thread))
+        for (const patch of request.patches ?? []) {
+          const prior = await this.readThreadBody(patch.fields.id, true).catch((error) => { throw withThread(error, patch.fields.id) })
+          if ((revision as number) <= this.revision) return { ok: true }
+          if (!prior) throw new ChatSaveError('E_PATCH_BASE_MISSING', 'cannot apply a chat patch without its original file', patch.fields.id)
+          let merged: StoredThread
+          try { merged = mergePatch(prior, patch) } catch (error) { throw withThread(error, patch.fields.id) }
+          await stage(merged)
         }
-        if (!this.valid(session, revision) || !isCurrent()) return false
-        if (revision <= this.revision) return true
-        const selection = changes.index ?? this.selection
+        if (!this.valid(session, revision) || !isCurrent()) return superseded()
+        if ((revision as number) <= this.revision) return { ok: true }
+        const selection = request.index ?? this.selection
         const indexed = new Map(this.summaries)
         summaries.forEach((entry) => indexed.set(entry.summary.id, entry))
-        changes.deletes.forEach((id) => indexed.delete(id))
-        const deleted = this.migrationPending ? new Set([...this.legacyDeleted, ...changes.deletes]) : this.legacyDeleted
+        request.deletes.forEach((id) => indexed.delete(id))
+        const deleted = this.migrationPending ? new Set([...this.legacyDeleted, ...request.deletes]) : this.legacyDeleted
         const indexPath = join(this.dir, INDEX)
         const indexTemp = await stageWrite(indexPath, this.serializeIndex(selection, indexed, deleted))
         try {
-          if (!this.valid(session, revision) || !isCurrent()) return false
-          if (revision <= this.revision) return true
+          if (!this.valid(session, revision) || !isCurrent()) return superseded()
+          if ((revision as number) <= this.revision) return { ok: true }
           // Publish only after the last async step. Close/reload can never interleave a newer flush with these renames.
-          if (this.migrationPending && changes.deletes.length) renameSync(indexTemp, indexPath)
-          this.publish(staged, changes, summaries, stagedThreads)
-          if (!(this.migrationPending && changes.deletes.length)) renameSync(indexTemp, indexPath)
-          this.revision = revision
-          return true
+          if (this.migrationPending && request.deletes.length) renameSync(indexTemp, indexPath)
+          this.publish(staged, request, summaries, stagedThreads)
+          if (!(this.migrationPending && request.deletes.length)) renameSync(indexTemp, indexPath)
+          this.revision = revision as number
+          return { ok: true }
         } finally {
           await rm(indexTemp, { force: true }).catch(() => {})
         }
@@ -629,7 +709,7 @@ export class ChatStore {
     staged: { temp: string; target: string }[],
     changes: ChatChanges,
     summaries: IndexedChat[],
-    stagedThreads: { thread: StoredThread; file: string; bytes: number; mtime: number }[] = []
+    stagedThreads: StagedThread[] = []
   ): void {
     if (this.migrationPending) for (const id of changes.deletes) this.legacyDeleted.add(id)
     for (const { temp, target } of staged) renameSync(temp, target)
