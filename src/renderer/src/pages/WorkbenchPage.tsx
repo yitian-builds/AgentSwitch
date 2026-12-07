@@ -56,6 +56,23 @@ import { COMPOSER_MAX_HEIGHT, composerEscapeAction, nextComposerExpanded, showCo
 import { applyFileReference, insertFileReferenceAtCaret, matchFileTrigger, type FileTrigger } from '../lib/fileMention'
 import { attachmentRefLabel, COMPOSER_ATTACHMENT_LIMIT, formatLineRangeSuffix, mergeAttachments, removeFileReferences, scanFileReferences, type FileLineRange, type FileReferenceSpan } from '@shared/fileReferences'
 import { scrollListTo } from '../lib/scrollList'
+import {
+  CHAT_SCROLL_BOTTOM_THRESHOLD_PX,
+  clearProgrammaticScroll,
+  clearUserUpwardIntent,
+  createChatScrollState,
+  disengageStickToBottom,
+  engageStickToBottom,
+  hasScrollableUpwardAncestor,
+  markProgrammaticScrollToBottom,
+  markUserUpwardIntent,
+  shouldSnapOnResize,
+  syncScrollMetrics,
+  transitionOnScroll,
+  transitionOnThreadSwitch,
+  type ChatScrollState,
+  type ScrollMetrics
+} from '../lib/chatScroll'
 import { shouldShowTaskSummaryBar, TASK_SUMMARY_IDLE_MS } from '../lib/taskSummaryNotice'
 import { loadInputHistory, pushInputHistory, stepInputHistory, type HistoryCursor } from '../lib/inputHistory'
 import {
@@ -296,33 +313,111 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   }
 
   const scroller = useRef<HTMLDivElement>(null)
-  const stick = useRef(true)
-  const scrollingToBottom = useRef(false)
+  const scrollerContent = useRef<HTMLDivElement>(null)
+  const scrollStateRef = useRef<ChatScrollState>(createChatScrollState(threadId ?? null))
+  const smoothScrollingRef = useRef(false)
+  const snapRafRef = useRef<number | null>(null)
+  const clearProgrammaticRafRef = useRef<number | null>(null)
+  const clearUpwardIntentRafRef = useRef<number | null>(null)
   const scrollTimer = useRef<number | null>(null)
   const [atBottom, setAtBottom] = useState(true)
   const [composerH, setComposerH] = useState(150)
+  const prependOffset = useRef<{ threadId: string | undefined; height: number; top: number } | null>(null)
+  const readScrollMetrics = (el: HTMLElement): ScrollMetrics => ({
+    scrollTop: el.scrollTop,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight
+  })
+  const cancelScheduledScrollWork = useCallback(() => {
+    if (snapRafRef.current !== null) {
+      window.cancelAnimationFrame(snapRafRef.current)
+      snapRafRef.current = null
+    }
+    if (clearProgrammaticRafRef.current !== null) {
+      window.cancelAnimationFrame(clearProgrammaticRafRef.current)
+      clearProgrammaticRafRef.current = null
+    }
+    if (clearUpwardIntentRafRef.current !== null) {
+      window.cancelAnimationFrame(clearUpwardIntentRafRef.current)
+      clearUpwardIntentRafRef.current = null
+    }
+    if (scrollTimer.current !== null) {
+      window.clearTimeout(scrollTimer.current)
+      scrollTimer.current = null
+    }
+    smoothScrollingRef.current = false
+  }, [])
+  const snapToBottomInstant = useCallback(() => {
+    const el = scroller.current
+    if (!el) return
+    if (scrollTimer.current !== null) {
+      window.clearTimeout(scrollTimer.current)
+      scrollTimer.current = null
+    }
+    smoothScrollingRef.current = false
+    const beforeMetrics = readScrollMetrics(el)
+    const targetTop = Math.max(0, beforeMetrics.scrollHeight - beforeMetrics.clientHeight)
+    const willChange = Math.abs(targetTop - beforeMetrics.scrollTop) > 1
+    scrollStateRef.current = markProgrammaticScrollToBottom(scrollStateRef.current, beforeMetrics, {
+      expectScrollEvent: willChange,
+      instant: true
+    })
+    setAtBottom(true)
+    if (willChange) {
+      el.scrollTop = el.scrollHeight
+      if (clearProgrammaticRafRef.current !== null) window.cancelAnimationFrame(clearProgrammaticRafRef.current)
+      clearProgrammaticRafRef.current = window.requestAnimationFrame(() => {
+        clearProgrammaticRafRef.current = null
+        scrollStateRef.current = clearProgrammaticScroll(scrollStateRef.current)
+      })
+    }
+  }, [])
+  const scheduleSnapToBottom = useCallback(() => {
+    if (snapRafRef.current !== null) return
+    snapRafRef.current = window.requestAnimationFrame(() => {
+      snapRafRef.current = null
+      if (!scrollStateRef.current.stickToBottom || prependOffset.current) return
+      snapToBottomInstant()
+    })
+  }, [snapToBottomInstant])
+  const engageAutoScroll = useCallback(() => {
+    scrollStateRef.current = engageStickToBottom(scrollStateRef.current)
+    setAtBottom(true)
+  }, [])
+  const disengageAutoScroll = useCallback(() => {
+    cancelScheduledScrollWork()
+    scrollStateRef.current = disengageStickToBottom(scrollStateRef.current)
+  }, [cancelScheduledScrollWork])
   const scrollToBottom = useCallback(() => {
     const el = scroller.current
     if (!el) return
-    stick.current = true
-    scrollingToBottom.current = true
+    cancelScheduledScrollWork()
+    const metrics = readScrollMetrics(el)
+    const targetTop = Math.max(0, metrics.scrollHeight - metrics.clientHeight)
+    const willChange = Math.abs(targetTop - metrics.scrollTop) > 1
+    scrollStateRef.current = markProgrammaticScrollToBottom(scrollStateRef.current, metrics, {
+      expectScrollEvent: willChange,
+      instant: false
+    })
     setAtBottom(true)
-    if (scrollTimer.current) window.clearTimeout(scrollTimer.current)
+    if (!willChange) return
+    smoothScrollingRef.current = true
     scrollTimer.current = window.setTimeout(() => {
-      scrollingToBottom.current = false
       scrollTimer.current = null
+      smoothScrollingRef.current = false
+      scrollStateRef.current = clearProgrammaticScroll(scrollStateRef.current)
+      if (scrollStateRef.current.stickToBottom) snapToBottomInstant()
     }, 650)
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-  }, [])
+  }, [cancelScheduledScrollWork, snapToBottomInstant])
   const messages = useMemo(() => threadMessages(thread), [thread?.messages, thread?.history])
   const [messageWindow, setMessageWindow] = useState({ threadId, count: 30 })
   const firstVisible = Math.max(0, messages.length - (messageWindow.threadId === threadId ? messageWindow.count : 30))
-  const prependOffset = useRef<{ threadId: string | undefined; height: number; top: number } | null>(null)
   const pendingJump = useRef<string | null>(null)
   const showEarlier = () => {
     const el = scroller.current
     if (!firstVisible || !el || prependOffset.current) return
-    stick.current = false
+    disengageAutoScroll()
     prependOffset.current = { threadId, height: el.scrollHeight, top: el.scrollTop }
     setMessageWindow({ threadId, count: messages.length - firstVisible + 30 })
   }
@@ -336,8 +431,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     if (!el) return
     const target = el.querySelector<HTMLElement>(`[data-turn-anchor="${CSS.escape(anchorId)}"]`)
     if (!target) return
-    stick.current = false
-    scrollingToBottom.current = false
+    disengageAutoScroll()
     target.scrollIntoView({ behavior: 'smooth', block: 'start' })
     setFlashingAnchorId(null)
     if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current)
@@ -348,17 +442,17 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
         flashTimerRef.current = null
       }, 850)
     })
-  }, [])
+  }, [disengageAutoScroll])
   const jumpToTurn = useCallback((anchorId: string) => {
     const index = messages.findIndex((message) => message.id === anchorId)
     if (index >= 0 && index < firstVisible) {
       pendingJump.current = anchorId
-      stick.current = false
+      disengageAutoScroll()
       setMessageWindow({ threadId, count: messages.length - index + 2 })
       return
     }
     scrollToTurn(anchorId)
-  }, [firstVisible, messages, scrollToTurn, threadId])
+  }, [disengageAutoScroll, firstVisible, messages, scrollToTurn, threadId])
   useLayoutEffect(() => {
     const jump = pendingJump.current
     if (jump) {
@@ -368,7 +462,10 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     const previous = prependOffset.current
     prependOffset.current = null
     const el = scroller.current
-    if (previous && previous.threadId === threadId && el) el.scrollTop = previous.top + el.scrollHeight - previous.height
+    if (previous && previous.threadId === threadId && el) {
+      el.scrollTop = previous.top + el.scrollHeight - previous.height
+      scrollStateRef.current = syncScrollMetrics(scrollStateRef.current, readScrollMetrics(el))
+    }
   }, [firstVisible, scrollToTurn, threadId])
   useLayoutEffect(() => {
     if (!pendingMessageJump || !threadId || pendingMessageJump.threadId !== threadId || !thread) return
@@ -385,8 +482,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       return
     }
     if (needsExpansion) {
-      stick.current = false
-      scrollingToBottom.current = false
+      disengageAutoScroll()
       setMessageWindow({ threadId, count: nextCount })
       return
     }
@@ -396,8 +492,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     const target = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(targetId)}"]`)
     if (!target) return
     clearPendingMessageJump(threadId, targetId)
-    stick.current = false
-    scrollingToBottom.current = false
+    disengageAutoScroll()
     target.scrollIntoView({ behavior: 'smooth', block: 'center' })
     setFlashingMessageId(null)
     if (messageFlashTimerRef.current !== null) window.clearTimeout(messageFlashTimerRef.current)
@@ -415,13 +510,14 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     messages,
     firstVisible,
     messageWindow.threadId,
-    messageWindow.count
+    messageWindow.count,
+    disengageAutoScroll
   ])
   useEffect(() => () => {
-    if (scrollTimer.current) window.clearTimeout(scrollTimer.current)
+    cancelScheduledScrollWork()
     if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current)
     if (messageFlashTimerRef.current !== null) window.clearTimeout(messageFlashTimerRef.current)
-  }, [])
+  }, [cancelScheduledScrollWork])
   const showWizard = thread?.messageCount === undefined && messages.length === 0 && shouldShowZeroAccountWizard(loaded, profiles)
   const wasInWizard = useRef(false)
   useEffect(() => {
@@ -589,6 +685,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     setParallelFoldState((prev) => setParallelStepFolded(prev, stepId, !currentFolded))
   }, [])
   const jumpToParallelStep = useCallback((stepId: string) => {
+    disengageAutoScroll()
     setParallelFoldState((prev) => setParallelStepFolded(prev, stepId, false))
     setFlashingMessageId(stepId)
     requestAnimationFrame(() => {
@@ -597,7 +694,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       const target = el.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(stepId)}"]`)
       target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     })
-  }, [])
+  }, [disengageAutoScroll])
   // imported history is not persisted: re-read it from the CLI files when the thread opens
   useEffect(() => {
     if (!thread?.imported || thread.history || thread.historyState) return
@@ -628,7 +725,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const [exporting, setExporting] = useState(false)
   const startHandoff = () => {
     if (!thread || !driverP || !srcP || !speaker) return
-    stick.current = true
+    engageAutoScroll()
     void send(thread.id, {
       text: t('wb.handoffText', { name: driverP.name }),
       attachments: [],
@@ -746,7 +843,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     if (compacting) return
     setCompacting(true)
     try {
-      stick.current = true
+      engageAutoScroll()
       const ok = await compactContext(thread.id, [driverP.id], contextStats.lastId, contextStats.userTurns)
       toast(ok ? { kind: 'success', title: t('wb.ctxCompactDone', { name: driverP.name }) } : { kind: 'warn', title: t('wb.ctxCompactNone') })
     } finally {
@@ -756,7 +853,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const ctxHandoffSrc = srcP && isReady(srcP) ? srcP : driverP && isReady(driverP) ? driverP : null
   const startHandoffToNew = () => {
     if (!thread || !driverP || !ctxHandoffSrc) return
-    stick.current = true
+    engageAutoScroll()
     void send(thread.id, {
       text: t('wb.handoffNewText', { name: driverP.name }),
       attachments: [],
@@ -770,30 +867,62 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   }
   const startWithHistory = () => {
     if (!thread || !driverP) return
-    stick.current = true
+    engageAutoScroll()
     void continueInNewThread(thread.id, { profileId: driverP.id, model: driverModel }, participants).catch(() => toast({ kind: 'error', title: t('chat.loadFailed') }))
   }
+  const threadHydrated = !!thread && thread.messageCount === undefined && (!thread.imported || thread.historyState !== 'loading')
+  const threadRunning = isThreadBusy(thread)
+  useLayoutEffect(() => {
+    cancelScheduledScrollWork()
+    const hasPendingJump = !!threadId && pendingMessageJump?.threadId === threadId
+    const switched = transitionOnThreadSwitch(scrollStateRef.current, threadId ?? null, {
+      hasPendingJump,
+      isRunning: threadRunning,
+      hasNewMessages: true
+    })
+    scrollStateRef.current = switched.state
+    setAtBottom(switched.state.atBottom)
+    if (switched.shouldScrollToBottom) {
+      setMessageWindow({ threadId, count: 30 })
+      snapToBottomInstant()
+      scheduleSnapToBottom()
+    }
+  }, [threadId, cancelScheduledScrollWork, snapToBottomInstant, scheduleSnapToBottom])
   useLayoutEffect(() => {
     const el = scroller.current
-    if (!el) return
-    if (stick.current) {
-      el.scrollTop = el.scrollHeight
-      setAtBottom(true)
+    if (!el || prependOffset.current) return
+    if (scrollStateRef.current.stickToBottom) {
+      if (!smoothScrollingRef.current) snapToBottomInstant()
     } else {
-      setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 80)
+      const synced = syncScrollMetrics(scrollStateRef.current, readScrollMetrics(el))
+      scrollStateRef.current = synced
+      setAtBottom(synced.atBottom)
     }
-  }, [messages, composerH])
+  }, [messages, composerH, threadHydrated, snapToBottomInstant])
   useEffect(() => {
-    const hasPendingJump = !!threadId && pendingMessageJump?.threadId === threadId
-    stick.current = !hasPendingJump
-    scrollingToBottom.current = false
-    if (!hasPendingJump) {
-      setAtBottom(true)
-      const el = scroller.current
-      if (el) el.scrollTop = el.scrollHeight
-      setMessageWindow({ threadId, count: 30 })
+    const contentEl = scrollerContent.current
+    const scrollerEl = scroller.current
+    if (!contentEl || !scrollerEl || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (
+        shouldSnapOnResize(scrollStateRef.current, {
+          isPrependingHistory: prependOffset.current !== null,
+          isSmoothScrolling: smoothScrollingRef.current
+        })
+      ) {
+        scheduleSnapToBottom()
+      }
+    })
+    observer.observe(contentEl)
+    observer.observe(scrollerEl)
+    return () => {
+      observer.disconnect()
+      if (snapRafRef.current !== null) {
+        window.cancelAnimationFrame(snapRafRef.current)
+        snapRafRef.current = null
+      }
     }
-  }, [threadId])
+  }, [threadId, scheduleSnapToBottom])
 
   const [composerSeed, setComposerSeed] = useState<{ seq: number; text: string; atts: Attachment[]; quote: MessageQuote | null; append?: boolean } | null>(null)
   const [fileRefSeed, setFileRefSeed] = useState<FileRefSeed | null>(null)
@@ -819,7 +948,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     let id = thread?.id
     if (!id) id = newThread({ ...ctx, participants: joined, driver: { profileId: driverP.id, model: driverModel } })
     else if (joined.length !== participants.length) updateThread(id, { participants: joined })
-    stick.current = true
+    engageAutoScroll()
     return send(id, { text, attachments, quote, driver: ref(driverP, driverModel), mentions, participants: joined, projectDir: ctx.projectDir }, confirmExternalBusy)
   }
 
@@ -844,7 +973,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     () =>
       onExternalSync((e) => {
         if (e.threadId !== threadId) return
-        stick.current = true
+        engageAutoScroll()
         setSynced((s) => ({ n: e.added, seq: (s?.seq ?? 0) + 1 }))
       }),
     [threadId]
@@ -1050,22 +1179,61 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           ref={scroller}
           data-scroller
           className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
-          onWheel={() => {
-            scrollingToBottom.current = false
+          onWheel={(e) => {
+            if (e.deltaY < 0 && !hasScrollableUpwardAncestor(e.target, e.currentTarget)) {
+              if (scrollTimer.current !== null) {
+                window.clearTimeout(scrollTimer.current)
+                scrollTimer.current = null
+              }
+              smoothScrollingRef.current = false
+              scrollStateRef.current = markUserUpwardIntent(scrollStateRef.current)
+              if (clearUpwardIntentRafRef.current !== null) window.cancelAnimationFrame(clearUpwardIntentRafRef.current)
+              clearUpwardIntentRafRef.current = window.requestAnimationFrame(() => {
+                clearUpwardIntentRafRef.current = null
+                scrollStateRef.current = clearUserUpwardIntent(scrollStateRef.current)
+              })
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== 'PageUp' && e.key !== 'ArrowUp' && e.key !== 'Home') return
+            const target = e.target
+            if (
+              target instanceof HTMLElement &&
+              (target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+            ) {
+              return
+            }
+            if (scrollTimer.current !== null) {
+              window.clearTimeout(scrollTimer.current)
+              scrollTimer.current = null
+            }
+            smoothScrollingRef.current = false
+            scrollStateRef.current = markUserUpwardIntent(scrollStateRef.current)
+            if (clearUpwardIntentRafRef.current !== null) window.cancelAnimationFrame(clearUpwardIntentRafRef.current)
+            clearUpwardIntentRafRef.current = window.requestAnimationFrame(() => {
+              clearUpwardIntentRafRef.current = null
+              scrollStateRef.current = clearUserUpwardIntent(scrollStateRef.current)
+            })
           }}
           onScroll={(e) => {
             const el = e.currentTarget
-            const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-            if (scrollingToBottom.current) {
-              if (near) scrollingToBottom.current = false
-              return
+            const result = transitionOnScroll(scrollStateRef.current, readScrollMetrics(el), CHAT_SCROLL_BOTTOM_THRESHOLD_PX)
+            scrollStateRef.current = result.state
+            if (!result.state.programmaticScroll && smoothScrollingRef.current) {
+              smoothScrollingRef.current = false
+              if (scrollTimer.current !== null) {
+                window.clearTimeout(scrollTimer.current)
+                scrollTimer.current = null
+              }
             }
-            stick.current = near
-            setAtBottom(near)
-            if (!near && el.scrollTop < 80) showEarlier()
+            setAtBottom(result.state.atBottom)
+            if (result.needsSnapToBottom && !prependOffset.current) {
+              scheduleSnapToBottom()
+            }
+            if (!result.state.stickToBottom && !result.state.atBottom && el.scrollTop < 80) showEarlier()
           }}
         >
-          <div className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col px-3.5 pt-2 @min-[640px]/chat-pane:px-5 @min-[720px]/chat-pane:pl-9 @min-[1040px]/chat-pane:pr-6 @min-[1160px]/chat-pane:pl-6" style={{ paddingBottom: 24 }}>
+          <div ref={scrollerContent} className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col px-3.5 pt-2 @min-[640px]/chat-pane:px-5 @min-[720px]/chat-pane:pl-9 @min-[1040px]/chat-pane:pr-6 @min-[1160px]/chat-pane:pl-6" style={{ paddingBottom: 24 }}>
             {projectMissing && (
               <div className="project-missing-banner" role="status">
                 <IconFolder size={16} className="shrink-0" />
