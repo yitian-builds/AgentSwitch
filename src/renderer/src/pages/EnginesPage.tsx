@@ -335,7 +335,11 @@ function AccountRow({ account: a, cliReady }: { account: ProfileState; cliReady:
               {a.name}
             </span>
           )}
-          {alert && <span className={`shrink-0 rounded-md px-1.5 py-px text-[11px] font-medium ${alert.cls}`}>{alert.label}</span>}
+          {alert ? (
+            <span className={`shrink-0 rounded-md px-1.5 py-px text-[11px] font-medium ${alert.cls}`}>{alert.label}</span>
+          ) : a.probeWarning ? (
+            <span className="shrink-0 rounded-md bg-orange/12 px-1.5 py-px text-[11px] font-medium text-warn">{a.probeWarning}</span>
+          ) : null}
         </div>
         <div className="mt-0.5 truncate pl-3.5 text-[12px] text-ink-3" title={[kiroIdentity, a.resolvedConfigDir].filter(Boolean).join(' · ')}>
           {kiroIdentity || where}
@@ -374,7 +378,12 @@ function AccountRow({ account: a, cliReady }: { account: ProfileState; cliReady:
             ...(canChangeKey
               ? [{ label: t('apikey.change'), run: () => setChangingKey(true) }]
               : a.loggedIn && oauth
-                ? [{ label: t('eng.relogin'), run: () => openLogin(a.id), disabled: !cliReady || loggingIn }]
+                ? [
+                    { label: t('eng.relogin'), run: () => openLogin(a.id), disabled: !cliReady || loggingIn },
+                    ...(a.kind === 'kiro'
+                      ? [{ label: t('eng.switchAccount'), run: () => openLogin(a.id, { forceRelogin: true }), disabled: !cliReady || loggingIn }]
+                      : [])
+                  ]
                 : []),
             ...(a.loggedIn ? [] : [{ label: t('eng.accountSettings'), run: () => openConfig(a.id) }]),
             { label: t('eng.openTerminal'), run: () => void openTerminal() },

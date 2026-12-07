@@ -167,7 +167,7 @@ function DrawerMainArea({ bottomEditor, insetLeft, children }: { bottomEditor: b
 }
 
 function AppModals({ onboarding }: { onboarding: boolean }) {
-  const { loginId, configId, cliConfigKind, addRequest, confirmState, settingsOpen } = useAppOverlays()
+  const { loginId, loginForceRelogin, configId, cliConfigKind, addRequest, confirmState, settingsOpen } = useAppOverlays()
   const { byId, info, kindState } = useAppData()
   const { openConfig, removeAccount } = useAppActions()
   const [settingsMounted, setSettingsMounted] = useState(settingsOpen)
@@ -183,7 +183,7 @@ function AppModals({ onboarding }: { onboarding: boolean }) {
           <SettingsDialog />
         </Suspense>
       )}
-      {loginId && byId(loginId) && <LoginModal key={loginId} profileId={loginId} />}
+      {loginId && byId(loginId) && <LoginModal key={`${loginId}:${loginForceRelogin ? 'force' : 'normal'}`} profileId={loginId} forceRelogin={loginForceRelogin} />}
       {configProfile && info && (
         <ProfileConfigModal
           key={configProfile.id}

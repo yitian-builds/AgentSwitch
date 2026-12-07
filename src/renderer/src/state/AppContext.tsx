@@ -76,6 +76,7 @@ export interface AppOverlaysState {
   /** Monotonic counter incremented when Settings -> About is opened with autoDownloadUpdate. */
   settingsAutoDownloadSeq: number
   loginId: ProfileId | null
+  loginForceRelogin: boolean
   configId: ProfileId | null
   cliConfigKind: ProfileKind | null
   addRequest: AddAccountRequest | null
@@ -98,7 +99,7 @@ export interface AppActions {
   openDrawer: (session?: SessionId) => void
   closeDrawer: () => void
   setDrawerSession: (session: SessionId | null) => void
-  openLogin: (id: ProfileId) => void
+  openLogin: (id: ProfileId, opts?: { forceRelogin?: boolean }) => void
   closeLogin: () => void
   openConfig: (id: ProfileId | null) => void
   openCliConfig: (k: ProfileKind | null) => void
@@ -221,6 +222,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const autoDownloadSeqRef = useRef(0)
   const [drawer, setDrawer] = useState<AppDrawerState['drawer']>({ open: false, session: null })
   const [loginId, setLoginId] = useState<ProfileId | null>(null)
+  const [loginForceRelogin, setLoginForceRelogin] = useState(false)
   const [configId, setConfigId] = useState<ProfileId | null>(null)
   const [cliConfigKind, setCliConfigKind] = useState<ProfileKind | null>(null)
   const [addRequest, setAddRequest] = useState<AddAccountRequest | null>(null)
@@ -371,7 +373,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setDrawerSession = useCallback((session: SessionId | null) => setDrawer((d) => ({ ...d, session })), [])
 
   // ---- accounts ---------------------------------------------------------------------
-  const closeLogin = useCallback(() => setLoginId(null), [])
+  const openLogin = useCallback((id: ProfileId, opts?: { forceRelogin?: boolean }) => {
+    setLoginForceRelogin(opts?.forceRelogin === true)
+    setLoginId(id)
+  }, [])
+  const closeLogin = useCallback(() => {
+    setLoginId(null)
+    setLoginForceRelogin(false)
+  }, [])
   const openAddAccount = useCallback((kind: ProfileKind, onCreated?: (id: ProfileId) => void) => setAddRequest({ kind, onCreated }), [])
   const closeAddAccount = useCallback(() => setAddRequest(null), [])
 
@@ -388,7 +397,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         destructive: true
       })
       if (!ok) return
-      if (loginIdRef.current === id) setLoginId(null)
+      if (loginIdRef.current === id) {
+        setLoginId(null)
+        setLoginForceRelogin(false)
+      }
       if (configIdRef.current === id) setConfigId(null)
       await window.agentswitch.profiles.remove(id)
       forgetAccountModels(id)
@@ -525,12 +537,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       settingsOpen,
       settingsAutoDownloadSeq,
       loginId,
+      loginForceRelogin,
       configId,
       cliConfigKind,
       addRequest,
       confirmState
     }),
-    [settingsSection, settingsOpen, settingsAutoDownloadSeq, loginId, configId, cliConfigKind, addRequest, confirmState]
+    [settingsSection, settingsOpen, settingsAutoDownloadSeq, loginId, loginForceRelogin, configId, cliConfigKind, addRequest, confirmState]
   )
 
   const actionsValue = useMemo<AppActions>(
@@ -549,7 +562,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       openDrawer,
       closeDrawer,
       setDrawerSession,
-      openLogin: setLoginId,
+      openLogin,
       closeLogin,
       openConfig: setConfigId,
       openCliConfig: setCliConfigKind,
@@ -566,7 +579,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [
       refresh, navigate, setSidebarOpen, toggleSidebar, setEditorMaximized,
       consumeSettingsAutoDownload, openSettings, closeSettings, toggleSettings,
-      openDrawer, closeDrawer, setDrawerSession, closeLogin, openAddAccount,
+      openDrawer, closeDrawer, setDrawerSession, openLogin, closeLogin, openAddAccount,
       closeAddAccount, confirm, removeAccount, toast, dismissToast, install,
       cancelInstall, dismissInstallState
     ]
@@ -666,6 +679,7 @@ export function GitWindowAppProvider({ children }: { children: ReactNode }) {
       settingsOpen: false,
       settingsAutoDownloadSeq: 0,
       loginId: null,
+      loginForceRelogin: false,
       configId: null,
       cliConfigKind: null,
       addRequest: null,

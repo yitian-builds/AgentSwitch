@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { JsonRpcError } from './acp/jsonrpc'
+import { probeKiroWhoami } from './kiro'
 import {
   fetchKiroUsage,
   isKiroUsageCacheFresh,
@@ -286,6 +290,61 @@ describe('fetchKiroUsage protocol & fallback safety', () => {
     if (res.status === 'error') {
       expect(res.message).not.toContain(secret)
       expect(res.message).toContain('[redacted]')
+    }
+  })
+
+  it('serializes fetchKiroUsage and probeKiroWhoami on the same KIRO_HOME to prevent SQLite contention', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentswitch-kiro-usage-lock-'))
+    try {
+      const env = { KIRO_HOME: dir }
+      let active = 0
+      let maxActive = 0
+      const trace: string[] = []
+
+      const whoamiTask = probeKiroWhoami('/usr/local/bin/kiro-cli', env, {
+        runCommand: async () => {
+          active++
+          maxActive = Math.max(maxActive, active)
+          trace.push('whoami:start')
+          await new Promise((r) => setTimeout(r, 30))
+          trace.push('whoami:end')
+          active--
+          return { ok: true, code: 0, stdout: '{"account":{"email":"lock@example.test"}}', stderr: '' }
+        }
+      })
+
+      const usageTask = fetchKiroUsage({
+        ...baseOpts,
+        env,
+        borrowConnection: () => ({
+          rpc: {
+            request: async <T,>() => {
+              active++
+              maxActive = Math.max(maxActive, active)
+              trace.push('usage:start')
+              await new Promise((r) => setTimeout(r, 20))
+              trace.push('usage:end')
+              active--
+              return {
+                success: true,
+                data: {
+                  planName: 'KIRO PRO',
+                  usageBreakdowns: [{ resourceType: 'CREDIT', used: 10, limit: 100 }]
+                }
+              } as T
+            }
+          },
+          release: vi.fn()
+        })
+      })
+
+      const [identity, usage] = await Promise.all([whoamiTask, usageTask])
+      expect(identity?.loggedIn).toBe(true)
+      expect(usage.status).toBe('ok')
+      expect(maxActive).toBe(1)
+      expect(trace).toEqual(['whoami:start', 'whoami:end', 'usage:start', 'usage:end'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

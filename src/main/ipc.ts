@@ -14,6 +14,7 @@ import {
   type ReasonixModel,
   type ProfileId,
   type ProfileKind,
+  type PtyExitEvent,
   type PtyMode,
   type SessionId,
   type Snapshot,
@@ -44,6 +45,8 @@ import {
   missingInstallTool,
   isLoggedIn,
   cachedKiroIdentity,
+  cachedKiroProbeTimedOut,
+  clearKiroIdentityCache,
   refreshKiroIdentity,
   kindBinaryPath,
   listConfigs,
@@ -68,6 +71,7 @@ import { secrets } from './secrets'
 import { permissions } from './acp/permissions'
 import { agyAcpPool, kiroAcpPool } from './acp/pool'
 import { ptyModeAllowed } from './apiKey'
+import { extractLatestPtyRunOutput, isKiroAlreadyLoggedInOutput } from './kiro'
 import { capChatProcessEvent, chatEventBatchKey, createIpcBatch, isChatDelta, mergeChatDelta, mergePtyData } from './ipcBatch'
 import { limitConcurrency } from './ioLimit'
 import { storedThread } from '@shared/chat'
@@ -199,9 +203,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       const k = byKind.get(cfg.kind)!
       const mode = ptys.sessionMode(cfg.id) ?? (orchestrator.isRunning(cfg.id) ? 'run' : null)
       if (cfg.kind === 'kiro' && k.binaryPath && !cfg.apiKey && mode !== 'login') {
-        const before = JSON.stringify(cachedKiroIdentity(cfg.id))
+        const before = JSON.stringify({ identity: cachedKiroIdentity(cfg.id), timedOut: cachedKiroProbeTimedOut(cfg.id) })
         void refreshKiroIdentity(cfg).then((identity) => {
-          if (JSON.stringify(identity) !== before && hasProfile(cfg.id)) {
+          const after = JSON.stringify({ identity, timedOut: cachedKiroProbeTimedOut(cfg.id) })
+          if (after !== before && hasProfile(cfg.id)) {
             broadcast()
             send(IPC.usageChanged, usageSnapshot())
           }
@@ -275,7 +280,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
         refreshRuntimePaths()
         if (e.exitCode === 0 && kindBinaryPath(installKind)) void onCliUpdated(installKind, { source })
       }
-      if (e.mode === 'login') finishLogin(e.sessionId, e.exitCode === 0)
+      if (e.mode === 'login') finishLogin(e.sessionId, e.exitCode === 0, e)
       send(IPC.ptyExit, e)
     },
     onUrl: (e) => { ptyData.flush(e.sessionId); send(IPC.ptyUrl, e) },
@@ -334,7 +339,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   const loginChanged = (id: ProfileId, before: string): boolean =>
     hasProfile(id) && loginSignature(id) !== before && isLoggedIn(id)
 
-  const finishLogin = (id: ProfileId, exitedSuccessfully: boolean): void => {
+  const finishLogin = (id: ProfileId, exitedSuccessfully: boolean, exitEvent?: PtyExitEvent): void => {
     const watch = loginWatchers.get(id)
     if (!watch) return
     stopWatch(id)
@@ -349,7 +354,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       broadcast()
     }
     if (cfg.kind === 'kiro') {
-      if (!exitedSuccessfully) return
+      const latestOutput = extractLatestPtyRunOutput(ptys.getBuffer(id).data)
+      const alreadyLoggedIn = !exitedSuccessfully && exitEvent?.exitCode === 1 && isKiroAlreadyLoggedInOutput(latestOutput)
+      if (!exitedSuccessfully && !alreadyLoggedIn) return
       void refreshKiroIdentity(cfg, true).then((identity) => {
         if (!identity?.loggedIn || !hasProfile(id) || loginWatchers.has(id)) return
         kiroAcpPool.retire(id)
@@ -502,25 +509,44 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   })
 
   // ---- pty --------------------------------------------------------------------------
-  ipcMain.handle(IPC.ptyStart, (_e, req: StartPtyRequest): SessionId => {
+  ipcMain.handle(IPC.ptyStart, async (_e, req: StartPtyRequest): Promise<SessionId> => {
     const id = assertId(req.profileId)
     if (!PROFILE_MODES.includes(req.mode)) throw new Error(`bad mode ${req.mode}`)
     if (req.mode === 'test' && !req.command?.trim()) throw new Error('test mode needs a command')
     const cfg = getConfig(id)
     if (!ptyModeAllowed(cfg, req.mode)) throw new Error(t('apikey.noLogin'))
+    const forceRelogin = req.forceRelogin === true
     if (req.mode === 'login') {
+      if (cfg.kind === 'kiro' && !cfg.apiKey && !forceRelogin) {
+        const identity = await refreshKiroIdentity(cfg, true)
+        if (!hasProfile(id)) return id
+        if (identity?.loggedIn) {
+          orchestrator.clearRateLimit(id)
+          ptys.clearRateLimit(id)
+          clearAccountRateLimitState(id)
+          kiroAcpPool.retire(id)
+          forgetModels(id)
+          send(IPC.loginSuccess, { profileId: id })
+          broadcast()
+          send(IPC.usageChanged, usageSnapshot())
+          return id
+        }
+      }
       stopWatch(id)
       orchestrator.abortProfile(id)
       ptys.forget(id, 'SIGKILL')
       ptys.forget(`run:${id}`)
       agyAcpPool.retire(id, undefined, true)
-      if (cfg.kind === 'kiro') kiroAcpPool.retire(id, undefined, true)
+      if (cfg.kind === 'kiro') {
+        kiroAcpPool.retire(id, undefined, true)
+        if (forceRelogin) clearKiroIdentityCache(id)
+      }
       forgetModels(id)
       clearAccountUsageCache(id, { keepStats: true })
       clearProfileKeychainCache(resolveProfileDir(cfg))
       clearIsolatedCredentials(cfg)
     }
-    const spec = buildSpawnSpec(id, req.mode, req.command, true)
+    const spec = buildSpawnSpec(id, req.mode, req.command, true, forceRelogin)
     // the chat's project folder, when it still exists
     if (typeof req.cwd === 'string' && isAbsolute(req.cwd)) {
       try {

@@ -22,7 +22,7 @@ const KEYS: { label: string; seq: string }[] = [
   { label: 'Esc', seq: '\x1b' }
 ]
 
-export function LoginModal({ profileId }: { profileId: ProfileId }) {
+export function LoginModal({ profileId, forceRelogin = false }: { profileId: ProfileId; forceRelogin?: boolean }) {
   const { byId } = useAppData()
   const { closeLogin, toast, openDrawer, refresh } = useAppActions()
   const { drawer } = useAppDrawer()
@@ -31,6 +31,7 @@ export function LoginModal({ profileId }: { profileId: ProfileId }) {
   const [phase, setPhase] = useState<Phase>('starting')
   const [urls, setUrls] = useState<PtyUrlEvent[]>([])
   const [exitCode, setExitCode] = useState<number | null>(null)
+  const [lastError, setLastError] = useState<string | null>(null)
   const [elapsed, setElapsed] = useState(0)
   const [copied, setCopied] = useState(false)
   const [code, setCode] = useState('')
@@ -39,13 +40,19 @@ export function LoginModal({ profileId }: { profileId: ProfileId }) {
   phaseRef.current = phase
   const started = useRef(false)
 
-  const start = async () => {
+  const start = async (force = forceRelogin) => {
     setPhase('starting')
     setUrls([])
     setExitCode(null)
+    setLastError(null)
     setElapsed(0)
     try {
-      await window.agentswitch.pty.start({ profileId, mode: 'login', ...dims(profileId) })
+      await window.agentswitch.pty.start({
+        profileId,
+        mode: 'login',
+        ...(force ? { forceRelogin: true } : {}),
+        ...dims(profileId)
+      })
       setPhase((current) => (current === 'starting' ? 'waiting' : current))
     } catch (e) {
       toast({ kind: 'error', title: t('login.startFailed'), desc: String(e) })
@@ -65,6 +72,7 @@ export function LoginModal({ profileId }: { profileId: ProfileId }) {
     const offExit = window.agentswitch.pty.onExit((e) => {
       if (e.sessionId !== profileId || e.mode !== 'login') return
       setExitCode(e.exitCode)
+      setLastError(e.lastError ?? null)
       // the success event may still be in flight (or the CLI exited right after writing creds)
       setTimeout(() => {
         if (phaseRef.current === 'success') return
@@ -215,16 +223,25 @@ export function LoginModal({ profileId }: { profileId: ProfileId }) {
                 {byId(profileId)?.loggedIn ? t('login.ended') : t('login.notDone')}
               </div>
               <div className="mt-1.5 text-[14px] leading-relaxed text-ink-2">
-                {byId(profileId)?.loggedIn ? t('login.isLoggedIn') : t('login.noCreds')}
+                {byId(profileId)?.loggedIn
+                  ? t('login.isLoggedIn')
+                  : lastError
+                    ? t('login.errorReason', { reason: lastError })
+                    : t('login.noCreds')}
                 {exitCode !== null && exitCode !== 0 && <span className="text-ink-3">{t('login.exitCode', { code: exitCode })}</span>}
               </div>
-              <div className="mt-5 flex gap-2.5">
+              <div className="mt-5 flex flex-wrap justify-center gap-2.5">
                 <button className={btnSecondary} onClick={closeLogin}>
                   {t('common.close')}
                 </button>
-                <button className={btnPrimary} onClick={() => void start()}>
+                <button className={btnPrimary} onClick={() => void start(false)}>
                   {t('login.retry')}
                 </button>
+                {profile.kind === 'kiro' && (
+                  <button className={btnSecondary} onClick={() => void start(true)}>
+                    {t('login.forceRelogin')}
+                  </button>
+                )}
               </div>
             </div>
           )}

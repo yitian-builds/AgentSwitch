@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import type { KiroUsageErrorKind, KiroUsageSnapshot } from '@shared/types'
 import { startAcpProcess, type AcpProcess } from './acp/acpProcess'
 import { JsonRpcError } from './acp/jsonrpc'
-import { buildKiroAcpArgs, kiroRedactor } from './kiro'
+import { buildKiroAcpArgs, kiroRedactor, withKiroProfileLock } from './kiro'
 
 /** Official Kiro console refreshes credits roughly every 5 minutes. */
 export const KIRO_USAGE_CACHE_TTL_MS = 5 * 60_000
@@ -397,78 +397,81 @@ function defaultRunV2Cli(
   })
 }
 
-export async function fetchKiroUsage(opts: FetchKiroUsageOptions): Promise<KiroUsageFetchResult> {
-  const now = opts.now ?? Date.now
-  const timeoutMs = opts.timeoutMs ?? KIRO_USAGE_TIMEOUT_MS
-  const redact = kiroRedactor(opts.env.KIRO_API_KEY)
-  const cleanMsg = (e: unknown): string => redact(e instanceof Error ? e.message : String(e)).replace(/\s+/g, ' ').trim().slice(0, 220)
+export function fetchKiroUsage(opts: FetchKiroUsageOptions): Promise<KiroUsageFetchResult> {
+  return withKiroProfileLock(opts.env, async (): Promise<KiroUsageFetchResult> => {
+    if (opts.signal?.aborted) return { status: 'error', message: 'Cancelled' }
+    const now = opts.now ?? Date.now
+    const timeoutMs = opts.timeoutMs ?? KIRO_USAGE_TIMEOUT_MS
+    const redact = kiroRedactor(opts.env.KIRO_API_KEY)
+    const cleanMsg = (e: unknown): string => redact(e instanceof Error ? e.message : String(e)).replace(/\s+/g, ' ').trim().slice(0, 220)
 
-  const queryViaAcp = async (): Promise<unknown> => {
-    const borrowed = opts.borrowConnection?.()
-    if (borrowed) {
+    const queryViaAcp = async (): Promise<unknown> => {
+      const borrowed = opts.borrowConnection?.()
+      if (borrowed) {
+        try {
+          return await borrowed.rpc.request('_kiro/account/getUsage', {}, timeoutMs)
+        } finally {
+          borrowed.release()
+        }
+      }
+
+      const controller = new AbortController()
+      const onParentAbort = () => controller.abort(opts.signal?.reason)
+      opts.signal?.addEventListener('abort', onParentAbort, { once: true })
+      const timer = setTimeout(() => controller.abort(new Error('Kiro usage request timed out')), timeoutMs)
+      timer.unref?.()
+
+      let proc: Pick<AcpProcess, 'rpc' | 'terminate'> | null = null
       try {
-        return await borrowed.rpc.request('_kiro/account/getUsage', {}, timeoutMs)
+        const args = buildKiroAcpArgs('v3')
+        proc = opts.spawnAcp
+          ? await opts.spawnAcp(args, controller.signal)
+          : await startAcpProcess({
+              bin: opts.bin,
+              args,
+              env: opts.env,
+              cwd: opts.cwd,
+              version: opts.version,
+              signal: controller.signal,
+              redact,
+              onLog: () => {}
+            })
+        return await proc.rpc.request('_kiro/account/getUsage', {}, timeoutMs)
       } finally {
-        borrowed.release()
+        clearTimeout(timer)
+        opts.signal?.removeEventListener('abort', onParentAbort)
+        proc?.terminate()
       }
     }
 
-    const controller = new AbortController()
-    const onParentAbort = () => controller.abort(opts.signal?.reason)
-    opts.signal?.addEventListener('abort', onParentAbort, { once: true })
-    const timer = setTimeout(() => controller.abort(new Error('Kiro usage request timed out')), timeoutMs)
-    timer.unref?.()
-
-    let proc: Pick<AcpProcess, 'rpc' | 'terminate'> | null = null
     try {
-      const args = buildKiroAcpArgs('v3')
-      proc = opts.spawnAcp
-        ? await opts.spawnAcp(args, controller.signal)
-        : await startAcpProcess({
-            bin: opts.bin,
-            args,
-            env: opts.env,
-            cwd: opts.cwd,
-            version: opts.version,
-            signal: controller.signal,
-            redact,
-            onLog: () => {}
-          })
-      return await proc.rpc.request('_kiro/account/getUsage', {}, timeoutMs)
-    } finally {
-      clearTimeout(timer)
-      opts.signal?.removeEventListener('abort', onParentAbort)
-      proc?.terminate()
+      const raw = await queryViaAcp()
+      const parsed = parseKiroAcpUsage(raw, now())
+      if (parsed.ok) return { status: 'ok', snapshot: parsed.snapshot }
+      return { status: parsed.kind, message: redact(parsed.message) }
+    } catch (error) {
+      if (opts.signal?.aborted) return { status: 'error', message: 'Cancelled' }
+      if (isKiroAuthError(error)) {
+        return { status: 'auth_expired', message: cleanMsg(error) }
+      }
+      if (!shouldFallbackToKiroV2(error)) {
+        return { status: 'error', message: cleanMsg(error) }
+      }
     }
-  }
 
-  try {
-    const raw = await queryViaAcp()
-    const parsed = parseKiroAcpUsage(raw, now())
-    if (parsed.ok) return { status: 'ok', snapshot: parsed.snapshot }
-    return { status: parsed.kind, message: redact(parsed.message) }
-  } catch (error) {
-    if (opts.signal?.aborted) return { status: 'error', message: 'Cancelled' }
-    if (isKiroAuthError(error)) {
-      return { status: 'auth_expired', message: cleanMsg(error) }
-    }
-    if (!shouldFallbackToKiroV2(error)) {
+    // Confirmed legacy CLI without V3 ACP `_kiro/account/getUsage`: fall back to explicit `--v2` command only.
+    try {
+      const runV2 = opts.runV2Cli ?? defaultRunV2Cli
+      const res = await runV2(opts.bin, KIRO_V2_USAGE_ARGS, opts.env, opts.signal)
+      const combined = `${res.stdout}\n${res.stderr}`
+      if (AUTH_ERROR_RE.test(stripAnsi(combined))) {
+        return { status: 'auth_expired', message: 'Not logged in' }
+      }
+      const snapshot = parseKiroV2UsageOutput(res.stdout, now())
+      if (snapshot) return { status: 'ok', snapshot }
+      return { status: 'error', message: cleanMsg(res.stderr || 'Unable to parse Kiro V2 usage output') }
+    } catch (error) {
       return { status: 'error', message: cleanMsg(error) }
     }
-  }
-
-  // Confirmed legacy CLI without V3 ACP `_kiro/account/getUsage`: fall back to explicit `--v2` command only.
-  try {
-    const runV2 = opts.runV2Cli ?? defaultRunV2Cli
-    const res = await runV2(opts.bin, KIRO_V2_USAGE_ARGS, opts.env, opts.signal)
-    const combined = `${res.stdout}\n${res.stderr}`
-    if (AUTH_ERROR_RE.test(stripAnsi(combined))) {
-      return { status: 'auth_expired', message: 'Not logged in' }
-    }
-    const snapshot = parseKiroV2UsageOutput(res.stdout, now())
-    if (snapshot) return { status: 'ok', snapshot }
-    return { status: 'error', message: cleanMsg(res.stderr || 'Unable to parse Kiro V2 usage output') }
-  } catch (error) {
-    return { status: 'error', message: cleanMsg(error) }
-  }
+  })
 }

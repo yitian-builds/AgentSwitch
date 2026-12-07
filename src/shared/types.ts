@@ -710,6 +710,8 @@ export interface ProfileState extends ProfileConfig {
   rateLimitReason?: string | null
   binaryPath: string | null
   loggedIn: boolean
+  /** Transient status probe warning (e.g. whoami timeout while preserving existing logged-in state). */
+  probeWarning?: string | null
   /** Effective directory after applying the account environment and expanding `~`. */
   resolvedConfigDir: string
   isManagedDir: boolean
@@ -743,6 +745,8 @@ export interface StartPtyRequest {
   mode: Exclude<PtyMode, 'install'>
   /** Overrides the profile's command for this mode (required for `test`). */
   command?: string
+  /** When true on Kiro login, runs `kiro-cli logout` before `kiro-cli login` to force account switch / reauth. */
+  forceRelogin?: boolean
   /** Working directory (e.g. the chat's project folder); falls back to the real home. */
   cwd?: string | null
   cols: number
@@ -767,6 +771,8 @@ export interface PtyExitEvent {
   mode: PtyMode
   exitCode: number
   signal?: number
+  /** Last key error or output line extracted from the terminal log before exit. */
+  lastError?: string | null
 }
 
 export interface PtyUrlEvent {

@@ -26,7 +26,7 @@ import { i18nState, t } from './i18n'
 import { keyEnvName, readReasonixConfig, reasonixHasKey, managedReasonixPath, removeReasonixKey, renderConfigToml, REASONIX_KEY_ENV, writeEnvFile } from './reasonix'
 import { apiKeyEnv, maskEnv, resolveApiKeyConfig, stripCredentials, validateApiKeyConfig } from './apiKey'
 import { secrets } from './secrets'
-import { detectKiroBinary, KIRO_PRIVACY_ENV, parseKiroVersion, probeKiroWhoami, type KiroIdentity } from './kiro'
+import { detectKiroBinary, KIRO_PRIVACY_ENV, parseKiroVersion, probeKiroWhoami, reconcileKiroIdentityProbe, type KiroIdentity } from './kiro'
 import { agyAcpPool, kiroAcpPool } from './acp/pool'
 
 const SHELL = '/bin/zsh'
@@ -819,7 +819,10 @@ export function agyTokenFiles(home: string, forCleanup = false): string[] {
   return out.sort()
 }
 
-const kiroIdentities = new Map<ProfileId, { bin: string; at: number; identity: KiroIdentity | null; pending?: Promise<KiroIdentity | null> }>()
+const kiroIdentities = new Map<
+  ProfileId,
+  { bin: string; at: number; identity: KiroIdentity | null; probeTimedOut: boolean; pending?: Promise<KiroIdentity | null> }
+>()
 
 export function refreshKiroIdentity(cfg: ProfileConfig, force = false): Promise<KiroIdentity | null> {
   if (cfg.kind !== 'kiro' || cfg.apiKey) return Promise.resolve(null)
@@ -830,14 +833,24 @@ export function refreshKiroIdentity(cfg: ProfileConfig, force = false): Promise<
     if (cached.pending) return cached.pending
     if (Date.now() - cached.at < 15_000) return Promise.resolve(cached.identity)
   }
-  const entry: NonNullable<ReturnType<typeof kiroIdentities.get>> = { bin, at: 0, identity: cached?.identity ?? null }
-  const pending = Promise.resolve().then(() => probeKiroWhoami(bin, buildSpawnSpec(cfg.id, 'run', undefined, true).env))
-    .catch(() => null).then((identity) => {
+  const previousIdentity = cached?.identity ?? null
+  const entry: NonNullable<ReturnType<typeof kiroIdentities.get>> = {
+    bin,
+    at: 0,
+    identity: previousIdentity,
+    probeTimedOut: cached?.probeTimedOut ?? false
+  }
+  const pending = Promise.resolve()
+    .then(() => probeKiroWhoami(bin, buildSpawnSpec(cfg.id, 'run', undefined, true).env))
+    .catch(() => null)
+    .then((probed) => {
       if (kiroIdentities.get(cfg.id) !== entry) return null
+      const next = reconcileKiroIdentityProbe(previousIdentity, probed)
       entry.at = Date.now()
-      entry.identity = identity
+      entry.identity = next.identity
+      entry.probeTimedOut = next.probeTimedOut
       delete entry.pending
-      return identity
+      return next.identity
     })
   entry.pending = pending
   kiroIdentities.set(cfg.id, entry)
@@ -846,6 +859,14 @@ export function refreshKiroIdentity(cfg: ProfileConfig, force = false): Promise<
 
 export function cachedKiroIdentity(id: ProfileId): KiroIdentity | null {
   return kiroIdentities.get(id)?.identity ?? null
+}
+
+export function cachedKiroProbeTimedOut(id: ProfileId): boolean {
+  return kiroIdentities.get(id)?.probeTimedOut === true
+}
+
+export function clearKiroIdentityCache(id: ProfileId): void {
+  kiroIdentities.delete(id)
 }
 
 /** Best-effort "has this account completed OAuth" check, by kind. */
@@ -1206,7 +1227,7 @@ export function buildInstallSpec(kind: ProfileKind, update = false, prepare = tr
   return { shell: SHELL, args: [kind === 'kiro' ? '-fc' : '-ilc', cmd], env: base, cwd: realHome, injected: {} }
 }
 
-export function buildSpawnSpec(id: ProfileId, mode: Exclude<PtyMode, 'install'>, command?: string, prepare = true): SpawnSpec {
+export function buildSpawnSpec(id: ProfileId, mode: Exclude<PtyMode, 'install'>, command?: string, prepare = true, forceRelogin = false): SpawnSpec {
   const cfg = getConfig(id)
   const base = getBaseEnv()
   delete base.KIRO_API_KEY
@@ -1248,6 +1269,11 @@ export function buildSpawnSpec(id: ProfileId, mode: Exclude<PtyMode, 'install'>,
     ((mode === 'login' && cmd === COMMAND_DEFAULTS.kiro.loginCommand) || (mode === 'run' && cmd === COMMAND_DEFAULTS.kiro.runCommand))) {
     const binary = kindBinaryPath('kiro')
     if (binary) cmd = quoteShell(binary) + (mode === 'login' ? ' login' : '')
+  }
+  if (cfg.kind === 'kiro' && mode === 'login' && forceRelogin) {
+    const binary = kindBinaryPath('kiro')
+    const logoutCmd = binary ? `${quoteShell(binary)} logout` : 'kiro-cli logout'
+    cmd = `${logoutCmd}; ${cmd}`
   }
   // Non-login, no rc files: PATH already resolved from the real login shell,
   // and an isolated HOME must not pick up a half-working ~/.zshrc.
@@ -1301,5 +1327,6 @@ export function getState(
   else if (!loggedIn) status = 'not_logged_in'
   else if (rateLimit) status = 'rate_limited'
   else status = 'idle'
-  return { ...cfg, status, rateLimitedUntil: rateLimit?.until ?? null, rateLimitReason: rateLimit?.reason ?? null, binaryPath, loggedIn, resolvedConfigDir: dir, isManagedDir: isManagedProfileDir(cfg), isGlobalDir: isGlobalDefaultDir(cfg, dir), sessionStoreKey: sessionStoreKeyOf(cfg), sessionMode, installing }
+  const probeWarning = cfg.kind === 'kiro' && !cfg.apiKey && binaryPath && cachedKiroProbeTimedOut(cfg.id) ? t('status.probeTimeout') : null
+  return { ...cfg, status, rateLimitedUntil: rateLimit?.until ?? null, rateLimitReason: rateLimit?.reason ?? null, binaryPath, loggedIn, probeWarning, resolvedConfigDir: dir, isManagedDir: isManagedProfileDir(cfg), isGlobalDir: isGlobalDefaultDir(cfg, dir), sessionStoreKey: sessionStoreKeyOf(cfg), sessionMode, installing }
 }

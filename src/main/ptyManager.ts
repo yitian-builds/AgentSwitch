@@ -1,4 +1,4 @@
-import { kiroRedactor, kiroSecretStream } from './kiro'
+import { extractLastPtyErrorLine, kiroRedactor, kiroSecretStream } from './kiro'
 import { readRateLimitResetAt, resolveRateLimitUntil, type RateLimitState } from '@shared/rateLimit'
 import * as pty from 'node-pty'
 import type { IPty } from 'node-pty'
@@ -173,7 +173,7 @@ export class PtyManager {
       const message = e instanceof Error ? e.message : String(e)
       const msg = redact?.(message) ?? message
       this.emitData(id, `\r\n\x1b[31m[spawn failed] ${msg}\x1b[0m\r\n`, false)
-      this.events.onExit({ sessionId: id, mode, exitCode: -1 })
+      this.events.onExit({ sessionId: id, mode, exitCode: -1, lastError: msg })
       return
     }
 
@@ -190,6 +190,7 @@ export class PtyManager {
       if (this.sessions.get(id) !== session) return
       const tail = kiroOutput?.flush()
       if (tail) this.emitData(id, tail)
+      const lastError = exitCode !== 0 ? extractLastPtyErrorLine(b.raw) : null
       this.emitData(
         id,
         `\r\n\x1b[38;5;244m── [${id}] process exited (code ${exitCode}${signal ? `, signal ${signal}` : ''})\x1b[0m\r\n`,
@@ -197,7 +198,7 @@ export class PtyManager {
       )
       this.scanRateLimit(id, b, mode)
       this.sessions.delete(id)
-      this.events.onExit({ sessionId: id, mode, exitCode, signal })
+      this.events.onExit({ sessionId: id, mode, exitCode, signal, lastError })
       this.events.onStateChange(id)
     })
     this.events.onStateChange(id)
