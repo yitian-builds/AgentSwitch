@@ -1146,6 +1146,8 @@ export const zhCN = {
   'main.historyTrimmed': '对话较长，仅显示最近 {n} 条消息。',
   'main.omitted': '… (省略 {n} 个字符) …',
   'main.acpFallback': 'ACP 启动失败，本轮改用普通模式。',
+  'main.slowStartup': '{engine} 已 {seconds} 秒没有响应，可能卡在启动某个 MCP 服务（例如 npx 正在下载依赖）。可等待，或停止后在「拓展与能力 → MCP」中暂时停用可疑服务再重试。',
+  'main.slowStartupMcp': '{engine} 已 {seconds} 秒没有响应，疑似卡在 MCP 服务：{servers}。可等待，或停止后在「拓展与能力 → MCP」中暂时停用它再重试。',
   'main.acpResumeFailed': 'Gemini 未能恢复原会话，本轮将新建会话。',
   'main.acpConfigFailed': 'Gemini 未能设置「{value}」，本轮继续使用当前配置。',
   'main.acpPermissionTimeout': '「{name}」等待确认超过 5 分钟，已自动拒绝。',

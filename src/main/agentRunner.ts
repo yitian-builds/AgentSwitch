@@ -20,6 +20,7 @@ import { threadHistoryArgs, type ThreadHistoryConfig } from './threadHistoryConf
 import { isThreadHistoryToolName } from './threadHistoryTools'
 import { prepareAdapterPrompt, promptIncludesPath } from './attachmentInline'
 import { agyTurnUsage, claudeCostBeforeAsync, codexTotalsBeforeAsync, codexTurnUsage, estimateTextTokens, MessageUsage, runCost, type AgyTotals, type CodexTotals } from './usageDelta'
+import { createStartupWatchdog } from './startupWatchdog'
 
 export { codexDefaultModel, readCodexConfig } from './models'
 
@@ -1419,16 +1420,37 @@ function redactReasonixPayload(value: unknown, redact: (text: string) => string)
 }
 
 /** Sends CLI diagnostics to the debug drawer. */
-export function runAgent(spec: RunSpec, emit: Emit, onLog: (text: string) => void): RunHandle {
+export function runAgent(spec: RunSpec, emit: Emit, rawOnLog: (text: string) => void): RunHandle {
   const cfg = getConfig(spec.cfg.id)
   let others = 0
+  // A silent engine is usually blocked on one MCP server (e.g. npx fetching a package): say so.
+  const watchdog = spec.ephemeralProbe ? null : createStartupWatchdog({
+    onSlow: ({ seconds, servers }) => emit({
+      t: 'notice',
+      message: servers.length
+        ? t('main.slowStartupMcp', { engine: cfg.name, seconds, servers: servers.join(', ') })
+        : t('main.slowStartup', { engine: cfg.name, seconds })
+    })
+  })
+  const onLog = (text: string) => {
+    watchdog?.log(text)
+    rawOnLog(text)
+  }
   const wrapped: Emit = (e) => {
+    watchdog?.event(e)
     if (e.t === 'other_event' && ++others > 200) {
       if (others === 201) emit({ t: 'other_event', kind: 'agentswitch', payload: t('main.othersCapped') })
       return
     }
     emit(e)
   }
+  const handle = startAgent(spec, cfg, wrapped, onLog)
+  if (!watchdog) return handle
+  void handle.done.then(watchdog.dispose, watchdog.dispose)
+  return { done: handle.done, kill: (force) => { watchdog.dispose(); handle.kill(force) } }
+}
+
+function startAgent(spec: RunSpec, cfg: ProfileConfig, wrapped: Emit, onLog: (text: string) => void): RunHandle {
   const kiro = cfg.kind === 'kiro'
   const useAcp = kiro ? !spec.ephemeralProbe && !kiroAcpPool.disabled(cfg.id)
     : cfg.kind === 'gemini' && cfg.agyTransport === 'acp' && !agyAcpPool.disabled(cfg.id)

@@ -1144,6 +1144,8 @@ export const zhTW: Dict = {
   'main.historyTrimmed': '對話較長，僅顯示最近 {n} 條訊息。',
   'main.omitted': '… (省略 {n} 個字元) …',
   'main.acpFallback': 'ACP 啟動失敗，本輪改用一般模式。',
+  'main.slowStartup': '{engine} 已 {seconds} 秒沒有回應，可能卡在啟動某個 MCP 服務（例如 npx 正在下載相依套件）。可繼續等待，或停止後在「擴充與能力 → MCP」中暫時停用可疑服務再重試。',
+  'main.slowStartupMcp': '{engine} 已 {seconds} 秒沒有回應，疑似卡在 MCP 服務：{servers}。可繼續等待，或停止後在「擴充與能力 → MCP」中暫時停用它再重試。',
   'main.acpResumeFailed': 'Gemini 無法繼續原本的工作階段，本輪將建立新的工作階段。',
   'main.acpConfigFailed': 'Gemini 無法設定「{value}」，本輪繼續使用目前的設定。',
   'main.acpPermissionTimeout': '「{name}」等待確認超過 5 分鐘，已自動拒絕。',

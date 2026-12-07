@@ -28,6 +28,7 @@ import { useModelsVersion } from '../state/models'
 import { dims, terminals } from '../lib/terminals'
 import { t } from '../state/i18n'
 import { DialogHeader } from '../components/PageDialog'
+import { scrollMovesAnchor } from '../lib/scrollDismiss'
 
 /** macOS card material: white, hairline border, barely-there shadow. */
 const CARD = 'rounded-xl border border-hairline bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
@@ -427,9 +428,9 @@ function RowMenu({ items }: { items: { label: string; run: () => void; destructi
     const onDown = (e: PointerEvent) => {
       if (e.target instanceof Node && !triggerRef.current?.contains(e.target) && !menuRef.current?.contains(e.target)) close()
     }
+    // Only a scroll that moves the trigger dismisses; SSE auto-scroll elsewhere must not.
     const onScroll = (e: Event) => {
-      if (e.target instanceof Node && menuRef.current?.contains(e.target)) return
-      close()
+      if (scrollMovesAnchor(e.target, triggerRef.current, menuRef.current)) close()
     }
     document.addEventListener('pointerdown', onDown, true)
     window.addEventListener('resize', close)

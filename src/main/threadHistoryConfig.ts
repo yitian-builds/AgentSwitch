@@ -12,8 +12,10 @@ import { THREAD_HISTORY_FORMAT, threadTools } from './threadHistoryTools'
 export interface ThreadHistoryConfig {
   command: string
   args: string[]
-  env: { ELECTRON_RUN_AS_NODE?: '1'; AGENTSWITCH_HISTORY_OWNER_PID: string }
+  env: { ELECTRON_RUN_AS_NODE?: '1'; NODE_OPTIONS?: string; AGENTSWITCH_HISTORY_OWNER_PID: string }
 }
+
+export const HISTORY_SERVER_NODE_OPTIONS = '--max-old-space-size=192'
 
 function historyConfig(path: string, threadId: string, refresh = false): ThreadHistoryConfig {
   const bundledServer = join(__dirname, 'threadHistoryServer.js')
@@ -23,7 +25,8 @@ function historyConfig(path: string, threadId: string, refresh = false): ThreadH
   return {
     command: node ?? process.execPath,
     args: [node ? unpackedServer : bundledServer, path, threadId, ...(refresh ? ['--refresh'] : [])],
-    env: { ...(node ? {} : { ELECTRON_RUN_AS_NODE: '1' }), AGENTSWITCH_HISTORY_OWNER_PID: String(process.pid) }
+    // One server runs per CLI per turn; a small heap cap keeps a huge transcript from ballooning it.
+    env: { ...(node ? {} : { ELECTRON_RUN_AS_NODE: '1' }), NODE_OPTIONS: HISTORY_SERVER_NODE_OPTIONS, AGENTSWITCH_HISTORY_OWNER_PID: String(process.pid) }
   }
 }
 

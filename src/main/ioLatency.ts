@@ -19,6 +19,19 @@ const MAX_SAMPLES = 5
 const SLOW_STREAK_TO_DEGRADE = 2
 const FAST_STREAK_TO_RECOVER = 3
 
+/** macOS mounts external / network disks under `/Volumes/`; their latency is spiky and unknown up front. */
+export function isExternalVolumeDir(projectDir: string): boolean {
+  const key = normalizeKey(projectDir)
+  return key === '/Volumes' || key.startsWith('/Volumes/')
+}
+
+/** External volumes start in conservative mode and need twice the fast streak to upgrade. */
+const EXTERNAL_FAST_STREAK_TO_RECOVER = FAST_STREAK_TO_RECOVER * 2
+
+function initialState(projectDir: string): ProjectLatencyState {
+  return { mode: isExternalVolumeDir(projectDir) ? 'conservative' : 'fast', samples: [], consecutiveSlow: 0, consecutiveFast: 0 }
+}
+
 function normalizeKey(projectDir: string): string {
   return projectDir.replace(/\\/g, '/').replace(/\/+$/, '') || projectDir
 }
@@ -42,7 +55,7 @@ export class IoLatencyObserver {
   getProfile(projectDir: string | null | undefined): AdaptiveIoProfile {
     if (!projectDir) return profileForMode('fast')
     const state = this.states.get(normalizeKey(projectDir))
-    return profileForMode(state?.mode ?? 'fast')
+    return profileForMode(state?.mode ?? initialState(projectDir).mode)
   }
 
   record(projectDir: string | null | undefined, durationMs: number): AdaptiveIoProfile {
@@ -52,7 +65,7 @@ export class IoLatencyObserver {
     const key = normalizeKey(projectDir)
     let state = this.states.get(key)
     if (!state) {
-      state = { mode: 'fast', samples: [], consecutiveSlow: 0, consecutiveFast: 0 }
+      state = initialState(projectDir)
       this.states.set(key, state)
     }
 
@@ -69,7 +82,8 @@ export class IoLatencyObserver {
     } else if (durationMs <= IO_FAST_THRESHOLD_MS) {
       state.consecutiveFast += 1
       state.consecutiveSlow = 0
-      if (state.mode === 'conservative' && state.consecutiveFast >= FAST_STREAK_TO_RECOVER) {
+      const recoverAfter = isExternalVolumeDir(projectDir) ? EXTERNAL_FAST_STREAK_TO_RECOVER : FAST_STREAK_TO_RECOVER
+      if (state.mode === 'conservative' && state.consecutiveFast >= recoverAfter) {
         state.mode = 'fast'
         state.consecutiveFast = 0
       }

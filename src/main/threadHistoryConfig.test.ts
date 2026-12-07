@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ProfileKind } from '@shared/types'
 import { agyTool, claudeAdapter, codexAdapter, type RunSpec } from './agentRunner'
 import { t } from './i18n'
-import { cleanupAllPersistentThreadHistory, removePersistentThreadHistory, threadHistoryArgs, upsertPersistentThreadHistory, type ThreadHistoryConfig } from './threadHistoryConfig'
+import { cleanupAllPersistentThreadHistory, HISTORY_SERVER_NODE_OPTIONS, removePersistentThreadHistory, threadHistoryArgs, upsertPersistentThreadHistory, type ThreadHistoryConfig } from './threadHistoryConfig'
 import { loadThreadHistory } from './threadHistoryTools'
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/fixture-user-data' }, safeStorage: {} }))
@@ -69,6 +69,7 @@ it('keeps private snapshot paths stable by account and thread and removes just t
     expect(statSync(root).mode & 0o777).toBe(0o700)
     expect(statSync(first).mode & 0o777).toBe(0o600)
     expect(args.slice(2)).toEqual(['thread/a', '--refresh'])
+    expect((await upsertPersistentThreadHistory('account/a', 'thread/a', messages)).env.NODE_OPTIONS).toBe(HISTORY_SERVER_NODE_OPTIONS)
     const more = [...messages, { ...messages[0], id: 'm2', text: 'Second' }]
     expect((await upsertPersistentThreadHistory('account/a', 'thread/a', more)).args).toEqual(args)
     expect(loadThreadHistory(first, 'thread/a')).toEqual(more)

@@ -21,7 +21,10 @@ const [path, threadId, mode] = process.argv.slice(2)
 if (!path || !isAbsolute(path) || !threadId) throw new Error('Expected an absolute history path and a conversation ID')
 
 const readHistory = createThreadHistoryReader(path, threadId)
-const snapshot = mode === '--refresh' ? undefined : readHistory()
+// Most turns never call a history tool, so parse the (possibly large) transcript only on first use.
+// A per-turn history file is written once and never changes, so a lazy snapshot reads the same data.
+let snapshot: ReturnType<typeof readHistory> | undefined
+const history = () => mode === '--refresh' ? readHistory() : (snapshot ??= readHistory())
 const send = (message: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity })
@@ -60,8 +63,8 @@ input.on('line', (line) => {
       try {
         const tool = params?.name
         if (tool !== 'read_thread' && tool !== 'search_thread') return send({ id, error: { code: -32602, message: 'Unknown tool' } })
-        const history = snapshot ?? readHistory()
-        const result = tool === 'read_thread' ? readThreadPage(history, params.arguments) : searchThread(history, params.arguments)
+        const entries = history()
+        const result = tool === 'read_thread' ? readThreadPage(entries, params.arguments) : searchThread(entries, params.arguments)
         return reply({ content: [{ type: 'text', text: JSON.stringify(result) }] })
       } catch (error) {
         return reply({ isError: true, content: [{ type: 'text', text: (error as Error).message }] })

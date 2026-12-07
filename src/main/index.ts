@@ -23,6 +23,7 @@ import { writeCrashLog } from './crashLog'
 import { appUpdater } from './appUpdater'
 import { gitWindowManager } from './gitWindowManager'
 import { initProcessRegistry, type ProcessRegistry } from './processRegistry'
+import { pruneIsolatedHomeCaches } from './profileCaches'
 import type { Orchestrator } from './orchestrator'
 import { sanitizeSavedWindowBounds, windowZoomController } from './windowZoom'
 
@@ -335,6 +336,10 @@ app.whenReady().then(async () => {
   processRegistry = initProcessRegistry(app.getPath('userData'))
   await processRegistry.reapOrphans()
   void pruneStaleDispatchWorktrees().catch(() => {})
+  // Isolated engine HOMEs used to keep their own electron / electron-builder download caches.
+  setTimeout(() => {
+    void pruneIsolatedHomeCaches(join(app.getPath('userData'), 'profiles')).catch(() => {})
+  }, 20_000).unref()
   handleFileProtocol()
   const ipc = registerIpc(() => mainWindow, {
     sendsPaused: () => sendsPaused,

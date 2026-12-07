@@ -1122,6 +1122,8 @@ export const ja: Dict = {
   'main.historyTrimmed': '長いチャットのため、最新 {n} 件のメッセージのみ表示します。',
   'main.omitted': '… ({n} 文字省略) …',
   'main.acpFallback': 'ACP の起動に失敗したため、このターンは通常モードで実行します。',
+  'main.slowStartup': '{engine} が {seconds} 秒間応答していません。MCP サーバーの起動で止まっている可能性があります（例: npx がパッケージをダウンロード中）。このまま待つか、停止して「拡張機能 → MCP」で疑わしいサーバーを一時的に無効にしてから再試行してください。',
+  'main.slowStartupMcp': '{engine} が {seconds} 秒間応答しておらず、MCP サーバー {servers} で止まっているようです。このまま待つか、停止して「拡張機能 → MCP」で一時的に無効にしてから再試行してください。',
   'main.acpResumeFailed': 'Gemini は前のセッションを再開できませんでした。このターンは新しいセッションを開始します。',
   'main.acpConfigFailed': 'Gemini は「{value}」を設定できませんでした。現在の設定で続行します。',
   'main.acpPermissionTimeout': '「{name}」は承認を 5 分間待ったため、自動的に拒否されました。',

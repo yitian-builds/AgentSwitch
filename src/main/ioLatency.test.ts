@@ -5,12 +5,12 @@ import {
   IO_FAST_CONCURRENCY,
   IO_FAST_DEBOUNCE_MS
 } from '@shared/editor'
-import { IoLatencyObserver } from './ioLatency'
+import { IoLatencyObserver, isExternalVolumeDir } from './ioLatency'
 
 describe('IoLatencyObserver', () => {
   it('starts in fast mode and degrades to conservative mode after 2 consecutive slow ops (>300ms)', () => {
     const observer = new IoLatencyObserver()
-    const proj = '/Volumes/ExternalSSD/repo'
+    const proj = '/Users/dev/repo'
 
     expect(observer.getProfile(proj)).toEqual({
       mode: 'fast',
@@ -33,7 +33,7 @@ describe('IoLatencyObserver', () => {
 
   it('auto-recovers to fast mode after 3 consecutive fast ops (<=100ms)', () => {
     const observer = new IoLatencyObserver()
-    const proj = '/Volumes/ExternalSSD/repo'
+    const proj = '/Users/dev/repo'
 
     observer.record(proj, 350)
     observer.record(proj, 400)
@@ -58,5 +58,27 @@ describe('IoLatencyObserver', () => {
 
     expect(observer.getProfile('/Volumes/SlowNAS/projA').mode).toBe('conservative')
     expect(observer.getProfile('/Users/dev/fastNVMe').mode).toBe('fast')
+  })
+
+  it('detects macOS external volume paths', () => {
+    expect(isExternalVolumeDir('/Volumes/ExternalSSD/repo')).toBe(true)
+    expect(isExternalVolumeDir('/Volumes/')).toBe(true)
+    expect(isExternalVolumeDir('/Users/dev/Volumes/repo')).toBe(false)
+    expect(isExternalVolumeDir('/VolumesX/repo')).toBe(false)
+  })
+
+  it('starts external volumes in conservative mode and needs a longer fast streak to upgrade', () => {
+    const observer = new IoLatencyObserver()
+    const proj = '/Volumes/ExternalSSD/repo'
+    expect(observer.getProfile(proj)).toEqual({
+      mode: 'conservative',
+      debounceMs: IO_CONSERVATIVE_DEBOUNCE_MS,
+      concurrency: IO_CONSERVATIVE_CONCURRENCY
+    })
+    for (let i = 0; i < 5; i++) expect(observer.record(proj, 20).mode).toBe('conservative')
+    expect(observer.record(proj, 20).mode).toBe('fast')
+    // Two slow ops still degrade it again.
+    observer.record(proj, 500)
+    expect(observer.record(proj, 500).mode).toBe('conservative')
   })
 })

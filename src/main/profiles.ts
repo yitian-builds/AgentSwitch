@@ -1,5 +1,6 @@
 import type { RateLimitState } from '@shared/rateLimit'
 import { app } from 'electron'
+import { sharedToolCacheEnv } from './profileCaches'
 import { execFile, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -1260,6 +1261,7 @@ export function buildSpawnSpec(id: ProfileId, mode: Exclude<PtyMode, 'install'>,
   const added = cfg.kind === 'reasonix'
     ? { ...stripCredentials('reasonix', cfg.extraEnv), ...isolation }
     : { ...accountKeyEnv(cfg), ...extra, ...isolation }
+  Object.assign(added, sharedToolCacheEnv(added.HOME, realHome, { ...base, ...added }))
   const env = { ...stripCredentials(cfg.kind, base), ...added }
   const injected = maskEnv(added)
   const cwd = realHome

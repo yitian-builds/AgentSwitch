@@ -1122,6 +1122,8 @@ export const en: Dict = {
   'main.historyTrimmed': 'Long chat: showing the latest {n} messages only.',
   'main.omitted': '… ({n} characters omitted) …',
   'main.acpFallback': 'ACP failed to start. Switching to print mode for this turn.',
+  'main.slowStartup': '{engine} has not responded for {seconds}s. It may be stuck starting an MCP server (for example, npx downloading packages). Keep waiting, or stop and temporarily disable suspicious servers in Extensions & Capabilities → MCP, then retry.',
+  'main.slowStartupMcp': '{engine} has not responded for {seconds}s and seems stuck on MCP server: {servers}. Keep waiting, or stop and temporarily disable it in Extensions & Capabilities → MCP, then retry.',
   'main.acpResumeFailed': 'Gemini could not resume the previous session. Starting a new session for this turn.',
   'main.acpConfigFailed': 'Gemini could not set “{value}”. Continuing with the current configuration.',
   'main.acpPermissionTimeout': '“{name}” was denied after waiting 5 minutes for approval.',

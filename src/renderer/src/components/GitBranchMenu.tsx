@@ -16,6 +16,7 @@ const itemBase = item.replace('w-full', '')
 const groupHeading = 'px-2.5 pt-1.5 pb-1 text-[11px] font-medium text-ink-3'
 const branchRow = 'flex h-[36px] w-full min-w-0 items-center justify-between gap-3 rounded-lg px-2.5 text-left transition-colors disabled:cursor-default'
 const activeRow = ' bg-black/[0.05] dark:bg-white/[0.07]'
+export const branchGrid = 'grid grid-cols-1 gap-x-1 @min-[620px]/git-popover:grid-cols-2'
 export const gitInput = inputCls.replace('h-9', 'h-8').replace('text-[14px]', 'text-[12px]')
 
 export type GitBranchMenuTab = 'local' | 'remote'
@@ -503,7 +504,10 @@ export function GitBranchMenu({
                   {otherBranches.length > 0 && (
                     <div>
                       {!searching && <h3 className={groupHeading}>{t(tab === 'local' ? 'git.quickLocal' : 'git.quickRemote')}</h3>}
-                      {otherBranches.map((branch, index) => renderBranch(branch, index + Number(!!currentBranch)))}
+                      {/* Wide composer: 2 columns; narrow: 1 column. Arrow keys still walk the flat order. */}
+                      <div data-git-branch-grid className={branchGrid}>
+                        {otherBranches.map((branch, index) => renderBranch(branch, index + Number(!!currentBranch)))}
+                      </div>
                     </div>
                   )}
                 </>

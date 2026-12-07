@@ -194,7 +194,7 @@ describe('selectGitMenuBranches (local/remote tabs & cross-scope search)', () =>
 })
 
 describe('GitBranchMenu 3-section wide card rendering & design guards', () => {
-  it('renders a solid card with a frameless search, one column, and a contrasting footer', () => {
+  it('renders a solid card with a frameless search, a responsive 1/2-column branch area, and a contrasting footer', () => {
     const html = renderToStaticMarkup(createElement(GitBranchMenu, makeProps()))
 
     // 1-row top bar (44px) with frameless search, local/remote tabs, and neutral sync actions
@@ -219,12 +219,15 @@ describe('GitBranchMenu 3-section wide card rendering & design guards', () => {
     expect(html).not.toContain('backdrop-filter')
 
     expect(html).toContain('as-git-branch-list')
-    expect(html).not.toContain('grid-cols-')
+    // Narrow composer: 1 column; wide composer (>=620px popover): 2 columns. Current branch stays full width.
+    expect(html).toContain('data-git-branch-grid')
+    expect(html).toContain('grid grid-cols-1 gap-x-1 @min-[620px]/git-popover:grid-cols-2')
+    expect(html).not.toContain('grid-cols-3')
     expect(html).toContain('rounded-[12px] border border-black/[0.11] bg-elevated')
     expect(html).toContain('h-[36px]')
     expect(html).toContain('dark:border-white/[0.10]')
     expect(html).toMatch(/当前分支<\/h3><button[^>]*data-branch-name="main"/)
-    expect(html).toMatch(/本地分支<\/h3><button[^>]*data-branch-name="feature\/git-popover"/)
+    expect(html).toMatch(/本地分支<\/h3><div data-git-branch-grid[^>]*><button[^>]*data-branch-name="feature\/git-popover"/)
     expect(html).toContain('<span class="text-ink-3">feature/</span><span class="font-medium text-ink">git-popover</span>')
     expect(html).toContain('↑1 ↓2')
     expect(html).toContain('当前')
