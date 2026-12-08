@@ -18,7 +18,8 @@ import type {
   ResolvedRunAttachment,
   RunAgentRef,
   RunRequest,
-  StepStatus
+  StepStatus,
+  WorktreeSetupResult
 } from '@shared/types'
 import { runAgent, type RunHandle } from './agentRunner'
 import { resolveAutoApprove } from './autoApprove'
@@ -58,6 +59,7 @@ import {
   pathsOverlap,
   type StepWorktreeChanges
 } from './dispatchWorktree'
+import { readThreadWorktree, resolveThreadWorktree } from './threadWorktree'
 
 /**
  * One user message = one turn. A turn supports both serial step chains and true parallel
@@ -142,6 +144,8 @@ interface Turn {
   running: Map<string, RunningStepEntry>
   stoppedSteps: Set<string>
   preparing: boolean
+  /** The worktree setup result has been shown (once, on the first step). */
+  setupNoticed?: boolean
   parallelBatchRunning: boolean
   stopped: boolean
   abortedProfile?: ProfileId
@@ -225,8 +229,14 @@ function titleLanguage(text: string): string {
 export const importSession = (threadId: string, profileId: ProfileId, sid: string): void =>
   saveSession(threadId, profileId, sid, { importedAt: Date.now() })
 
-/** Folder a thread's runs use: its project, or AgentSwitch's private workspace when unset/missing. */
+/** Managed folder for per-chat worktrees. */
+export const threadWorktreesRoot = (): string => join(app.getPath('userData'), 'worktrees')
+
+/** Folder a thread's runs use: its worktree, its project, or AgentSwitch's private workspace when unset/missing. */
 export function threadCwd(threadId: string, projectDir: string | null): string {
+  // A chat with its own worktree runs there; the path is derived from the ID, never sent by a client.
+  const worktree = resolveThreadWorktree(threadWorktreesRoot(), threadId, projectDir)
+  if (worktree) return worktree
   if (projectDir && isAbsolute(projectDir) && existsSync(projectDir) && statSync(projectDir).isDirectory()) return projectDir
   const id = threadId.replace(/[^\w-]/g, '')
   // threads from the AgentMux era keep their workspace: CLI sessions are keyed by this path
@@ -578,8 +588,10 @@ export class Orchestrator {
     const { attachments, archivedAttachments, serializedText, body } = resolved
     turn.attachments = attachments
     turn.serializedText = serializedText
+    const worktree = readThreadWorktree(threadWorktreesRoot(), req.threadId, req.projectDir)
     this.emit({ kind: 'turn-start', threadId: req.threadId, turnId: req.turnId, cwd,
-      ...(archivedAttachments.length && { archivedAttachments }) })
+      ...(archivedAttachments.length && { archivedAttachments }),
+      ...(worktree && worktree.cwd === cwd && { worktree: worktree.meta }) })
 
     const driver = req.driver
     if (req.mode === 'handoff') {
@@ -1078,6 +1090,9 @@ export class Orchestrator {
       }
     }
     if (step.feedback) parts.push('', `## 验收打回意见（第 ${step.retry} 次重做）`, step.feedback, '请据此修改你的产出。')
+    const setup = turn.req.worktreeSetup
+    if (setup && !setup.ok && step.kind === 'own' && !step.dispatchedBy)
+      parts.push('', `注意：本对话的独立工作树刚刚建好，项目设置的初始化命令 \`${setup.command}\` 没有成功，依赖可能没装好。需要时先处理依赖；完整输出在 ${setup.logPath}。`)
     // Replies the user reads as the answer can also carry hidden title, suggestion and progress.
     if (step.kind === 'own' || step.kind === 'summary')
       parts.push(
@@ -1611,6 +1626,11 @@ export class Orchestrator {
     step.status = 'running'
     void this.writeTask(turn)
     this.emit({ kind: 'step-start', ...ids, ...(worktreeIsolated ? { worktreeIsolated: true } : {}) })
+    // Chat notices render as warnings, so only a failed setup is worth one; success stays in the log.
+    if (turn.req.worktreeSetup && !turn.req.worktreeSetup.ok && !turn.setupNoticed) {
+      turn.setupNoticed = true
+      this.emit({ kind: 'agent', ...ids, event: { t: 'notice', message: worktreeSetupNotice(turn.req.worktreeSetup) } })
+    }
     this.busy.set(cfg.id, (this.busy.get(cfg.id) ?? 0) + 1)
     this.onState()
     const { prompt, system: fixed } = this.prompt(turn, step, recap.text, !!resume, handoffPreview, stepCwd, cfg, readOnly)
@@ -1919,4 +1939,13 @@ export class Orchestrator {
   stopAll(): void {
     for (const id of [...this.turns.keys()]) this.stop(id)
   }
+}
+
+/** One-line notice for the first step of a turn whose worktree setup command just ran. */
+export function worktreeSetupNotice(r: WorktreeSetupResult): string {
+  const command = r.command.length > 120 ? `${r.command.slice(0, 120)}…` : r.command
+  if (r.ok) return t('wt.setupOk', { command, seconds: Math.max(1, Math.round(r.ms / 1000)) })
+  const reason = r.timedOut ? t('wt.setupTimeout') : t('wt.setupExit', { code: r.exitCode ?? '?' })
+  const tail = r.tail ? `\n${r.tail}` : ''
+  return t('wt.setupFailed', { command, reason, log: r.logPath }) + tail
 }

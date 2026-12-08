@@ -1,4 +1,7 @@
-import type { ActivityDetail, ActivityType, AutoApprove, DispatchAccess, DispatchBatchMergeReport, DispatchMode, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, Usage } from './types'
+import type { ActivityDetail, ActivityType, AutoApprove, DispatchAccess, DispatchBatchMergeReport, DispatchMode, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, ThreadWorktree, Usage } from './types'
+export type { ThreadWorktree } from './types'
+import type { ReplyMarks } from './markers'
+
 
 export const CHAT_CLOSE_EVENT = 'agentswitch:close-chats'
 export type ChatCloseDecision = 'saved' | 'cancelled' | 'discarded'
@@ -197,6 +200,10 @@ export interface Thread {
   sessionScope?: string
   /** Optional permission mode applied to each account in this chat on the next turn. */
   autoApprove?: AutoApprove
+  /** Set when the chat runs in its own worktree; the main process re-checks it before use. */
+  worktree?: ThreadWorktree
+  /** Chat not started yet whose first turn should create a worktree (from this base; null = current HEAD). */
+  worktreeRequest?: { baseRef: string | null }
   /** History copied when starting a fresh native session in a new chat. */
   carriedMessageCount?: number
   /** Running turn, if any. */

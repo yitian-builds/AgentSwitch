@@ -33,7 +33,8 @@ const api = {
   ackFlush: vi.fn<(ack: ChatFlushAck) => void>(),
   compactSessions: vi.fn(),
   rewindPlan: vi.fn(),
-  rewind: vi.fn()
+  rewind: vi.fn(),
+  worktreeNameBranch: vi.fn()
 }
 const stat = vi.fn()
 let chat: typeof import('./chat')
@@ -57,6 +58,8 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.useFakeTimers()
   api.send.mockResolvedValue(undefined)
+  api.worktreeNameBranch.mockImplementation(async (_id: string, _dir: string, title: string) =>
+    ({ path: '/wt/thread', branch: `agentswitch/${title.toLowerCase().replace(/\W+/g, '-')}-thread`, baseRef: 'main', baseCommit: 'abc', state: 'active', named: true }))
   api.active.mockResolvedValue([])
   api.pendingPermissions.mockResolvedValue([])
   api.save.mockResolvedValue({ ok: true, revision: 1 })
@@ -558,6 +561,78 @@ describe('chat transfer import and project rebind', () => {
     expect(replaced.sourceProjectName).toBe('App')
     chat.applyThreadImport([{ ...item, thread: { ...item.thread, id: 'new-import' } }], profiles, 'replace')
     expect(chat.getThread('new-import')?.autoApprove).toBeUndefined()
+  })
+
+  it('asks for a worktree on the first send only, and adopts the one the turn reports', async () => {
+    await open({ ...fixture, projectDir: '/tmp/test-project', worktreeRequest: { baseRef: 'main' } })
+    await send('first')
+    expect(api.send.mock.lastCall![0].worktree).toEqual({ baseRef: 'main' })
+    const { threadId, turnId } = api.send.mock.lastCall![0]
+    const worktree = { path: '/wt/thread', branch: 'agentswitch/first-thread', baseRef: 'main', baseCommit: 'abc', state: 'active' as const }
+    emit({ kind: 'turn-start', threadId, turnId, cwd: '/wt/thread', worktree })
+    expect(chat.getThread(fixture.id)).toMatchObject({ worktree, workdir: '/wt/thread' })
+    expect(chat.getThread(fixture.id)?.worktreeRequest).toBeUndefined()
+    emit({ kind: 'agent', threadId, turnId, stepId: 's1', event: { t: 'title', title: 'Add Notes' } } as ChatEvent)
+    finish()
+    // After the turn, the branch gets its final name from the chat title, once.
+    await vi.waitFor(() => expect(chat.getThread(fixture.id)?.worktree).toMatchObject({ branch: 'agentswitch/add-notes-thread', named: true }))
+    expect(api.worktreeNameBranch).toHaveBeenCalledTimes(1)
+    expect(api.worktreeNameBranch.mock.lastCall![0]).toBe(fixture.id)
+    expect(api.worktreeNameBranch.mock.lastCall![1]).toBe('/tmp/test-project')
+    await send('second')
+    finish()
+    expect(api.worktreeNameBranch).toHaveBeenCalledTimes(1)
+    await send('third')
+    expect(api.send.mock.lastCall![0].worktree).toBeUndefined()
+    // Later turns tell the main process which worktree to expect, so a lost folder is rebuilt, not skipped.
+    expect(api.send.mock.lastCall![0].expectWorktree).toEqual({ branch: 'agentswitch/add-notes-thread', baseRef: 'main', baseCommit: 'abc' })
+  })
+
+  it('moves a started chat into a new worktree with fresh sessions, even after an earlier one was merged', async () => {
+    const merged = { path: '/wt/thread', branch: 'agentswitch/old-thread', baseRef: 'main', baseCommit: 'abc', state: 'merged' as const }
+    const earlier = { role: 'user', id: 'u0', turnId: 't0', text: 'hi', attachments: [], driver: input.driver, mentions: [], createdAt: 1 } as unknown as Thread['messages'][number]
+    await open({ ...fixture, projectDir: '/repo', worktree: merged, sessionScope: 'old', messages: [earlier], worktreeRequest: { baseRef: null } })
+    await send('now in a worktree')
+    const req = api.send.mock.lastCall![0]
+    expect(req.worktree).toEqual({ baseRef: null })
+    expect(req.expectWorktree).toBeUndefined()
+    expect(req.sessionScope).not.toBe('old')
+    expect(chat.getThread(fixture.id)!.sessionScope).toBe(req.sessionScope)
+  })
+
+  it('returns to the main working tree with fresh sessions and moved file links after leaving a worktree', async () => {
+    const worktree = { path: '/wt/thread', branch: 'agentswitch/x-thread', baseRef: 'main', baseCommit: 'abc', state: 'active' as const }
+    const reply = {
+      role: 'assistant', id: 'a1', turnId: 't0', stepId: 's1', agent: input.driver, dispatchedBy: null, task: null, status: 'done',
+      content: 'done', activity: [], thinking: null, usage: null, others: [], outputs: ['/wt/thread/.agentswitch/outputs/t/chart.png', '/elsewhere/x.png'],
+      outputFiles: [{ path: '/wt/thread/.agentswitch/outputs/t/chart.png', name: 'chart.png', source: 'workspace-file' }],
+      error: null, notices: [], review: false, retry: 0, verdict: null, createdAt: 1
+    } as unknown as Thread['messages'][number]
+    await open({ ...fixture, projectDir: '/repo', workdir: '/wt/thread', worktree, sessionScope: 'old', messages: [reply] })
+    chat.leaveThreadWorktree(fixture.id, 'merged')
+    const thread = chat.getThread(fixture.id)!
+    expect(thread.worktree?.state).toBe('merged')
+    expect(thread.workdir).toBe('/repo')
+    expect(thread.sessionScope).not.toBe('old')
+    const moved = thread.messages[0] as Extract<Thread['messages'][number], { role: 'assistant' }>
+    expect(moved.outputs).toEqual(['/repo/.agentswitch/outputs/t/chart.png', '/elsewhere/x.png'])
+    expect(moved.outputFiles?.[0].path).toBe('/repo/.agentswitch/outputs/t/chart.png')
+    // Leaving twice is a no-op.
+    const scope = thread.sessionScope
+    chat.leaveThreadWorktree(fixture.id, 'discarded')
+    expect(chat.getThread(fixture.id)!.sessionScope).toBe(scope)
+  })
+
+  it('does not import a worktree or a pending worktree request from another machine', async () => {
+    await open()
+    const worktree = { path: '/a/wt', branch: 'agentswitch/x-1', baseRef: 'main', baseCommit: 'abc', state: 'active' as const }
+    const item = {
+      thread: { ...fixture, id: 'wt-import', projectDir: '/machine-b/App', worktree, worktreeRequest: { baseRef: null } },
+      projectName: 'App', sourceProjectDir: '/machine-a/App', driverKind: 'claude' as const
+    }
+    chat.applyThreadImport([item], [{ id: 'test', kind: 'claude' as const, status: 'idle' }], 'replace')
+    expect(chat.getThread('wt-import')?.worktree).toBeUndefined()
+    expect(chat.getThread('wt-import')?.worktreeRequest).toBeUndefined()
   })
 
   it('tracks parallel batch metadata, attaches batch-merge reports, and forwards stopStep', async () => {

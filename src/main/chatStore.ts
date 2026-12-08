@@ -5,8 +5,8 @@ import { ChatSearchIndex } from './chatSearchIndex'
 import { chatMetadata } from './chatSummary'
 import { limitConcurrency } from './ioLimit'
 import { isAutoApprove } from './autoApprove'
-import { join } from 'node:path'
-import { storedThread, type ChatChanges, type ChatIndex, type ChatSaveResult, type ChatSearchHit, type ChatSearchRequest, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread } from '@shared/chat'
+import { isAbsolute, join } from 'node:path'
+import { storedThread, type ChatChanges, type ChatIndex, type ChatSaveResult, type ChatSearchHit, type ChatSearchRequest, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread, type ThreadWorktree } from '@shared/chat'
 
 const INDEX = 'index.json'
 const BACKUP = 'legacy-localstorage-backup.json'
@@ -112,9 +112,21 @@ function isQueuedMessage(message: QueuedMessage | null): message is QueuedMessag
     Array.isArray(message.attachments) && message.attachments.every((attachment) => typeof attachment?.name === 'string')
 }
 
+const WORKTREE_STATES = new Set(['active', 'merged', 'discarded'])
+
+/** Drops a malformed `worktree` field instead of rejecting the whole chat. */
+export function parseThreadWorktree(value: unknown): ThreadWorktree | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const w = value as Partial<ThreadWorktree>
+  if (typeof w.path !== 'string' || !isAbsolute(w.path) || typeof w.branch !== 'string' || !w.branch.startsWith('agentswitch/')
+    || typeof w.baseRef !== 'string' || typeof w.baseCommit !== 'string' || !WORKTREE_STATES.has(w.state as string)) return undefined
+  return { path: w.path, branch: w.branch, baseRef: w.baseRef, baseCommit: w.baseCommit, state: w.state!, ...(w.named === true && { named: true }) }
+}
+
 export function parseThread(value: unknown): StoredThread {
   if (!hasChatFields(value)) throw new Error('Invalid chat')
-  const { sourceProjectDir, sourceProjectName, ...t } = value as StoredThread
+  const { sourceProjectDir, sourceProjectName, worktree: rawWorktree, ...t } = value as StoredThread
+  const worktree = parseThreadWorktree(rawWorktree)
   return storedThread({
     ...t,
     messages: t.messages.map(parseMessage),
@@ -127,6 +139,10 @@ export function parseThread(value: unknown): StoredThread {
     ...(typeof sourceProjectDir === 'string' || sourceProjectDir === null ? { sourceProjectDir } : {}),
     ...(typeof sourceProjectName === 'string' || sourceProjectName === null ? { sourceProjectName } : {}),
     workdir: typeof t.workdir === 'string' ? t.workdir : null,
+    ...(worktree ? { worktree } : {}),
+    ...(t.worktreeRequest && typeof t.worktreeRequest === 'object'
+      ? { worktreeRequest: { baseRef: typeof t.worktreeRequest.baseRef === 'string' ? t.worktreeRequest.baseRef : null } }
+      : { worktreeRequest: undefined }),
     participants: Array.isArray(t.participants) ? t.participants : [],
     driver: t.driver ?? { profileId: null, model: null },
     activeTurn: t.activeTurn ?? null,

@@ -15,7 +15,7 @@ import { getSidebarGroups, getTimeGroupedThreads, isTimeGroupCollapsed, loadColl
 import { useStartThread } from '../state/threads'
 import { isReady, isSignedIn, menuItemCls, menuSepCls, menuSurface, underlineTab } from '../lib/ui'
 import { BrandMark, KindAvatar } from './common'
-import { IconArchive, IconArrowUp, IconCheck, IconChevronDown, IconEngine, IconGauge, IconGear, IconPin, IconPlus, IconRefresh, IconSearch, IconSidebar, IconTerminal, IconX, Spinner } from './icons'
+import { IconArchive, IconArrowUp, IconBranch, IconCheck, IconChevronDown, IconEngine, IconGauge, IconGear, IconPin, IconPlus, IconRefresh, IconSearch, IconSidebar, IconTerminal, IconX, Spinner } from './icons'
 import { EditorResizeHandle } from './EditorResizeHandle'
 import { FolderIcon } from './FileTypeIcon'
 import { currentLocale, t } from '../state/i18n'
@@ -1013,6 +1013,11 @@ const ThreadRow = memo(function ThreadRow({
               <span className="min-w-0 flex-1 truncate">
                 {searchQuery ? <SearchHighlightedText text={th.title} query={searchQuery} /> : th.title}
               </span>
+              {developer && th.worktree?.state === 'active' && (
+                <span className="shrink-0 text-ink-3" title={`${t('wt.title')} · ${th.worktree.branch}`} aria-label={t('wt.title')} role="img">
+                  <IconBranch size={12} />
+                </span>
+              )}
               {!developer && busy && <span className="shrink-0" aria-label={t('nav.replying')} role="img"><Spinner size={11} className="text-accent" /></span>}
               {matchCount > 0 && (
                 <span className="ml-1 shrink-0 rounded bg-fill px-1.5 py-px text-[10.5px] leading-4 font-normal text-ink-3 tabular-nums">
