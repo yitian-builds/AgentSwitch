@@ -3,7 +3,7 @@ import type { AgentRef, MessageInput, QueuedMessage, Thread } from '@shared/chat
 export function enqueueMessage(
   queue: QueuedMessage[] | undefined,
   id: string,
-  { text, attachments, driver, mentions, participants, projectDir, handoffTo }: MessageInput & { handoffTo?: AgentRef }
+  { text, attachments, driver, mentions, participants, projectDir, planFirst, handoffTo }: MessageInput & { handoffTo?: AgentRef }
 ): QueuedMessage[] | undefined {
   if (handoffTo) return queue
   return [...(queue ?? []), {
@@ -13,7 +13,8 @@ export function enqueueMessage(
     driver: { ...driver },
     mentions: mentions.map((mention) => ({ ...mention })),
     participants: [...participants],
-    projectDir
+    projectDir,
+    ...(planFirst === true && { planFirst })
   }]
 }
 

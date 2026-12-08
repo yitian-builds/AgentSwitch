@@ -9,8 +9,8 @@ import { codexTurnUsage, type CodexTotals } from '../../usageDelta'
 import { codexRunPolicy, copyCodexGeneratedImages, resolveCodexFallbackModel } from '../codex'
 import { capJson, capText, emitLimitError, full, IMAGE_RE, MAX_IN, RATE_LIMIT_RE, unwrapShell } from '../stream'
 import type { Emit, Log, RunHandle, RunResult, RunSpec } from '../types'
-import { askApproval, cancelTurnApprovals } from '../approval'
-import { codexApprovalPrompt, codexApprovalReply } from './approval'
+import { askApproval, askInteraction, cancelApproval, cancelTurnApprovals } from '../approval'
+import { codexApprovalPrompt, codexApprovalReply, codexQuestionReply, codexQuestions, USER_INPUT_METHOD } from './approval'
 import { CodexAppServerStartupError, codexAppServerPool, declineRequest, type CodexAppServer, type Fields, type LoadedThread } from './pool'
 
 export { CodexAppServerStartupError }
@@ -236,6 +236,7 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
   let wakeStop: (() => void) | undefined
   /** Owner of this turn's approval cards; `settled` once the turn is over (late requests are declined). */
   const approvalTurn = Symbol('codex turn')
+  const inputCards = new Map<string | number, string>()
   let settled = false
   let log: Log = (text) => onLog(sanitize(text, cfg.configDir))
 
@@ -327,6 +328,11 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
           return
         case 'turn/completed':
           return resolveTurn((params.turn as Fields | undefined) ?? null)
+        case 'serverRequest/resolved': {
+          const card = inputCards.get(params.requestId)
+          if (card) cancelApproval(card)
+          return
+        }
         case 'thread/started':
         case 'thread/status/changed':
         case 'hook/started':
@@ -337,14 +343,29 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
         case 'item/fileChange/patchUpdated':
         case 'item/reasoning/summaryPartAdded':
         case 'item/reasoning/textDelta':
-        case 'serverRequest/resolved':
         case 'thread/closed':
           return
         default:
           wrapped({ t: 'other_event', kind: method, payload: capText(params, 2000) })
       }
     }
-    const onRequest = async (method: string, params: Fields): Promise<unknown> => {
+    const onRequest = async (method: string, params: Fields, id?: string | number | null): Promise<unknown> => {
+      if (method === USER_INPUT_METHOD) {
+        const questions = codexQuestions(params)
+        if (!questions || stopped || settled || spec.readOnly || (turnId && params.turnId !== turnId)) return { answers: {} }
+        const pending = askInteraction(spec, wrapped, srv, approvalTurn, {
+          kind: 'question', title: t('permission.question'),
+          activityId: typeof params.itemId === 'string' ? params.itemId : undefined,
+          questions: questions.map(({ question }) => question)
+        })
+        if (id != null) inputCards.set(id, pending.requestId)
+        try {
+          const answer = await pending.answer
+          return codexQuestionReply(questions, stopped || settled ? null : answer)
+        } finally {
+          if (id != null) inputCards.delete(id)
+        }
+      }
       const prompt = codexApprovalPrompt(method, params)
       if (prompt && !spec.readOnly && !stopped && !settled) {
         log(`[app-server] asking the user: ${method}\n`)

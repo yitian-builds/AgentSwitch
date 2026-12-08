@@ -36,7 +36,7 @@ function fakeProc() {
     exited: new Promise<string>((resolve) => { exit = resolve }),
     setListener: vi.fn((l: Listener | null) => { proc.listener = l }),
     send: vi.fn((obj: any) => { sent.push(obj); return proc.isAlive }),
-    control: vi.fn(async (subtype: string) => { controls.push(subtype); return {} }),
+    control: vi.fn(async (subtype: string, _fields?: unknown, _timeout?: number) => { controls.push(subtype); return {} }),
     terminate: vi.fn(() => { proc.isAlive = false })
   }
   const emitLine = (obj: any) => proc.listener?.line(obj)
@@ -195,6 +195,111 @@ describe('claude stream runtime', () => {
     expect(q.events.some((e) => e.t === 'permission')).toBe(false)
     q.emitLine(result())
     await q.handle.done
+  })
+
+  const question = (question: string, multiSelect = false) => ({
+    question, header: 'Format', multiSelect, options: [{ label: 'JSON', description: 'Structured' }, { label: 'Text', description: 'Plain' }]
+  })
+  const askTool = (t: Awaited<ReturnType<typeof startTurn>>, tool: string, input: object, id = 'u1') =>
+    t.proc.listener!.control({ subtype: 'can_use_tool', tool_name: tool, tool_use_id: id, input }, id)
+  const lastCard = (t: Awaited<ReturnType<typeof startTurn>>) =>
+    t.events.filter((event) => event.t === 'permission').at(-1) as Extract<AgentEvent, { t: 'permission' }>
+
+  it('answers a Claude question with the untouched question list and its selected label', async () => {
+    const t = await startTurn()
+    const questions = [question('Format?')]
+    const reply = askTool(t, 'AskUserQuestion', { questions, ignored: 'internal' })
+    const card = lastCard(t)
+    expect(card).toMatchObject({ kind: 'question', questions: [{ id: 'q0', options: [{ id: 'q0o0', label: 'JSON' }, { id: 'q0o1', label: 'Text' }] }] })
+    permissions.answer(card.requestId, { kind: 'answers', answers: { q0: { optionIds: ['q0o0'] } } }, 'user')
+    await expect(reply).resolves.toEqual({ behavior: 'allow', updatedInput: { questions, answers: { 'Format?': 'JSON' } }, toolUseID: 'u1' })
+    t.emitLine(result())
+    await t.handle.done
+  })
+
+  it('joins multiple labels and maps custom text in a batch back to the provider’s question', async () => {
+    const t = await startTurn()
+    const questions = [question('Formats?', true), question('Name?')]
+    const reply = askTool(t, 'AskUserQuestion', { questions })
+    permissions.answer(lastCard(t).requestId, { kind: 'answers', answers: {
+      q0: { optionIds: ['q0o0', 'q0o1'] }, q1: { optionIds: [], other: 'Custom name' }
+    } }, 'user')
+    await expect(reply).resolves.toMatchObject({ behavior: 'allow', updatedInput: { questions, answers: { 'Formats?': 'JSON, Text', 'Name?': 'Custom name' } } })
+    t.emitLine(result())
+    await t.handle.done
+  })
+
+  it('denies a withdrawn or expired question, leaving no pending card', async () => {
+    const t = await startTurn()
+    vi.useFakeTimers()
+    try {
+      const inputs = { questions: [question('Format?')] }
+      const cancelled = askTool(t, 'AskUserQuestion', inputs, 'withdraw')
+      t.proc.listener!.cancel!('withdraw')
+      await expect(cancelled).resolves.toMatchObject({ behavior: 'deny' })
+      const expired = askTool(t, 'AskUserQuestion', inputs, 'expire')
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      await expect(expired).resolves.toMatchObject({ behavior: 'deny' })
+      expect(t.events.filter((event) => event.t === 'permission_resolved').map((event) => event.outcome)).toEqual(['cancelled', 'timeout'])
+    } finally {
+      vi.useRealTimers()
+      t.emitLine(result())
+      await t.handle.done
+    }
+  })
+
+  it('starts in plan mode and restores the captured execution mode before allowing ExitPlanMode', async () => {
+    const t = await startTurn(false, { planFirst: true, cfg: { ...cfg, autoApprove: 'full' } })
+    expect(stubs.acquire.mock.calls[0][0].spawn.args).toEqual(expect.arrayContaining(['--permission-mode', 'plan', '--allow-dangerously-skip-permissions']))
+    const reply = askTool(t, 'ExitPlanMode', { plan: '# Plan', allowedPrompts: [{ tool: 'Bash', prompt: 'Old rule' }] })
+    expect(lastCard(t)).toMatchObject({ kind: 'plan', plan: { markdown: '# Plan', requiresFullAccess: true } })
+    permissions.answer(lastCard(t).requestId, { kind: 'plan', decision: 'approve' }, 'user')
+    await expect(reply).resolves.toEqual({ behavior: 'allow', updatedInput: { plan: '# Plan' }, toolUseID: 'u1' })
+    expect(t.proc.control).toHaveBeenCalledExactlyOnceWith('set_permission_mode', { mode: 'bypassPermissions' }, 5000)
+    t.emitLine(result())
+    await t.handle.done
+  })
+
+  it('keeps plan mode for revision and rejects plan exits and questions in read-only steps', async () => {
+    const t = await startTurn(false, { planFirst: true })
+    const markdown = '界'.repeat(25_000)
+    const reply = askTool(t, 'ExitPlanMode', { plan: markdown })
+    const plan = lastCard(t).plan!
+    expect(plan.truncated).toBe(true)
+    expect(Buffer.byteLength(plan.markdown)).toBeLessThanOrEqual(64 * 1024)
+    expect(plan.markdown).not.toContain('�')
+    permissions.answer(lastCard(t).requestId, { kind: 'plan', decision: 'revise', feedback: 'Use a fixture.' }, 'user')
+    await expect(reply).resolves.toMatchObject({ behavior: 'deny', message: expect.stringContaining('Use a fixture.') })
+    expect(t.proc.control).not.toHaveBeenCalled()
+    t.emitLine(result())
+    await t.handle.done
+
+    const read = await startTurn(false, { readOnly: true, planFirst: true })
+    await expect(askTool(read, 'ExitPlanMode', { plan: '# Plan' })).resolves.toMatchObject({ behavior: 'deny' })
+    await expect(askTool(read, 'AskUserQuestion', { questions: [question('Format?')] })).resolves.toMatchObject({ behavior: 'deny' })
+    expect(lastCard(read)).toBeUndefined()
+    expect(read.proc.control).not.toHaveBeenCalled()
+    read.emitLine(result())
+    await read.handle.done
+  })
+
+  it('switches a warm process into plan and restores normal permissions before the following turn', async () => {
+    const t = await startTurn()
+    t.emitLine(result())
+    await t.handle.done
+    const launch = async (planFirst: boolean) => {
+      stubs.acquire.mockResolvedValueOnce({ proc: t.proc, reused: true, release: stubs.release })
+      const turn = runClaudeStream(spec({ planFirst }), vi.fn(), vi.fn())
+      await flush(); await flush()
+      t.emitLine(result())
+      await turn.done
+    }
+    await launch(true)
+    await launch(false)
+    expect(t.proc.control.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+      ['set_permission_mode', { mode: 'plan' }], ['set_permission_mode', { mode: 'auto' }]
+    ])
+    expect(new Set(stubs.acquire.mock.calls.map(([opts]) => opts.signature)).size).toBe(1)
   })
 
   describe('with session state events', () => {

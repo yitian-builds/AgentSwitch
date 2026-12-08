@@ -191,6 +191,15 @@ describe('provider registry', () => {
     expect(log2.mock.calls.map((x) => x[0]).join('')).toContain('runtime: claude · print (fallback from stream-json)')
   })
 
+  it('never falls back to executing a Claude planning turn in print mode', async () => {
+    const c = cfg('claude', { claudeTransport: 'stream' })
+    stubs.runClaudeStream.mockReturnValueOnce(handle(Promise.reject(new stubs.ClaudeStreamStartupError('no init'))))
+    await expect(startProvider(spec(c, { planFirst: true }), c, vi.fn(), vi.fn()).done).rejects.toThrow('no init')
+    stubs.claudeDisabled.mockReturnValue(true)
+    await expect(startProvider(spec(c, { planFirst: true }), c, vi.fn(), vi.fn()).done).resolves.toMatchObject({ ok: false })
+    expect(stubs.runPrintAgent).not.toHaveBeenCalled()
+  })
+
   it('forwards steering to whichever runtime is running the turn', async () => {
     const c = cfg('codex', { codexTransport: 'app-server' })
     const steer = vi.fn(async () => true)

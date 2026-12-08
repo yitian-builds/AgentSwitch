@@ -34,7 +34,7 @@ vi.mock('./pool', () => ({
 const { runCodexAppServer, codexThreadParams } = await import('./runtime')
 const { permissions } = await import('../../acp/permissions')
 
-type Listener = { notification: (method: string, params: any) => void; request: (method: string, params: any) => unknown }
+type Listener = { notification: (method: string, params: any) => void; request: (method: string, params: any, id?: number) => unknown }
 
 /** Scripted stand-in for a running `codex app-server`. */
 function fakeServer(handlers: Record<string, (params: any) => unknown> = {}) {
@@ -77,6 +77,41 @@ const flush = () => new Promise((r) => setTimeout(r, 0))
 
 describe('codex app-server runtime', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('answers requestUserInput with the original Codex question IDs and withdraws resolved cards', async () => {
+    const fake = fakeServer()
+    stubs.acquire.mockResolvedValueOnce({ server: fake.server, release: stubs.release })
+    const events: AgentEvent[] = []
+    const run = runCodexAppServer(spec(), (event) => events.push(event), vi.fn())
+    await flush()
+    const request = {
+      threadId: 'th-1', turnId: 'turn-1', itemId: 'item-1', isBlocking: true,
+      questions: [
+        { id: 'native-format', header: 'Format', question: 'Which?', options: [{ label: 'JSON', description: 'Structured' }] },
+        { id: 'native-name', header: 'Name', question: 'Name?', options: null }
+      ]
+    }
+    const listener = fake.listeners.get('th-1')!
+    const reply = listener.request('item/tool/requestUserInput', request, 1)
+    const card = events.find((event) => event.t === 'permission')!
+    expect(card).toMatchObject({
+      kind: 'question', activityId: 'item-1',
+      questions: [{ id: 'q0', options: [{ id: 'q0o0', label: 'JSON' }] }, { id: 'q1', options: [], allowOther: true }]
+    })
+    permissions.answer(card.requestId, {
+      kind: 'answers', answers: { q0: { optionIds: ['q0o0'] }, q1: { optionIds: [], other: 'Sample' } }
+    }, 'user')
+    await expect(reply).resolves.toEqual({ answers: { 'native-format': { answers: ['JSON'] }, 'native-name': { answers: ['Sample'] } } })
+
+    const withdrawn = listener.request('item/tool/requestUserInput', request, 2)
+    fake.notify('serverRequest/resolved', { requestId: 2 })
+    await expect(withdrawn).resolves.toEqual({ answers: {} })
+    await expect(listener.request('item/tool/requestUserInput', { ...request, questions: [{ ...request.questions[0], isSecret: true }] }, 3))
+      .resolves.toEqual({ answers: {} })
+    expect(events.filter((event) => event.t === 'permission_resolved').map((event) => event.outcome)).toEqual(['selected', 'cancelled'])
+    fake.notify('turn/completed', { turn: { id: 'turn-1', status: 'completed' } })
+    await run.done
+  })
 
   it('streams a turn and reports usage, session and the final result', async () => {
     const fake = fakeServer()

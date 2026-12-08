@@ -1,3 +1,4 @@
+import { InteractionCard } from './InteractionCard'
 import { describePermissionHuman, summarizeActivitiesHuman } from '../lib/humanProcess'
 import type { UiMode } from '../lib/uiMode'
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -112,9 +113,14 @@ const permissionRoles = ['allow_once', 'allow_always', 'reject_once', 'reject_al
 const optionLabel = (option: PermissionOption): string =>
   option.role === 'answer' ? option.label : t(`permission.${option.role}`)
 
-export function PermissionCard({ permission: p, uiMode = 'developer', activity }: {
-  permission: PendingPermission; uiMode?: UiMode; activity?: Activity
-}) {
+type PermissionCardProps = { permission: PendingPermission; uiMode?: UiMode; activity?: Activity }
+
+export function PermissionCard(props: PermissionCardProps) {
+  if (props.permission.questions || props.permission.kind === 'plan') return <InteractionCard permission={props.permission} />
+  return <LegacyPermissionCard {...props} />
+}
+
+function LegacyPermissionCard({ permission: p, uiMode = 'developer', activity }: PermissionCardProps) {
   const { locale } = useI18n()
   const simple = uiMode === 'simple'
   const [sending, setSending] = useState(false)

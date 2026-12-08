@@ -1,5 +1,6 @@
 import { capText } from '../stream'
-import type { ApprovalPrompt, ApprovalRole } from '../approval'
+import { selectedLabels, type ApprovalPrompt, type ApprovalRole } from '../approval'
+import type { PermissionAnswer, PermissionEvent, PermissionQuestion } from '@shared/types'
 import type { Fields } from './process'
 
 /**
@@ -11,13 +12,13 @@ import type { Fields } from './process'
 
 /** Told to the model when the user says no (or the card expires). */
 export const DENIED_MESSAGE = 'The user denied this tool call in AgentSwitch. Do not retry it; continue without it or ask the user in your reply.'
-/** AskUserQuestion has no card yet: the model is asked to put the question in its reply instead. */
+/** Fallback when an interactive question cannot be answered. */
 export const ASK_IN_REPLY_MESSAGE = 'Interactive questions are not available in AgentSwitch. Ask the user in plain text in your reply instead.'
 export const READ_ONLY_MESSAGE = 'This conversation is read-only in AgentSwitch: only reading tools are allowed.'
 
 const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 
-/** Questions go through a dedicated tool the card cannot answer yet. */
+
 export const isClaudeQuestion = (request: Fields): boolean => request.tool_name === 'AskUserQuestion'
 
 export function claudeApprovalPrompt(request: Fields): ApprovalPrompt {
@@ -62,3 +63,50 @@ export const claudeDeny = (request: Fields, message: string): Fields => ({
   message,
   ...(str(request.tool_use_id) ? { toolUseID: str(request.tool_use_id) } : {})
 })
+
+export function claudeQuestions(request: Fields): PermissionQuestion[] | null {
+  const source: unknown = request.input?.questions
+  if (!Array.isArray(source) || source.length < 1 || source.length > 4) return null
+  const questions: PermissionQuestion[] = []
+  for (const [index, item] of source.entries()) {
+    if (typeof item?.question !== 'string' || !item.question.trim() || item.question.length > 4096
+      || questions.some((question) => question.question === item.question)
+      || !Array.isArray(item.options) || item.options.length < 2 || item.options.length > 4) return null
+    const id = `q${index}`
+    const options: PermissionQuestion['options'] = []
+    for (const [i, option] of item.options.entries()) {
+      const label = option?.label
+      if (typeof label !== 'string' || !label.trim() || label.length > 512) return null
+      const description = str(option.description).slice(0, 2048)
+      options.push({ id: `${id}o${i}`, label, ...(description && { description }) })
+    }
+    const header = str(item.header).slice(0, 256)
+    questions.push({ id, question: item.question, ...(header && { header }), multiSelect: item.multiSelect === true, allowOther: true, options })
+  }
+  return questions
+}
+
+export function claudeQuestionReply(request: Fields, questions: PermissionQuestion[], answer: PermissionAnswer | null): Fields {
+  if (answer?.kind !== 'answers') return claudeDeny(request, ASK_IN_REPLY_MESSAGE)
+  // Claude Agent SDK user-input docs allow a comma-and-space joined string for multi-select.
+  const answers = Object.fromEntries(questions.map((question) => {
+    const { optionIds, other } = answer.answers[question.id]
+    return [question.question, selectedLabels(question, optionIds, other).join(', ')]
+  }))
+  return { ...claudeApprovalReply(request, 'allow_once'), updatedInput: { questions: request.input.questions, answers } }
+}
+
+const MAX_PLAN_BYTES = 64 * 1024
+
+export function claudePlan(request: Fields, requiresFullAccess: boolean): PermissionEvent['plan'] {
+  const markdown = request.input?.plan
+  if (typeof markdown !== 'string' || !markdown.trim()) return undefined
+  const bytes = Buffer.from(markdown)
+  let end = Math.min(bytes.length, MAX_PLAN_BYTES)
+  while ((bytes[end] & 0xc0) === 0x80) end--
+  return {
+    markdown: bytes.subarray(0, end).toString(),
+    ...(bytes.length > end && { truncated: true }),
+    ...(requiresFullAccess && { requiresFullAccess: true })
+  }
+}

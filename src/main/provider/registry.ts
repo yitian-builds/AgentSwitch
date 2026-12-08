@@ -101,7 +101,14 @@ export function providerFor(kind: ProfileKind): Provider {
  * takes over the same turn (the user sees a notice; a stop request is honoured throughout).
  */
 export function startProvider(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: Log): RunHandle {
-  const chain = providerFor(cfg.kind).runtimes.filter((runtime) => runtime.available(spec, cfg))
+  const planFirst = spec.planFirst === true && !spec.readOnly && cfg.kind === 'claude' && cfg.claudeTransport === 'stream'
+  const chain = providerFor(cfg.kind).runtimes.filter((runtime) => (!planFirst || runtime.id === 'stream') && runtime.available(spec, cfg))
+  if (!chain.length) {
+    return {
+      done: Promise.resolve({ ok: false, stopped: false, text: '', sessionId: spec.resume, model: spec.model, error: t('permission.planUnavailable'), rateLimited: false }),
+      kill: () => {}
+    }
+  }
   return startChain(chain, spec, cfg, emit, onLog)
 }
 

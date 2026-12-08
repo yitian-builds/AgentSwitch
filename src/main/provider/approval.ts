@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { PermissionEvent, PermissionOption } from '@shared/types'
+import type { PermissionAnswer, PermissionEvent, PermissionOption, PermissionQuestion } from '@shared/types'
 import { t } from '../i18n'
 import { PERMISSION_TIMEOUT, permissions } from '../acp/permissions'
 import type { Emit, RunSpec } from './types'
@@ -58,6 +58,26 @@ export function askApproval(spec: RunSpec, emit: Emit, owner: object, turn: symb
   })
   emit(event)
   return { requestId: event.requestId, answer }
+}
+
+type InteractionPrompt = Pick<PermissionEvent, 'title' | 'activityId'> &
+  ({ kind: 'question'; questions: PermissionQuestion[] } | { kind: 'plan'; plan: NonNullable<PermissionEvent['plan']> })
+
+/** Uses the same pending registry and events as permission approvals. */
+export function askInteraction(spec: RunSpec, emit: Emit, owner: object, turn: symbol, prompt: InteractionPrompt) {
+  const event: PermissionEvent = {
+    ...prompt, t: 'permission', requestId: randomUUID(), options: [], expiresAt: Date.now() + PERMISSION_TIMEOUT
+  }
+  const answer = new Promise<PermissionAnswer | null>((resolveAnswer) => {
+    permissions.register({ ref: spec.ref, connection: owner, turn, event, resolveAnswer, emit })
+  })
+  emit(event)
+  return { requestId: event.requestId, answer }
+}
+
+export function selectedLabels(question: PermissionQuestion, ids: string[], other?: string): string[] {
+  if (other) return [other]
+  return ids.map((id) => question.options.find((option) => option.id === id)!.label)
 }
 
 /** Withdraws one card (the CLI cancelled its request). */

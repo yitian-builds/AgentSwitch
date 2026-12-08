@@ -25,7 +25,7 @@ export type Fields = Record<string, any>
 export interface ThreadListener {
   notification: (method: string, params: Fields) => void
   /** Server → client request (approvals, user input). Returns the JSON-RPC result. */
-  request: (method: string, params: Fields) => unknown
+  request: (method: string, params: Fields, id?: string | number | null) => unknown
 }
 
 export class CodexAppServerStartupError extends Error {}
@@ -77,10 +77,10 @@ export class CodexAppServer {
     if (typeof threadId === 'string') this.listeners.get(threadId)?.notification(method, params!)
   }
 
-  request(method: string, params: Fields | null): unknown {
+  request(method: string, params: Fields | null, id?: string | number | null): unknown {
     const threadId = params?.threadId ?? params?.conversationId
     const listener = typeof threadId === 'string' ? this.listeners.get(threadId) : undefined
-    if (listener) return listener.request(method, params!)
+    if (listener) return listener.request(method, params!, id)
     return declineRequest(method)
   }
 
@@ -121,6 +121,8 @@ export function declineRequest(method: string): unknown {
       return { decision: 'denied' }
     case 'item/permissions/requestApproval':
       return { permissions: {}, scope: 'turn' }
+    case 'item/tool/requestUserInput':
+      return { answers: {} }
     case 'mcpServer/elicitation/request':
       return { action: 'decline', content: null }
     default:
@@ -160,7 +162,7 @@ async function startServer(cfg: ProfileConfig, log: () => Log): Promise<CodexApp
   let server: CodexAppServer | null = null
   const rpc = new JsonRpc(
     child.stdin, child.stdout, write,
-    (method, params) => server ? server.request(method, params as Fields | null) : declineRequest(method),
+    (method, params, id) => server ? server.request(method, params as Fields | null, id) : declineRequest(method),
     (method, params) => server?.notification(method, params as Fields | null),
     'app-server',
     true
@@ -196,7 +198,7 @@ async function startServer(cfg: ProfileConfig, log: () => Log): Promise<CodexApp
     write(`$ ${bin} app-server\n`)
     await rpc.request('initialize', {
       clientInfo: { name: 'agentswitch', title: 'AgentSwitch', version: app.getVersion() },
-      capabilities: { experimentalApi: false, requestAttestation: false }
+      capabilities: { experimentalApi: true, requestAttestation: false }
     }, SETUP_TIMEOUT_MS)
     rpc.notify('initialized', undefined)
     server = new CodexAppServer(rpc, exited, codexHome, kill)

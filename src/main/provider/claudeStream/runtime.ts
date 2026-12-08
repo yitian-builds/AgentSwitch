@@ -7,10 +7,10 @@ import { claudeAdapter } from '../claude'
 import { capText, emitLimitError } from '../stream'
 import type { Usage } from '@shared/types'
 import type { Emit, Log, RunHandle, RunResult, RunSpec } from '../types'
-import { askApproval, cancelApproval, cancelTurnApprovals } from '../approval'
-import { ASK_IN_REPLY_MESSAGE, READ_ONLY_MESSAGE, claudeApprovalPrompt, claudeApprovalReply, claudeDeny, isClaudeQuestion } from './approval'
+import { askApproval, askInteraction, cancelApproval, cancelTurnApprovals } from '../approval'
+import { ASK_IN_REPLY_MESSAGE, READ_ONLY_MESSAGE, claudeApprovalPrompt, claudeApprovalReply, claudeDeny, claudePlan, claudeQuestionReply, claudeQuestions, isClaudeQuestion } from './approval'
 import { claudeStreamPool, type ClaudeStreamLease } from './pool'
-import { ClaudeStreamStartupError, type Fields } from './process'
+import { ClaudeStreamStartupError, type ClaudeStreamProcess, type Fields } from './process'
 
 export { ClaudeStreamStartupError }
 
@@ -56,6 +56,9 @@ export function streamArgs(printArgs: readonly string[]): string[] {
   return out
 }
 
+const currentModes = new WeakMap<ClaudeStreamProcess, string>()
+const MODE_TIMEOUT_MS = 5_000
+
 const DENIED_STOPPED = 'The turn was stopped.'
 /** `idle` normally follows `result` within milliseconds. */
 const IDLE_AFTER_RESULT_MS = 10_000
@@ -95,16 +98,24 @@ export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandl
     }
     const configDir = claudeConfigDir(cfg)
     const args = streamArgs(claudeAdapter(spec, Date.now(), { interactive: true }).args)
+    const modeIndex = args.indexOf('--permission-mode') + 1
+    const normalMode = args[modeIndex]
+    const planFirst = spec.planFirst === true && !spec.readOnly
+    const initialMode = planFirst ? 'plan' : normalMode
     const signature = JSON.stringify([spec.cwd, args, cfg.configDir, cfg.extraEnv, !!cfg.apiKey])
+    const launchArgs = [...args]
+    launchArgs[modeIndex] = initialMode
+    // A full-access account starting in plan must still be allowed to enter its authorized mode later.
+    if (planFirst && normalMode === 'bypassPermissions') launchArgs.push('--allow-dangerously-skip-permissions')
     if (stopped) return stoppedResult(spec)
-    onLog(`\n── ${cfg.name} · ${spec.model ?? t('wb.defaultModel')} · cwd ${spec.cwd}\n$ ${bin} ${args.map((a) => (a.length > 80 ? JSON.stringify(a.slice(0, 80) + '…') : JSON.stringify(a))).join(' ')}${spec.resume ? ` --resume ${spec.resume}` : ''}\n`)
+    onLog(`\n── ${cfg.name} · ${spec.model ?? t('wb.defaultModel')} · cwd ${spec.cwd}\n$ ${bin} ${launchArgs.map((a) => (a.length > 80 ? JSON.stringify(a.slice(0, 80) + '…') : JSON.stringify(a))).join(' ')}${spec.resume ? ` --resume ${spec.resume}` : ''}\n`)
     const lease: ClaudeStreamLease = await claudeStreamPool.acquire({
       profileId: cfg.id,
       configDir,
       resume: spec.resume,
       signature,
       watch: watchedFiles(spec.cwd, configDir),
-      spawn: { bin, args, cwd: spec.cwd, env }
+      spawn: { bin, args: launchArgs, cwd: spec.cwd, env }
     }, onLog)
     const { proc } = lease
     if (stopped) {
@@ -112,6 +123,25 @@ export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandl
       return stoppedResult(spec)
     }
 
+    const setMode = async (mode: string): Promise<void> => {
+      await proc.control('set_permission_mode', { mode }, MODE_TIMEOUT_MS)
+      currentModes.set(proc, mode)
+    }
+    if (!lease.reused) currentModes.set(proc, initialMode)
+    else if (currentModes.get(proc) !== initialMode) {
+      try {
+        await setMode(initialMode)
+      } catch (error) {
+        await lease.release(false)
+        if (stopped) return stoppedResult(spec)
+        throw new ClaudeStreamStartupError(error instanceof Error ? error.message : String(error))
+      }
+    }
+
+    if (stopped) {
+      await lease.release(true)
+      return stoppedResult(spec)
+    }
     const startedAt = Date.now()
     const adapter = claudeAdapter(spec, startedAt, lease.reused ? { costBefore: proc.totalCost, interactive: true } : { interactive: true })
     await adapter.prepare?.().catch(() => {})
@@ -132,6 +162,7 @@ export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandl
     const turn = Symbol('claude turn')
     /** CLI control request id → open approval card. */
     const cards = new Map<string, string>()
+    const cancelledControls = new Set<string>()
     control.canSteer = () => !stopped && !settled && initSeen
     control.steer = (text) => {
       if (!control.canSteer?.()) return false
@@ -176,7 +207,10 @@ export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandl
             onLog('[stream] user message picked up\n')
             return
           }
-          if (obj.type === 'system' && obj.subtype === 'init') initSeen = true
+          if (obj.type === 'system') {
+            if (obj.subtype === 'init') initSeen = true
+            if (typeof obj.permissionMode === 'string') currentModes.set(proc, obj.permissionMode)
+          }
           try {
             adapter.onLine(obj, wrapped)
           } catch (error) {
@@ -198,18 +232,67 @@ export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandl
           if (request.subtype !== 'can_use_tool') throw new Error(`Unsupported control request: ${String(request.subtype)}`)
           if (stopped || settled) return claudeDeny(request, DENIED_STOPPED)
           if (spec.readOnly) return claudeDeny(request, READ_ONLY_MESSAGE)
-          if (isClaudeQuestion(request)) return claudeDeny(request, ASK_IN_REPLY_MESSAGE)
+          const activityId = typeof request.tool_use_id === 'string' ? request.tool_use_id : undefined
+          if (isClaudeQuestion(request)) {
+            const questions = claudeQuestions(request)
+            if (!questions) return claudeDeny(request, ASK_IN_REPLY_MESSAGE)
+            const pending = askInteraction(spec, wrapped, proc, turn, { kind: 'question', title: t('permission.question'), activityId, questions })
+            cards.set(requestId, pending.requestId)
+            try {
+              const answer = await pending.answer
+              return stopped || settled ? claudeDeny(request, DENIED_STOPPED) : claudeQuestionReply(request, questions, answer)
+            } finally {
+              cards.delete(requestId)
+              cancelledControls.delete(requestId)
+            }
+          }
+          if (request.tool_name === 'ExitPlanMode') {
+            const executionMode = normalMode === 'plan' ? 'default' : normalMode
+            const plan = claudePlan(request, executionMode === 'bypassPermissions')
+            if (!plan) return claudeDeny(request, 'No plan text was supplied. Show the plan to the user in your reply and stay in plan mode.')
+            const pending = askInteraction(spec, wrapped, proc, turn, { kind: 'plan', title: t('permission.plan'), activityId, plan })
+            cards.set(requestId, pending.requestId)
+            try {
+              const answer = await pending.answer
+              if (stopped || settled) return claudeDeny(request, DENIED_STOPPED)
+              if (answer?.kind !== 'plan') return claudeApprovalReply(request, null)
+              if (answer.decision === 'revise') {
+                const feedback = answer.feedback ? ` User feedback: ${answer.feedback}` : ''
+                return claudeDeny(request, `The user asked to revise the plan. Stay in plan mode and submit the revised plan for approval.${feedback}`)
+              }
+              try {
+                // Restore the captured turn mode before granting the tool. No permission suggestions are installed.
+                await setMode(executionMode)
+              } catch {
+                proc.terminate(true)
+                return claudeDeny(request, 'Could not restore the execution permissions. The turn was stopped.')
+              }
+              if (stopped || settled || cancelledControls.has(requestId)) {
+                proc.terminate(true)
+                return claudeDeny(request, DENIED_STOPPED)
+              }
+              const { allowedPrompts: _oldPermissionGrants, ...updatedInput } = request.input
+              return { ...claudeApprovalReply(request, 'allow_once'), updatedInput }
+            } finally {
+              cards.delete(requestId)
+              cancelledControls.delete(requestId)
+            }
+          }
           const pending = askApproval(spec, wrapped, proc, turn, claudeApprovalPrompt(request))
           cards.set(requestId, pending.requestId)
           try {
             return claudeApprovalReply(request, await pending.answer)
           } finally {
             cards.delete(requestId)
+            cancelledControls.delete(requestId)
           }
         },
         cancel: (requestId) => {
           const card = cards.get(requestId)
-          if (card) cancelApproval(card)
+          if (card) {
+            cancelledControls.add(requestId)
+            cancelApproval(card)
+          }
         }
       })
       void proc.exited.then((reason) => settle({ error: reason || t('main.exitCode', { code: '?' }), initSeen, healthy: false }))

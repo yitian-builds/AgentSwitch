@@ -37,6 +37,7 @@ export interface RunSpec {
   ephemeralProbe?: boolean
   /** Hard read-only privilege reduction for read-only dispatched subtasks. */
   readOnly?: boolean
+  planFirst?: boolean
 }
 
 export interface RunResult {

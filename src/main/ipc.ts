@@ -855,6 +855,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       participants: (Array.isArray(req.participants) ? req.participants : []).filter((p) => hasProfile(p)),
       transcript: Array.isArray(req.transcript) ? req.transcript.filter(isTranscriptEntry) : [],
       sessionScope: typeof req.sessionScope === 'string' ? req.sessionScope : undefined,
+      planFirst: req.planFirst === true,
       mode: req.mode === 'handoff' ? 'handoff' : 'chat',
       handoffTo: hasProfile(req.handoffTo) ? req.handoffTo : undefined,
       handoffDoc: typeof req.handoffDoc === 'string' && isAbsolute(req.handoffDoc) ? req.handoffDoc : null,
@@ -1028,6 +1029,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   ipcMain.handle(IPC.chatActive, () => orchestrator.active())
   ipcMain.handle(IPC.chatPermissionReply, (_e, requestId: unknown, optionId: unknown) =>
     typeof requestId === 'string' && (typeof optionId === 'string' || optionId === null) && permissions.reply(requestId, optionId, 'user'))
+  ipcMain.handle(IPC.chatPermissionAnswer, (_e, requestId: unknown, answer: unknown) =>
+    typeof requestId === 'string' ? permissions.answer(requestId, answer, 'user') : { ok: false, code: 'invalid_answer' })
   ipcMain.handle(IPC.chatPendingPermissions, () => permissions.pending())
   ipcMain.handle(IPC.chatCanSteer, (_e, threadId: unknown) => typeof threadId === 'string' && orchestrator.canSteer(threadId))
   ipcMain.handle(IPC.chatSteer, (_e, threadId: unknown, text: unknown) =>

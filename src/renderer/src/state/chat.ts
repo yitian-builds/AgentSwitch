@@ -804,6 +804,7 @@ function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[]
         participants: input.participants,
         transcript,
         sessionScope: thread.sessionScope,
+        planFirst: input.planFirst === true,
         mode,
         handoffTo: input.handoffTo?.profileId,
         handoffDoc: doc?.path ?? null,

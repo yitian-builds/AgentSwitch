@@ -61,6 +61,7 @@ export interface MessageQuote {
 }
 
 export interface MessageInput {
+  planFirst?: boolean
   text: string
   attachments: Attachment[]
   driver: AgentRef

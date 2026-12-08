@@ -1,6 +1,6 @@
 import type { Readable, Writable } from 'node:stream'
 
-export type RpcRequestHandler = (method: string, params: unknown) => unknown
+export type RpcRequestHandler = (method: string, params: unknown, id: string | number | null) => unknown
 export type RpcNotificationHandler = (method: string, params: unknown) => void
 
 export class JsonRpcError extends Error {
@@ -143,7 +143,7 @@ export class JsonRpc {
     let response: Record<string, unknown>
     try {
       if (!this.onRequest) throw new JsonRpcError(-32601, 'Method not found')
-      const handled = this.onRequest(method, params)
+      const handled = this.onRequest(method, params, id)
       // Synchronous handlers can answer permissions before another stop can intervene.
       const result = handled instanceof Promise ? await handled : handled
       response = { id, result: result ?? null }

@@ -10,6 +10,8 @@ import type { CommitImportRequest, CommitImportResult, ImportPreviewResult, Thre
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
 import {
   IPC,
+  type PermissionAnswer,
+  type PermissionAnswerResult,
   type CliInstallProgressState,
   type CliUpdatedEvent,
   type ProfileConnect,
@@ -185,6 +187,7 @@ const api = {
     stopStep: (threadId: string, stepId: string): Promise<boolean> => ipcRenderer.invoke(IPC.chatStopStep, threadId, stepId),
     /** Turns the main process is still running (after a window reload). */
     active: (): Promise<{ threadId: string; turnId: string; running: string[]; pauseReason: string | null }[]> => ipcRenderer.invoke(IPC.chatActive),
+    permissionAnswer: (requestId: string, answer: PermissionAnswer): Promise<PermissionAnswerResult> => ipcRenderer.invoke(IPC.chatPermissionAnswer, requestId, answer),
     permissionReply: (requestId: string, optionId: string | null): Promise<boolean> => ipcRenderer.invoke(IPC.chatPermissionReply, requestId, optionId),
     pendingPermissions: (): Promise<PendingPermissionEntry[]> => ipcRenderer.invoke(IPC.chatPendingPermissions),
     canSteer: (threadId: string): Promise<boolean> => ipcRenderer.invoke(IPC.chatCanSteer, threadId),

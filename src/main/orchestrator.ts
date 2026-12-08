@@ -587,6 +587,14 @@ export class Orchestrator {
       void checkpoint.then(() => this.next(turn))
       return
     }
+    const driverConfig = getConfig(driver.profileId)
+    if (req.planFirst === true && driverConfig.kind === 'claude' && driverConfig.claudeTransport === 'stream') {
+      // A planning turn cannot dispatch other accounts ahead of the plan approval.
+      this.add(turn, { profileId: driver.profileId, model: driver.model, task: serializedText, kind: 'own', dispatchedBy: null, allowDispatch: false })
+      this.writeTask(turn)
+      void checkpoint.then(() => this.next(turn))
+      return
+    }
     const routed = { ...req, text: body }
     const tasks = mentionTasks(routed)
     const others = tasks.filter((t) => t.ref.profileId !== driver.profileId)
@@ -1742,6 +1750,7 @@ export class Orchestrator {
         resume,
         outDir: turn.outDir,
         threadHistory,
+        planFirst: turn.req.planFirst === true && turn.req.mode !== 'handoff' && step.kind === 'own' && step.profileId === turn.req.driver.profileId,
         readOnly
       },
       emit,
