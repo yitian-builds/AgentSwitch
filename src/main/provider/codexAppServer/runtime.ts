@@ -1,3 +1,5 @@
+import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { cleanModelName, joinSpec, splitSpec } from '@shared/modelSpec'
 import { isInvalidKeyError } from '../../apiKey'
 import { sanitize } from '../../acp/stderr'
@@ -7,16 +9,19 @@ import { codexTurnUsage, type CodexTotals } from '../../usageDelta'
 import { codexRunPolicy, copyCodexGeneratedImages, resolveCodexFallbackModel } from '../codex'
 import { capJson, capText, emitLimitError, full, IMAGE_RE, MAX_IN, RATE_LIMIT_RE, unwrapShell } from '../stream'
 import type { Emit, Log, RunHandle, RunResult, RunSpec } from '../types'
-import { CodexAppServerStartupError, codexAppServerPool, declineRequest, type CodexAppServer, type Fields } from './pool'
+import { CodexAppServerStartupError, codexAppServerPool, declineRequest, type CodexAppServer, type Fields, type LoadedThread } from './pool'
 
 export { CodexAppServerStartupError }
 
 /**
  * One Codex turn on the account's persistent `codex app-server`.
  *
- * Each turn opens its thread (thread/start or thread/resume), runs turn/start, and unsubscribes
- * afterwards so the next turn reloads the thread with that turn's sandbox, model and history MCP —
- * the same per-turn semantics as `codex exec`, minus the process and sign-in cold start.
+ * A turn opens its thread (thread/start or thread/resume) and runs turn/start. A cleanly finished
+ * thread stays loaded: the next turn on it skips thread/resume (and the MCP server restarts it
+ * implies) when its overrides are identical and none of the files the thread was built from changed.
+ * Otherwise the thread is unloaded — awaited — before thread/resume, since resuming a loaded thread
+ * would keep its old sandbox, approval policy, model and MCP config. Every turn therefore runs under
+ * exactly its own settings, the same semantics as `codex exec`.
  *
  * Anything that fails before turn/start is accepted is a startup error: the registry then runs the
  * turn on `codex exec` instead.
@@ -73,6 +78,26 @@ export function codexThreadParams(spec: RunSpec, codexHome: string): Fields {
     ...(picked.model ? { model: picked.model } : {}),
     config
   }
+}
+
+/** mtime+size of each file ('-' when missing): any change marks a loaded thread stale. */
+export async function fileStamp(paths: string[]): Promise<string> {
+  const parts = await Promise.all(paths.map((p) => stat(p).then((s) => `${s.mtimeMs}:${s.size}`, () => '-')))
+  return parts.join('|')
+}
+
+const SANDBOX_TYPES: Record<string, string> = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' }
+
+/** Describes how the opened thread's effective policy differs from the requested one, if it does. */
+export function policyMismatch(requested: Fields, opened: Fields): string | null {
+  const sandbox = requested.sandbox ? SANDBOX_TYPES[requested.sandbox] : undefined
+  const got = opened.sandbox?.type
+  if (sandbox && got !== undefined && got !== sandbox) return `sandbox ${String(got)} (wanted ${sandbox})`
+  const approval = requested.approvalPolicy
+  if (approval && opened.approvalPolicy !== undefined && JSON.stringify(opened.approvalPolicy) !== JSON.stringify(approval)) {
+    return `approval policy ${JSON.stringify(opened.approvalPolicy)} (wanted ${JSON.stringify(approval)})`
+  }
+  return null
 }
 
 export function codexTurnInput(spec: RunSpec): Fields[] {
@@ -322,21 +347,64 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
       return declineRequest(method)
     }
 
+    // The loaded-thread record this turn holds (busy) and whether to keep it loaded afterwards.
+    let held: LoadedThread | undefined
+    let keepLoaded = false
     try {
       // ---- open the thread (startup phase: any failure falls back to exec) ----
+      const base = codexThreadParams(spec, srv.codexHome)
+      const signature = JSON.stringify(base)
       let opened: Fields
+      let reused = false
       try {
-        const base = codexThreadParams(spec, srv.codexHome)
-        opened = spec.resume
-          ? await srv.rpc.request<Fields>('thread/resume', { threadId: spec.resume, excludeTurns: true, ...base }, SETUP_TIMEOUT_MS)
-          : await srv.rpc.request<Fields>('thread/start', base, SETUP_TIMEOUT_MS)
+        if (spec.resume) {
+          const cached = srv.loaded.get(spec.resume)
+          if (cached?.busy) throw new CodexAppServerStartupError('thread is already running on app-server')
+          // Claim the id before any await so a concurrent turn on the same thread falls back instead.
+          held = { signature, model: null, reasoningEffort: null, watch: [], stamp: null, busy: true, usedAt: Date.now() }
+          srv.loaded.set(spec.resume, held)
+          if (cached && cached.signature === signature && cached.stamp !== null && cached.stamp === await fileStamp(cached.watch)) {
+            held = Object.assign(cached, { busy: true, stamp: null })
+            srv.loaded.set(spec.resume, held)
+            reused = true
+          } else if (cached) {
+            await srv.unload(spec.resume)
+            if (!srv.isAlive) throw new CodexAppServerStartupError('app-server could not unload the thread')
+            srv.loaded.set(spec.resume, held)
+          }
+        }
+        if (reused) {
+          opened = { thread: { id: spec.resume }, model: held!.model, reasoningEffort: held!.reasoningEffort }
+        } else {
+          opened = spec.resume
+            ? await srv.rpc.request<Fields>('thread/resume', { threadId: spec.resume, excludeTurns: true, ...base }, SETUP_TIMEOUT_MS)
+            : await srv.rpc.request<Fields>('thread/start', base, SETUP_TIMEOUT_MS)
+        }
       } catch (e) {
+        if (held && srv.loaded.get(spec.resume!) === held) {
+          srv.loaded.delete(spec.resume!)
+          held = undefined
+        }
         if (stopped) return result(false)
-        throw new CodexAppServerStartupError(e instanceof Error ? e.message : String(e))
+        throw e instanceof CodexAppServerStartupError ? e : new CodexAppServerStartupError(e instanceof Error ? e.message : String(e))
       }
       const id = opened?.thread?.id
       if (typeof id !== 'string' || !id) throw new CodexAppServerStartupError('app-server returned no thread id')
       threadId = id
+      if (spec.resume && spec.resume !== id && held && srv.loaded.get(spec.resume) === held) srv.loaded.delete(spec.resume)
+      if (!reused) {
+        const watch = [
+          ...(typeof opened.thread?.path === 'string' ? [opened.thread.path] : []),
+          join(srv.codexHome, 'config.toml'),
+          join(spec.cwd, 'AGENTS.md'),
+          ...(Array.isArray(opened.instructionSources) ? opened.instructionSources.filter((p: unknown): p is string => typeof p === 'string') : [])
+        ]
+        held = { signature, model: opened.model, reasoningEffort: opened.reasoningEffort, watch: [...new Set(watch)], stamp: null, busy: true, usedAt: Date.now() }
+        srv.loaded.set(id, held)
+        const mismatch = policyMismatch(base, opened)
+        if (mismatch) throw new CodexAppServerStartupError(`app-server opened the thread with ${mismatch}`)
+      }
+      log(`[app-server] thread ${reused ? 'reused (still loaded)' : spec.resume ? 'resumed' : 'started'}\n`)
       unwatch = srv.watch(id, { notification: onNotification, request: onRequest })
       const effort = splitSpec(spec.model).effort ?? cleanModelName(opened.reasoningEffort) ?? splitSpec(fallbackModel, 'codex').effort
       model = joinSpec(cleanModelName(opened.model) ?? splitSpec(fallbackModel, 'codex').model, effort) ?? fallbackModel
@@ -363,6 +431,7 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
       if (!turn) return result(false)
       const status = String(turn.status ?? '')
       const error = (turn.error as Fields | null)?.message ?? turnError
+      keepLoaded = (status === 'completed' || status === 'interrupted') && !forceStop
       if (status === 'completed') return result(true)
       if (status === 'interrupted') return result(false, stopped ? null : error ?? 'turn interrupted')
       return result(false, error ? String(error) : 'turn failed')
@@ -375,8 +444,19 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
     } finally {
       clearTimeout(interruptTimer)
       unwatch?.()
-      // Unload the thread so the next turn reopens it with that turn's settings.
-      if (threadId && srv.isAlive) srv.rpc.request('thread/unsubscribe', { threadId }, SETUP_TIMEOUT_MS).catch(() => {})
+      // Keep a cleanly finished thread loaded for the next turn; unload anything else (awaited, so
+      // a following turn can never resume it under this turn's settings).
+      const loadedId = threadId
+      if (held && loadedId && srv.loaded.get(loadedId) === held) {
+        if (keepLoaded && srv.isAlive) {
+          held.stamp = await fileStamp(held.watch).catch(() => null)
+          held.usedAt = Date.now()
+          held.busy = false
+          srv.trimIdle()
+        } else {
+          await srv.unload(loadedId)
+        }
+      }
       lease.release()
       if (threadId) await copyCodexGeneratedImages(srv.codexHome, threadId, spec.outDir, startedAt, wrapped).catch(() => {})
     }

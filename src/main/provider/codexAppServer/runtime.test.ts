@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentEvent, ProfileConfig } from '@shared/types'
 import type { RunSpec } from '../types'
 
@@ -40,6 +43,13 @@ function fakeServer(handlers: Record<string, (params: any) => unknown> = {}) {
   const server = {
     codexHome: '/home/.codex',
     isAlive: true,
+    loaded: new Map<string, any>(),
+    unload: vi.fn(async (id: string) => {
+      server.loaded.delete(id)
+      if (!server.isAlive) return
+      await server.rpc.request('thread/unsubscribe', { threadId: id })
+    }),
+    trimIdle: vi.fn(),
     exited: new Promise<string>((resolve) => { exit = resolve }),
     watch: vi.fn((id: string, l: Listener) => { listeners.set(id, l); return () => listeners.delete(id) }),
     rpc: {
@@ -98,7 +108,10 @@ describe('codex app-server runtime', () => {
 
     const turnStart = fake.requests.find((r) => r.method === 'turn/start')!.params
     expect(turnStart.input).toEqual([{ type: 'text', text: 'hello', text_elements: [] }, { type: 'localImage', path: '/tmp/a.png' }])
-    expect(fake.requests.at(-1)).toEqual({ method: 'thread/unsubscribe', params: { threadId: 'th-1' } })
+    // A cleanly finished thread stays loaded for the next turn.
+    expect(fake.requests.some((r) => r.method === 'thread/unsubscribe')).toBe(false)
+    expect(fake.server.loaded.get('th-1')).toMatchObject({ busy: false, model: 'gpt-x', reasoningEffort: 'high' })
+    expect(fake.server.trimIdle).toHaveBeenCalledOnce()
     expect(stubs.release).toHaveBeenCalledOnce()
     expect(stubs.copyImages).toHaveBeenCalledWith('/home/.codex', 'th-1', '/proj/out', expect.any(Number), expect.any(Function))
   })
@@ -185,6 +198,101 @@ describe('codex app-server runtime', () => {
     expect(events).toContainEqual({ t: 'notice', message: 'main.codexApprovalDeclined' })
     fake.notify('turn/completed', { turn: { status: 'completed' } })
     await run.done
+  })
+
+  describe('keeping threads loaded', () => {
+    let dir: string
+    let rollout: string
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'codex-loaded-'))
+      rollout = join(dir, 'rollout.jsonl')
+      writeFileSync(rollout, 'turn 1\n')
+    })
+    afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+    /** Server whose threads report `rollout` as their file; `opened` overrides the open response. */
+    const server = (opened: Record<string, unknown> = {}) => {
+      const sandboxes: Record<string, string> = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite' }
+      const open = (params: any) => ({ thread: { id: params.threadId ?? 'th-1', path: rollout }, model: 'gpt-x', reasoningEffort: 'high', sandbox: { type: sandboxes[params.sandbox] }, approvalPolicy: params.approvalPolicy, ...opened })
+      const fake = fakeServer({ 'thread/start': open, 'thread/resume': open })
+      stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+      return fake
+    }
+    /** Starts a turn and resolves once it is running (or has already ended). */
+    const begin = async (fake: ReturnType<typeof server>, extra: Partial<RunSpec> = {}) => {
+      const watched = fake.server.watch.mock.calls.length
+      const run = runCodexAppServer(spec({ cwd: dir, ...extra }), vi.fn(), vi.fn())
+      let ended = false
+      run.done.then(() => { ended = true }, () => { ended = true })
+      await vi.waitFor(() => { if (!ended && fake.server.watch.mock.calls.length === watched) throw new Error('not running yet') })
+      await flush()
+      return run
+    }
+    const turn = async (fake: ReturnType<typeof server>, extra: Partial<RunSpec> = {}) => {
+      const run = await begin(fake, extra)
+      fake.notify('turn/completed', { turn: { status: 'completed' } })
+      return run.done
+    }
+    const methods = (fake: ReturnType<typeof server>) => fake.requests.map((r) => r.method)
+
+    it('reuses the loaded thread when nothing changed', async () => {
+      const fake = server()
+      await turn(fake)
+      await expect(turn(fake, { resume: 'th-1' })).resolves.toMatchObject({ ok: true, sessionId: 'th-1', model: 'gpt-x:high' })
+      expect(methods(fake)).toEqual(['thread/start', 'turn/start', 'turn/start'])
+    })
+
+    it('reloads when the rollout changed outside this process', async () => {
+      const fake = server()
+      await turn(fake)
+      writeFileSync(rollout, 'turn 1\nturn from codex exec\n')
+      await turn(fake, { resume: 'th-1' })
+      expect(methods(fake)).toEqual(['thread/start', 'turn/start', 'thread/unsubscribe', 'thread/resume', 'turn/start'])
+    })
+
+    it('reloads when AGENTS.md appears in the project', async () => {
+      const fake = server()
+      await turn(fake)
+      writeFileSync(join(dir, 'AGENTS.md'), 'be terse')
+      utimesSync(rollout, new Date(), new Date(Date.now() - 1000))
+      await turn(fake, { resume: 'th-1' })
+      expect(methods(fake)).toContain('thread/resume')
+    })
+
+    it('unloads before resuming with different settings', async () => {
+      const fake = server()
+      await turn(fake)
+      await turn(fake, { resume: 'th-1', readOnly: true, model: 'gpt-y' })
+      expect(methods(fake)).toEqual(['thread/start', 'turn/start', 'thread/unsubscribe', 'thread/resume', 'turn/start'])
+      expect(fake.requests[3].params).toMatchObject({ sandbox: 'read-only', model: 'gpt-y' })
+    })
+
+    it('falls back when the server applied another policy, and unloads the thread', async () => {
+      const fake = server({ sandbox: { type: 'dangerFullAccess' } })
+      await expect(turn(fake)).rejects.toThrow('sandbox dangerFullAccess (wanted workspaceWrite)')
+      expect(methods(fake)).toEqual(['thread/start', 'thread/unsubscribe'])
+      expect(fake.server.loaded.size).toBe(0)
+    })
+
+    it('unloads after a failed turn', async () => {
+      const fake = server()
+      const run = await begin(fake)
+      fake.notify('turn/completed', { turn: { status: 'failed', error: { message: 'boom' } } })
+      await expect(run.done).resolves.toMatchObject({ ok: false, error: 'boom' })
+      expect(methods(fake).at(-1)).toBe('thread/unsubscribe')
+      expect(fake.server.loaded.size).toBe(0)
+    })
+
+    it('sends a second concurrent turn on the same thread to exec', async () => {
+      const fake = server()
+      await turn(fake)
+      const first = await begin(fake, { resume: 'th-1' })
+      await expect(runCodexAppServer(spec({ cwd: dir, resume: 'th-1' }), vi.fn(), vi.fn()).done).rejects.toThrow('already running')
+      await flush()
+      fake.notify('turn/completed', { turn: { status: 'completed' } })
+      await expect(first.done).resolves.toMatchObject({ ok: true })
+      expect(fake.server.loaded.get('th-1')).toMatchObject({ busy: false })
+    })
   })
 
   it('passes sandbox, model, effort and the history MCP as thread overrides', () => {

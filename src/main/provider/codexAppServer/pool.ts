@@ -16,6 +16,7 @@ import type { AcpRetireSummary } from '../../acp/pool'
 
 export const IDLE_MS = 30 * 60_000
 const SETUP_TIMEOUT_MS = 60_000
+const UNLOAD_TIMEOUT_MS = 10_000
 const MAX_START_FAILURES = 3
 
 type Log = (text: string) => void
@@ -29,9 +30,27 @@ export interface ThreadListener {
 
 export class CodexAppServerStartupError extends Error {}
 
+/** Threads kept loaded beyond this many idle ones are unloaded, least recently used first. */
+export const MAX_IDLE_THREADS = 8
+
+/** A thread this process still holds in memory, reusable by the next turn if nothing changed. */
+export interface LoadedThread {
+  /** Thread overrides (cwd, sandbox, approvals, model, MCP) it was opened with. */
+  signature: string
+  model: unknown
+  reasoningEffort: unknown
+  /** Files whose change makes the in-memory thread stale (rollout, config.toml, AGENTS.md…). */
+  watch: string[]
+  /** Stamp of `watch` when the last turn ended; null while a turn runs. */
+  stamp: string | null
+  busy: boolean
+  usedAt: number
+}
+
 export class CodexAppServer {
   private readonly listeners = new Map<string, ThreadListener>()
   private alive = true
+  readonly loaded = new Map<string, LoadedThread>()
 
   constructor(
     readonly rpc: JsonRpc,
@@ -63,6 +82,26 @@ export class CodexAppServer {
     const listener = typeof threadId === 'string' ? this.listeners.get(threadId) : undefined
     if (listener) return listener.request(method, params!)
     return declineRequest(method)
+  }
+
+  /**
+   * Unloads a thread so the next thread/resume re-applies its overrides. A server that cannot
+   * confirm the unload is killed: reusing it could run a turn under the previous policy.
+   */
+  async unload(threadId: string): Promise<void> {
+    this.loaded.delete(threadId)
+    if (!this.alive) return
+    try {
+      await this.rpc.request('thread/unsubscribe', { threadId }, UNLOAD_TIMEOUT_MS)
+    } catch {
+      this.terminate(true)
+    }
+  }
+
+  /** Unloads idle threads beyond MAX_IDLE_THREADS, least recently used first. */
+  trimIdle(): void {
+    const idle = [...this.loaded].filter(([, t]) => !t.busy).sort((a, b) => b[1].usedAt - a[1].usedAt)
+    for (const [id] of idle.slice(MAX_IDLE_THREADS)) void this.unload(id)
   }
 
   terminate(force = false): void {

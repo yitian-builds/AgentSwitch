@@ -22,6 +22,7 @@ import type {
 } from '@shared/types'
 import { runAgent, type RunHandle } from './agentRunner'
 import { agyAcpPool } from './acp/pool'
+import { codexAppServerPool } from './provider/codexAppServer/pool'
 import { FileBaseline } from './fileBaseline'
 import { resolveRunModel } from './models'
 import { clearAccountRateLimitState, recordLimited, recordQuota, recordRun, refreshPostRunQuota } from './usage'
@@ -1537,8 +1538,11 @@ export class Orchestrator {
     const acp = caps.supportsInteractiveTransport && cfg.agyTransport === 'acp' && !agyAcpPool.disabled(cfg.id)
     const historySupported = supportsThreadHistory(cfg.kind, acp ? 'acp' : undefined)
     const budget = contextBudgetFor(reportedContextWindow(transcript, cfg.id, model, cfg.kind) ?? defaultContextWindowFor(cfg.kind, model))
+    // A warm app-server keeps the thread (and its history MCP server) loaded across turns, so the
+    // history file must live at a stable path instead of a per-turn temp dir.
+    const codexWarm = cfg.kind === 'codex' && cfg.codexTransport === 'app-server' && !codexAppServerPool.disabled(cfg.id)
     let threadHistory: ThreadHistoryConfig | undefined
-    if (acp && historySupported) {
+    if ((acp || codexWarm) && historySupported) {
       try {
         threadHistory = await upsertPersistentThreadHistory(cfg.id, threadId, transcript)
       } catch (error) {
@@ -1547,7 +1551,7 @@ export class Orchestrator {
     }
     let recap = budgetedHandoff(entries, budget, !resume, acp ? !!threadHistory : historySupported)
     let history: Awaited<ReturnType<typeof createThreadHistory>> | undefined
-    if (!acp && recap.readable) {
+    if (!acp && !threadHistory && recap.readable) {
       try {
         history = await createThreadHistory(threadId, transcript)
         threadHistory = history.config
