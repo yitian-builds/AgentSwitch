@@ -18,8 +18,9 @@ vi.mock('./process', () => ({ ClaudeStreamStartupError: stubs.ClaudeStreamStartu
 vi.mock('./pool', () => ({ claudeStreamPool: { acquire: stubs.acquire } }))
 
 const { runClaudeStream, streamArgs } = await import('./runtime')
+const { permissions } = await import('../../acp/permissions')
 
-type Listener = { line: (obj: any) => void; control: (request: any) => unknown }
+type Listener = { line: (obj: any) => void; control: (request: any, requestId: string) => unknown; cancel?: (requestId: string) => void }
 
 /** Scripted stand-in for a warm `claude --input-format stream-json` process. */
 function fakeProc() {
@@ -142,14 +143,58 @@ describe('claude stream runtime', () => {
     expect(stubs.release).toHaveBeenCalledWith(false)
   })
 
-  it('declines tool approval requests until the approval UI exists', async () => {
+  it('asks the user for tool use and answers the CLI with the choice', async () => {
     const t = await startTurn()
     t.emitLine(init)
-    const answer = await t.proc.listener!.control({ subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'rm x' } })
-    expect(answer).toMatchObject({ behavior: 'deny' })
-    expect(() => t.proc.listener!.control({ subtype: 'mystery' })).toThrow()
+    const request = { subtype: 'can_use_tool', tool_name: 'Bash', tool_use_id: 'tu-1', title: 'Claude wants to run rm x', input: { command: 'rm x' }, permission_suggestions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'rm:*' }], behavior: 'allow', destination: 'localSettings' }] }
+    const answer = t.proc.listener!.control(request, 'cli-1') as Promise<any>
+    const card = t.events.find((e) => e.t === 'permission') as Extract<AgentEvent, { t: 'permission' }>
+    expect(card).toMatchObject({ kind: 'approval', activityId: 'tu-1', title: 'Claude wants to run rm x', detail: 'rm x' })
+    expect(card.options.map((o) => o.role)).toEqual(['allow_once', 'allow_always', 'reject_once'])
+    permissions.reply(card.requestId, 'allow_always', 'user')
+    // "always" is scoped to the session, never written to the user's settings files
+    await expect(answer).resolves.toEqual({
+      behavior: 'allow', updatedInput: { command: 'rm x' }, toolUseID: 'tu-1',
+      updatedPermissions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'rm:*' }], behavior: 'allow', destination: 'session' }]
+    })
     t.emitLine(result())
     await t.handle.done
+  })
+
+  it('denies when the user rejects, when the CLI withdraws the request, and on stop', async () => {
+    const t = await startTurn()
+    t.emitLine(init)
+    const ask = (id: string) => t.proc.listener!.control({ subtype: 'can_use_tool', tool_name: 'Write', tool_use_id: id, input: { file_path: '/etc/x' } }, id) as Promise<any>
+    const cards = () => t.events.filter((e) => e.t === 'permission') as Extract<AgentEvent, { t: 'permission' }>[]
+    const first = ask('a')
+    expect(cards()[0].options.map((o) => o.role)).toEqual(['allow_once', 'reject_once'])
+    permissions.reply(cards()[0].requestId, 'reject_once', 'user')
+    await expect(first).resolves.toMatchObject({ behavior: 'deny', toolUseID: 'a' })
+    const second = ask('b')
+    t.proc.listener!.cancel!('b')
+    await expect(second).resolves.toMatchObject({ behavior: 'deny' })
+    const third = ask('c')
+    t.handle.kill()
+    await expect(third).resolves.toMatchObject({ behavior: 'deny' })
+    expect(permissions.pending()).toEqual([])
+    t.emitLine(result({ subtype: 'error_during_execution', is_error: true }))
+    await t.handle.done
+  })
+
+  it('denies without asking in read-only turns, for questions and for other requests', async () => {
+    const t = await startTurn(false, { readOnly: true })
+    t.emitLine(init)
+    await expect(t.proc.listener!.control({ subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' } }, 'x')).resolves.toMatchObject({ behavior: 'deny' })
+    await expect(t.proc.listener!.control({ subtype: 'mystery' }, 'y')).rejects.toThrow()
+    expect(t.events.some((e) => e.t === 'permission')).toBe(false)
+    t.emitLine(result())
+    await t.handle.done
+    const q = await startTurn()
+    q.emitLine(init)
+    await expect(q.proc.listener!.control({ subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: {} }, 'z')).resolves.toMatchObject({ behavior: 'deny' })
+    expect(q.events.some((e) => e.t === 'permission')).toBe(false)
+    q.emitLine(result())
+    await q.handle.done
   })
 
   it('returns a stopped result when stopped before the process is ready', async () => {

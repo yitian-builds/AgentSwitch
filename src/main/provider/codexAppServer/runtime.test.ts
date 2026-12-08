@@ -32,6 +32,7 @@ vi.mock('./pool', () => ({
 }))
 
 const { runCodexAppServer, codexThreadParams } = await import('./runtime')
+const { permissions } = await import('../../acp/permissions')
 
 type Listener = { notification: (method: string, params: any) => void; request: (method: string, params: any) => unknown }
 
@@ -187,14 +188,55 @@ describe('codex app-server runtime', () => {
     }
   })
 
-  it('declines approval requests until the approval UI exists', async () => {
+  it('asks the user in the chat and answers with the choice', async () => {
     const fake = fakeServer()
     stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
     const events: AgentEvent[] = []
     const run = runCodexAppServer(spec(), (e) => events.push(e), vi.fn())
     await flush()
-    const answer = fake.listeners.get('th-1')!.request('item/commandExecution/requestApproval', { threadId: 'th-1', command: 'rm -rf x' })
-    expect(answer).toEqual({ declined: 'item/commandExecution/requestApproval' })
+    const answer = fake.listeners.get('th-1')!.request('item/commandExecution/requestApproval', { threadId: 'th-1', itemId: 'call-1', command: "bash -lc 'curl example.com'", cwd: '/proj', reason: 'needs network' }) as Promise<unknown>
+    const card = events.find((e) => e.t === 'permission') as Extract<AgentEvent, { t: 'permission' }>
+    expect(card).toMatchObject({ kind: 'approval', activityId: 'call-1', title: 'permission.codexRun' })
+    expect(card.detail).toContain('curl example.com')
+    expect(card.detail).toContain('needs network')
+    expect(card.options.map((o) => o.role)).toEqual(['allow_once', 'allow_always', 'reject_once'])
+    expect(permissions.reply(card.requestId, 'allow_always', 'user')).toBe(true)
+    await expect(answer).resolves.toEqual({ decision: 'acceptForSession' })
+    expect(events).toContainEqual(expect.objectContaining({ t: 'permission_resolved', requestId: card.requestId, outcome: 'selected', by: 'user' }))
+    fake.notify('turn/completed', { turn: { status: 'completed' } })
+    await run.done
+  })
+
+  it('declines when the user rejects, and withdraws open cards on stop', async () => {
+    const fake = fakeServer()
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    const events: AgentEvent[] = []
+    const run = runCodexAppServer(spec(), (e) => events.push(e), vi.fn())
+    await flush()
+    const ask = () => fake.listeners.get('th-1')!.request('item/fileChange/requestApproval', { threadId: 'th-1', itemId: 'p1', grantRoot: '/etc' }) as Promise<unknown>
+    const first = ask()
+    const card1 = events.filter((e) => e.t === 'permission').at(-1) as Extract<AgentEvent, { t: 'permission' }>
+    expect(card1.title).toBe('permission.codexEdit')
+    permissions.reply(card1.requestId, 'reject_once', 'user')
+    await expect(first).resolves.toEqual({ decision: 'decline' })
+    const second = ask()
+    run.kill()
+    await expect(second).resolves.toEqual({ decision: 'decline' })
+    expect(permissions.pending()).toEqual([])
+    fake.notify('turn/completed', { turn: { status: 'interrupted' } })
+    await run.done
+  })
+
+  it('declines without asking in read-only turns and for requests that have no card', async () => {
+    const fake = fakeServer()
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    const events: AgentEvent[] = []
+    const run = runCodexAppServer(spec({ readOnly: true }), (e) => events.push(e), vi.fn())
+    await flush()
+    const listener = fake.listeners.get('th-1')!
+    await expect(listener.request('item/commandExecution/requestApproval', { threadId: 'th-1', command: 'rm -rf x' })).resolves.toEqual({ declined: 'item/commandExecution/requestApproval' })
+    await expect(listener.request('item/permissions/requestApproval', { threadId: 'th-1', reason: 'more' })).resolves.toEqual({ declined: 'item/permissions/requestApproval' })
+    expect(events.some((e) => e.t === 'permission')).toBe(false)
     expect(events).toContainEqual({ t: 'notice', message: 'main.codexApprovalDeclined' })
     fake.notify('turn/completed', { turn: { status: 'completed' } })
     await run.done

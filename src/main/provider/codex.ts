@@ -34,11 +34,16 @@ function codexTopKeys(codexHome: string): Set<string> {
  * Sandbox and approval policy for a turn; null leaves the user's own config.toml choice in place
  * (only with autoApprove "cli"). Shared by `codex exec` and the app-server runtime.
  */
-export function codexRunPolicy(s: RunSpec, codexHome: string): { sandbox: 'read-only' | 'workspace-write' | 'danger-full-access' | null; approval: 'never' | null } {
+/**
+ * Sandbox and approval policy of a Codex turn. `interactive` (app-server, approvals answered in the
+ * chat): the sandboxed agent may ask to go beyond the sandbox (`on-request`) instead of the
+ * request failing (`never`, the only option for `codex exec`, which cannot ask anyone).
+ */
+export function codexRunPolicy(s: RunSpec, codexHome: string, interactive = false): { sandbox: 'read-only' | 'workspace-write' | 'danger-full-access' | null; approval: 'never' | 'on-request' | null } {
   if (s.readOnly) return { sandbox: 'read-only', approval: 'never' }
   if (s.cfg.autoApprove === 'full') return { sandbox: 'danger-full-access', approval: 'never' }
   const own = s.cfg.autoApprove === 'cli' ? codexTopKeys(codexHome) : new Set<string>()
-  return { sandbox: own.has('sandbox_mode') ? null : 'workspace-write', approval: own.has('approval_policy') ? null : 'never' }
+  return { sandbox: own.has('sandbox_mode') ? null : 'workspace-write', approval: own.has('approval_policy') ? null : interactive ? 'on-request' : 'never' }
 }
 
 /** Built-in image generation lands in $CODEX_HOME/generated_images/<thread>/: copy this turn's files into the project. */

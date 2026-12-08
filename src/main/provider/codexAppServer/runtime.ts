@@ -9,6 +9,8 @@ import { codexTurnUsage, type CodexTotals } from '../../usageDelta'
 import { codexRunPolicy, copyCodexGeneratedImages, resolveCodexFallbackModel } from '../codex'
 import { capJson, capText, emitLimitError, full, IMAGE_RE, MAX_IN, RATE_LIMIT_RE, unwrapShell } from '../stream'
 import type { Emit, Log, RunHandle, RunResult, RunSpec } from '../types'
+import { askApproval, cancelTurnApprovals } from '../approval'
+import { codexApprovalPrompt, codexApprovalReply } from './approval'
 import { CodexAppServerStartupError, codexAppServerPool, declineRequest, type CodexAppServer, type Fields, type LoadedThread } from './pool'
 
 export { CodexAppServerStartupError }
@@ -59,7 +61,7 @@ const errorInfoName = (info: unknown): string | null =>
 
 /** Thread-level overrides shared by thread/start and thread/resume. */
 export function codexThreadParams(spec: RunSpec, codexHome: string): Fields {
-  const { sandbox, approval } = codexRunPolicy(spec, codexHome)
+  const { sandbox, approval } = codexRunPolicy(spec, codexHome, true)
   const picked = splitSpec(spec.model)
   const config: Fields = { model_reasoning_summary: 'detailed' }
   if (picked.effort) config.model_reasoning_effort = picked.effort
@@ -231,6 +233,9 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
   let interruptTimer: NodeJS.Timeout | undefined
   let model = resolveRunModel(cfg, null, spec.model)
   let wakeStop: (() => void) | undefined
+  /** Owner of this turn's approval cards; `settled` once the turn is over (late requests are declined). */
+  const approvalTurn = Symbol('codex turn')
+  let settled = false
   let log: Log = (text) => onLog(sanitize(text, cfg.configDir))
 
   const wrapped: Emit = (e) => {
@@ -338,8 +343,14 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
           wrapped({ t: 'other_event', kind: method, payload: capText(params, 2000) })
       }
     }
-    const onRequest = (method: string, params: Fields): unknown => {
-      // Interactive approvals arrive with the approval UI (M3); until then refuse, like `codex exec`.
+    const onRequest = async (method: string, params: Fields): Promise<unknown> => {
+      const prompt = codexApprovalPrompt(method, params)
+      if (prompt && !spec.readOnly && !stopped && !settled) {
+        log(`[app-server] asking the user: ${method}\n`)
+        const choice = await askApproval(spec, wrapped, srv, approvalTurn, prompt).answer
+        log(`[app-server] ${method} → ${choice ?? 'cancelled'}\n`)
+        return codexApprovalReply(choice)
+      }
       log(`[app-server] declined ${method}\n`)
       if (method.includes('requestApproval') || method.endsWith('Approval')) {
         wrapped({ t: 'notice', message: t('main.codexApprovalDeclined', { what: String(params.command ?? params.reason ?? method) }) })
@@ -442,6 +453,8 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
       if (RATE_LIMIT_RE.test(message)) emitLimitError(wrapped, message)
       return result(false, message)
     } finally {
+      settled = true
+      cancelTurnApprovals(approvalTurn)
       clearTimeout(interruptTimer)
       unwatch?.()
       // Keep a cleanly finished thread loaded for the next turn; unload anything else (awaited, so
@@ -467,6 +480,7 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
     done,
     kill: (force = false) => {
       stopped = true
+      cancelTurnApprovals(approvalTurn)
       if (force) {
         forceStop = true
         if (server) codexAppServerPool.retire(cfg.id, server)

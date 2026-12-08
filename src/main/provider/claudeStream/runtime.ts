@@ -6,6 +6,8 @@ import { buildSpawnSpec, kindBinaryPath } from '../../profiles'
 import { claudeAdapter } from '../claude'
 import { capText, emitLimitError } from '../stream'
 import type { Emit, Log, RunHandle, RunResult, RunSpec } from '../types'
+import { askApproval, cancelApproval, cancelTurnApprovals } from '../approval'
+import { ASK_IN_REPLY_MESSAGE, READ_ONLY_MESSAGE, claudeApprovalPrompt, claudeApprovalReply, claudeDeny, isClaudeQuestion } from './approval'
 import { claudeStreamPool, type ClaudeStreamLease } from './pool'
 import { ClaudeStreamStartupError, type Fields } from './process'
 
@@ -52,6 +54,8 @@ export function streamArgs(printArgs: readonly string[]): string[] {
   return out
 }
 
+const DENIED_STOPPED = 'The turn was stopped.'
+
 const stoppedResult = (spec: RunSpec): RunResult => ({ ok: false, stopped: true, text: '', sessionId: spec.resume, model: spec.model, error: null, rateLimited: false })
 
 export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
@@ -70,7 +74,7 @@ export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandl
       throw new ClaudeStreamStartupError(error instanceof Error ? error.message : String(error))
     }
     const configDir = claudeConfigDir(cfg)
-    const args = streamArgs(claudeAdapter(spec).args)
+    const args = streamArgs(claudeAdapter(spec, Date.now(), { interactive: true }).args)
     const signature = JSON.stringify([spec.cwd, args, cfg.configDir, cfg.extraEnv, !!cfg.apiKey])
     if (stopped) return stoppedResult(spec)
     onLog(`\n── ${cfg.name} · ${spec.model ?? t('wb.defaultModel')} · cwd ${spec.cwd}\n$ ${bin} ${args.map((a) => (a.length > 80 ? JSON.stringify(a.slice(0, 80) + '…') : JSON.stringify(a))).join(' ')}${spec.resume ? ` --resume ${spec.resume}` : ''}\n`)
@@ -89,7 +93,7 @@ export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandl
     }
 
     const startedAt = Date.now()
-    const adapter = claudeAdapter(spec, startedAt, lease.reused ? { costBefore: proc.totalCost } : {})
+    const adapter = claudeAdapter(spec, startedAt, lease.reused ? { costBefore: proc.totalCost, interactive: true } : { interactive: true })
     await adapter.prepare?.().catch(() => {})
 
     let rateLimited = false
@@ -98,6 +102,9 @@ export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandl
       emit(e)
     }
 
+    const turn = Symbol('claude turn')
+    /** CLI control request id → open approval card. */
+    const cards = new Map<string, string>()
     const outcome = await new Promise<{ error: string | null; initSeen: boolean; healthy: boolean }>((resolve) => {
       let settled = false
       let initSeen = false
@@ -124,17 +131,28 @@ export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandl
           }
           if (obj.type === 'result') settle({ error: null, initSeen: true, healthy: true })
         },
-        // M3 brings approvals into the chat; until then a prompt is declined, as in `claude -p`.
-        control: (request: Fields) => {
-          if (request.subtype === 'can_use_tool') {
-            return { behavior: 'deny', message: t('main.claudeApprovalDeclined', { what: String(request.display_name ?? request.tool_name ?? 'tool') }) }
+        control: async (request: Fields, requestId: string) => {
+          if (request.subtype !== 'can_use_tool') throw new Error(`Unsupported control request: ${String(request.subtype)}`)
+          if (stopped || settled) return claudeDeny(request, DENIED_STOPPED)
+          if (spec.readOnly) return claudeDeny(request, READ_ONLY_MESSAGE)
+          if (isClaudeQuestion(request)) return claudeDeny(request, ASK_IN_REPLY_MESSAGE)
+          const pending = askApproval(spec, wrapped, proc, turn, claudeApprovalPrompt(request))
+          cards.set(requestId, pending.requestId)
+          try {
+            return claudeApprovalReply(request, await pending.answer)
+          } finally {
+            cards.delete(requestId)
           }
-          throw new Error(`Unsupported control request: ${String(request.subtype)}`)
+        },
+        cancel: (requestId) => {
+          const card = cards.get(requestId)
+          if (card) cancelApproval(card)
         }
       })
       void proc.exited.then((reason) => settle({ error: reason || t('main.exitCode', { code: '?' }), initSeen, healthy: false }))
       control.interrupt = () => {
         control.interrupt = undefined
+        cancelTurnApprovals(turn)
         void proc.control('interrupt', {}, INTERRUPT_GRACE_MS).catch(() => proc.terminate(true))
         graceTimer = setTimeout(() => {
           proc.terminate(true)
@@ -142,6 +160,7 @@ export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandl
         }, INTERRUPT_GRACE_MS + 1000)
       }
       control.forceKill = () => {
+        cancelTurnApprovals(turn)
         proc.terminate(true)
         settle({ error: null, initSeen, healthy: false })
       }
@@ -151,6 +170,7 @@ export function runClaudeStream(spec: RunSpec, emit: Emit, onLog: Log): RunHandl
     })
     control.interrupt = undefined
     control.forceKill = undefined
+    cancelTurnApprovals(turn)
 
     const r = adapter.result()
     proc.sessionId = adapter.sessionId() ?? proc.sessionId

@@ -33,12 +33,13 @@ const readJson = (p: string): any => {
 }
 const CLAUDE_MODES = new Set(['acceptEdits', 'auto', 'bypassPermissions', 'dontAsk', 'plan'])
 /** permissions.defaultMode as the terminal would see it (project local > project > user); 'auto' otherwise.
- *  'default' / 'manual' would only deny every prompt in -p mode, so they also map to auto. */
-function claudeCliMode(cfg: ProfileConfig, cwd: string): string {
+ *  'default' / 'manual' would only deny every prompt in -p mode, so they map to auto there; with
+ *  in-chat approvals (`interactive`) they are kept and each prompt asks the user. */
+function claudeCliMode(cfg: ProfileConfig, cwd: string, interactive = false): string {
   const userDir = claudeConfigDir(cfg)
   for (const f of [join(cwd, '.claude', 'settings.local.json'), join(cwd, '.claude', 'settings.json'), join(userDir, 'settings.json')]) {
     const m = readJson(f)?.permissions?.defaultMode
-    if (typeof m === 'string' && m) return CLAUDE_MODES.has(m) ? m : 'auto'
+    if (typeof m === 'string' && m) return CLAUDE_MODES.has(m) ? m : interactive && (m === 'default' || m === 'manual') ? 'default' : 'auto'
   }
   return 'auto'
 }
@@ -46,6 +47,8 @@ function claudeCliMode(cfg: ProfileConfig, cwd: string): string {
 export interface ClaudeAdapterOptions {
   /** Known cumulative session cost before this turn (a warm stream-json process); skips reading it from the session log. */
   costBefore?: number | null
+  /** Permission prompts reach the user (stream-json with stdio prompts), so ask-modes are kept. */
+  interactive?: boolean
 }
 
 export function claudeAdapter(s: RunSpec, runStartedAt = Date.now(), opts: ClaudeAdapterOptions = {}): StreamAdapter {
@@ -111,7 +114,7 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now(), opts: Claud
   const tools = new Map<string, { name: string; input: Record<string, any>; activity: Extract<AgentEvent, { t: 'activity' }> | null }>()
   const permissionMode = s.readOnly ? 'plan'
     : s.cfg.autoApprove === 'full' ? 'bypassPermissions'
-    : s.cfg.autoApprove === 'edits' ? 'acceptEdits' : claudeCliMode(s.cfg, s.cwd)
+    : s.cfg.autoApprove === 'edits' ? 'acceptEdits' : claudeCliMode(s.cfg, s.cwd, opts.interactive)
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permissionMode]
   if (s.ephemeralProbe) {
     args.push('--no-session-persistence', '--strict-mcp-config', '--disable-slash-commands', '--tools', '', '--settings', '{"disableAllHooks":true}')

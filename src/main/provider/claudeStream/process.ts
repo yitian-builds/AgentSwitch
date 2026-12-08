@@ -27,7 +27,9 @@ export interface StreamListener {
   /** Every stdout object except control traffic. */
   line: (obj: Fields) => void
   /** CLI → client control request; returns the `response` payload (throw to answer with an error). */
-  control: (request: Fields) => unknown
+  control: (request: Fields, requestId: string) => unknown
+  /** The CLI withdrew a control request it sent (e.g. the turn was interrupted). */
+  cancel?: (requestId: string) => void
 }
 
 interface Pending {
@@ -230,7 +232,10 @@ export class ClaudeStreamProcess {
       void this.answer(obj)
       return
     }
-    if (obj.type === 'control_cancel_request') return
+    if (obj.type === 'control_cancel_request') {
+      this.listener?.cancel?.(String(obj.request_id))
+      return
+    }
     this.listener?.line(obj)
   }
 
@@ -240,7 +245,7 @@ export class ClaudeStreamProcess {
     const request: Fields = obj.request ?? {}
     try {
       const response = this.listener
-        ? await this.listener.control(request)
+        ? await this.listener.control(request, String(requestId))
         : denyControl(request)
       this.send({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response } })
     } catch (error) {
