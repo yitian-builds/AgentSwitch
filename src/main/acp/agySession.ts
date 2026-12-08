@@ -1,18 +1,21 @@
 import { readRateLimitResetAt } from '@shared/rateLimit'
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, realpathSync } from 'node:fs'
+import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { dirname, extname, isAbsolute, resolve, sep } from 'node:path'
+import { extname } from 'node:path'
 import { cleanTitle } from '@shared/markers'
 import { formatInlineCodePath } from '@shared/fileReferences'
 import { cleanModelName, joinSpec, splitSpec } from '@shared/modelSpec'
-import type { AgentEvent, AutoApprove, PermissionEvent, PermissionOption, Usage } from '@shared/types'
-import { agyTool, capText, full, other, RATE_LIMIT_RE, type RunHandle, type RunResult, type RunSpec } from '../agentRunner'
+import type { AgentEvent, PermissionEvent, PermissionOption, Usage } from '@shared/types'
+import { agyTool } from '../provider/agy'
+import { autoDecision, historyToolName, isQuestion, toolPaths } from '../provider/policy'
+import { capText, full, other, RATE_LIMIT_RE } from '../provider/stream'
+import type { RunHandle, RunResult, RunSpec } from '../provider/types'
 import { isInvalidKeyError } from '../apiKey'
 import { prepareAdapterPrompt, promptIncludesPath } from '../attachmentInline'
 import { t } from '../i18n'
 import { resolveRunModel } from '../models'
-import { isThreadHistoryToolName, threadTools } from '../threadHistoryTools'
+import { threadTools } from '../threadHistoryTools'
 import { ACP_SETUP_TIMEOUT } from './acpProcess'
 import { JsonRpcError } from './jsonrpc'
 import { agyOutcomeReader, readAgyConversationTitle, readAgyGenerationCheckpoint, readAgyLatestModel } from './agyOutcome'
@@ -28,10 +31,6 @@ type SessionPath = 'warm' | 'resume' | 'new' | 'resume-fallback-new'
 const CANCEL_TIMEOUT = 15_000
 const IMAGE_LIMIT = 5 * 1024 * 1024
 const MIME_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
-const EDIT_PERMISSIONS = new Set(['edit', 'delete', 'move', 'read', 'search', 'fetch', 'think'])
-/** Kinds that change files: under `edits` they must stay inside the project, like agy's own accept-edits. */
-const WRITE_KINDS = new Set(['edit', 'delete', 'move'])
-const PATH_KEY = /path|file|target|dest|source/i
 
 export function agyPrefixHash(system: string | null, hasThreadHistory: boolean): string {
   const prefix = JSON.stringify({ system, tools: hasThreadHistory ? threadTools : [] }, (_key, value) => {
@@ -52,84 +51,8 @@ export function normalizeAcpUsage(usage: AcpFields): Pick<Usage, 'input' | 'outp
   }
 }
 
-/** realpath of the nearest existing ancestor, so /var vs /private/var and new files compare correctly. */
-function realish(p: string): string {
-  let cur = p
-  const rest: string[] = []
-  for (;;) {
-    try {
-      return [realpathSync(cur), ...rest].join(sep)
-    } catch {
-      const up = dirname(cur)
-      if (up === cur) return p
-      rest.unshift(cur.slice(up.length + (up.endsWith(sep) ? 0 : 1)))
-      cur = up
-    }
-  }
-}
-
-/** Every file a tool call names (ACP locations + path-like raw input values). */
-export function toolPaths(tool: AcpFields | undefined): string[] {
-  const out: string[] = []
-  for (const loc of Array.isArray(tool?.locations) ? tool.locations : []) if (typeof loc?.path === 'string' && loc.path) out.push(loc.path)
-  const input = tool?.rawInput ?? tool?.args
-  if (input && typeof input === 'object') {
-    for (const [k, v] of Object.entries(input)) if (PATH_KEY.test(k) && typeof v === 'string' && v) out.push(v)
-  }
-  return out
-}
-
-export function insideProject(paths: string[], cwd: string): boolean {
-  if (!paths.length) return false
-  const root = realish(resolve(cwd))
-  return paths.every((p) => {
-    const abs = realish(isAbsolute(p) ? resolve(p) : resolve(cwd, p))
-    return abs === root || abs.startsWith(root.endsWith(sep) ? root : root + sep)
-  })
-}
-
 export class AgyAcpStartupError extends Error {}
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error)
-
-function isQuestion(tool: AcpFields | undefined): boolean {
-  return typeof tool?.toolCallId === 'string' && tool.toolCallId.startsWith('interaction_')
-}
-
-function historyToolName(tool: AcpFields | undefined): string | undefined {
-  const input = tool?.rawInput ?? tool?.args
-  if (tool?.kind === 'execute' || WRITE_KINDS.has(tool?.kind) || typeof input?.CommandLine === 'string') return undefined
-  if (input?.ServerName !== undefined) {
-    return input.ServerName === 'agentswitch' && isThreadHistoryToolName(input.ToolName) ? input.ToolName : undefined
-  }
-  // agy can send only a human-readable, namespaced title for MCP calls.
-  const titleName = typeof tool?.title === 'string' ? /^Run (mcp_[\w-]+)\??$/.exec(tool.title)?.[1] : undefined
-  if (titleName && !isThreadHistoryToolName(titleName)) return undefined
-  const name = tool?.name ?? titleName ?? tool?.title
-  return isThreadHistoryToolName(name) ? name : undefined
-}
-
-function isReadOnlyBlockedTool(tool: AcpFields | undefined): boolean {
-  const input = tool?.rawInput ?? tool?.args
-  if (WRITE_KINDS.has(tool?.kind) || tool?.kind === 'execute' || typeof input?.CommandLine === 'string') return true
-  const name = String(tool?.name ?? tool?.title ?? '')
-  return !historyToolName(tool) && /write|edit|replace|create|patch|delete|remove|move|rename|bash|shell|exec|command|terminal/i.test(name)
-}
-
-export function autoDecision(request: AcpFields, level: AutoApprove, cwd: string, mountedHistoryMcp = false, readOnly = false): 'allow' | 'ask' | 'deny' {
-  const tool = request.toolCall
-  if (isQuestion(tool)) return 'ask'
-  if (mountedHistoryMcp && historyToolName(tool)) return 'allow'
-  if (readOnly) {
-    if (isReadOnlyBlockedTool(tool)) return 'deny'
-    if (['read', 'search', 'fetch', 'think'].includes(tool?.kind)) return 'allow'
-    return 'deny'
-  }
-  if (level === 'full') return 'allow'
-  if (level === 'edits' && EDIT_PERMISSIONS.has(tool?.kind)) {
-    if (!WRITE_KINDS.has(tool.kind) || insideProject(toolPaths(tool), cwd)) return 'allow'
-  }
-  return 'ask'
-}
 
 const APPROVAL_ROLES = ['allow_once', 'allow_always', 'reject_once', 'reject_always'] as const
 const nonblank = (value: unknown): string => typeof value === 'string' ? value.trim() : ''

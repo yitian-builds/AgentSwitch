@@ -2,15 +2,17 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve } from 'node:path'
 import { cleanModelName, effortRank, joinSpec, splitSpec } from '@shared/modelSpec'
 import { readRateLimitResetAt } from '@shared/rateLimit'
-import type { AgentEvent, AutoApprove, ModelOption, ProfileId, Usage } from '@shared/types'
-import { RATE_LIMIT_RE, type RunHandle, type RunResult, type RunSpec } from '../agentRunner'
+import type { AgentEvent, ModelOption, ProfileId, Usage } from '@shared/types'
+import { kiroAutoApprove } from '../provider/policy'
+import { RATE_LIMIT_RE } from '../provider/stream'
+import type { RunHandle, RunResult, RunSpec } from '../provider/types'
 import { t } from '../i18n'
 import { kiroRedactor, kiroSecretStream, redactKiroPayload } from '../kiro'
 import { buildSpawnSpec } from '../profiles'
 import { estimateTextTokens } from '../usageDelta'
 import { resolveRunModel, updateKiroCachedModels } from '../models'
 import { ACP_SETUP_TIMEOUT } from './acpProcess'
-import { insideProject, optionValues, permissionDetail, permissionOptions, promptBlocks, toolPaths, turnEvents } from './agySession'
+import { optionValues, permissionDetail, permissionOptions, promptBlocks, turnEvents } from './agySession'
 import { JsonRpcError } from './jsonrpc'
 import { kiroAcpPool, type AcpConnection, type AcpFields } from './pool'
 import { cancelledPermission, permissions, PERMISSION_TIMEOUT, type PermissionReply } from './permissions'
@@ -139,23 +141,6 @@ export function kiroTurnEvents(emit: Emit, key?: string) {
       }
     }
   }
-}
-
-export function kiroAutoApprove(request: AcpFields, level: AutoApprove, cwd: string, readOnly = false): boolean {
-  const tool = request.toolCall
-  if (readOnly) {
-    if (tool?.kind !== 'read' && tool?.kind !== 'search') return false
-    const consent = request._meta?.kiro?.consent
-    const paths = toolPaths(tool)
-    if (typeof consent?.resource === 'string' && consent.resource) paths.push(consent.resource)
-    return !paths.length || insideProject(paths, cwd)
-  }
-  if (level === 'full') return true
-  if (level !== 'edits' || !['read', 'edit'].includes(tool?.kind)) return false
-  const consent = request._meta?.kiro?.consent
-  const paths = toolPaths(tool)
-  if (typeof consent?.resource === 'string' && consent.resource) paths.push(consent.resource)
-  return insideProject(paths, cwd)
 }
 
 const sessionParams = (cwd: string) => ({ cwd, mcpServers: [] })
