@@ -1,0 +1,211 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentEvent, ProfileConfig } from '@shared/types'
+import type { RunSpec } from '../types'
+
+const stubs = vi.hoisted(() => {
+  class CodexAppServerStartupError extends Error {}
+  return {
+    CodexAppServerStartupError,
+    acquire: vi.fn(),
+    retire: vi.fn(),
+    release: vi.fn(),
+    copyImages: vi.fn(async () => {})
+  }
+})
+
+vi.mock('../../i18n', () => ({ t: (key: string) => key }))
+vi.mock('../../apiKey', () => ({ isInvalidKeyError: () => false }))
+vi.mock('../../models', () => ({ resolveRunModel: (_cfg: unknown, _found: unknown, model: string | null) => model }))
+vi.mock('../../attachmentInline', () => ({ prepareAdapterPrompt: (s: RunSpec) => s.prompt }))
+vi.mock('../codex', () => ({
+  codexRunPolicy: (s: RunSpec) => (s.readOnly ? { sandbox: 'read-only', approval: 'never' } : { sandbox: 'workspace-write', approval: 'never' }),
+  copyCodexGeneratedImages: stubs.copyImages,
+  resolveCodexFallbackModel: () => 'gpt-default:medium'
+}))
+vi.mock('./pool', () => ({
+  CodexAppServerStartupError: stubs.CodexAppServerStartupError,
+  codexAppServerPool: { acquire: stubs.acquire, retire: stubs.retire },
+  declineRequest: (method: string) => ({ declined: method })
+}))
+
+const { runCodexAppServer, codexThreadParams } = await import('./runtime')
+
+type Listener = { notification: (method: string, params: any) => void; request: (method: string, params: any) => unknown }
+
+/** Scripted stand-in for a running `codex app-server`. */
+function fakeServer(handlers: Record<string, (params: any) => unknown> = {}) {
+  const listeners = new Map<string, Listener>()
+  let exit!: (reason: string) => void
+  const requests: { method: string; params: any }[] = []
+  const server = {
+    codexHome: '/home/.codex',
+    isAlive: true,
+    exited: new Promise<string>((resolve) => { exit = resolve }),
+    watch: vi.fn((id: string, l: Listener) => { listeners.set(id, l); return () => listeners.delete(id) }),
+    rpc: {
+      request: vi.fn(async (method: string, params: any) => {
+        requests.push({ method, params })
+        const h = handlers[method]
+        if (h) return h(params)
+        if (method === 'thread/start') return { thread: { id: 'th-1' }, model: 'gpt-x', reasoningEffort: 'high' }
+        if (method === 'thread/resume') return { thread: { id: params.threadId }, model: 'gpt-x', reasoningEffort: 'high' }
+        if (method === 'turn/start') return { turn: { id: 'turn-1', status: 'inProgress' } }
+        return {}
+      })
+    }
+  }
+  const notify = (method: string, params: any) => listeners.get('th-1')?.notification(method, { threadId: 'th-1', turnId: 'turn-1', ...params })
+  return { server, requests, notify, listeners, exit: (reason: string) => { server.isAlive = false; exit(reason) } }
+}
+
+const cfg = { id: 'codex-1', kind: 'codex', name: 'Codex', configDir: '~/.codex', extraEnv: {}, defaultModel: null } as unknown as ProfileConfig
+const spec = (extra: Partial<RunSpec> = {}): RunSpec => ({
+  cfg, model: null, prompt: 'hello', system: null, cwd: '/proj', images: [], resume: null, outDir: '/proj/out', ...extra
+})
+const flush = () => new Promise((r) => setTimeout(r, 0))
+
+describe('codex app-server runtime', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('streams a turn and reports usage, session and the final result', async () => {
+    const fake = fakeServer()
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    const events: AgentEvent[] = []
+    const run = runCodexAppServer(spec({ images: ['/tmp/a.png'] }), (e) => events.push(e), vi.fn())
+    await flush()
+
+    fake.notify('item/started', { item: { type: 'reasoning', id: 'r1', summary: [] } })
+    fake.notify('item/reasoning/summaryTextDelta', { itemId: 'r1', summaryIndex: 0, delta: 'think' })
+    fake.notify('item/completed', { item: { type: 'reasoning', id: 'r1', summary: ['think'] } })
+    fake.notify('item/agentMessage/delta', { itemId: 'm1', delta: 'Hel' })
+    fake.notify('item/agentMessage/delta', { itemId: 'm1', delta: 'lo' })
+    fake.notify('item/completed', { item: { type: 'agentMessage', id: 'm1', text: 'Hello' } })
+    fake.notify('item/completed', { item: { type: 'agentMessage', id: 'm2', text: 'Again' } })
+    fake.notify('item/completed', { item: { type: 'commandExecution', id: 'c1', command: "/bin/zsh -lc 'ls'", exitCode: 0, status: 'completed', aggregatedOutput: 'a' } })
+    fake.notify('thread/tokenUsage/updated', { tokenUsage: { last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 5 }, modelContextWindow: 1000 } })
+    fake.notify('thread/tokenUsage/updated', { tokenUsage: { last: { inputTokens: 200, cachedInputTokens: 100, outputTokens: 10 }, modelContextWindow: 1000 } })
+    fake.notify('turn/completed', { turn: { id: 'turn-1', status: 'completed', error: null } })
+
+    await expect(run.done).resolves.toEqual({ ok: true, stopped: false, text: '', sessionId: 'th-1', model: 'gpt-x:high', error: null, rateLimited: false })
+    const text = events.filter((e) => e.t === 'text').map((e) => (e as { delta: string }).delta).join('')
+    expect(text).toBe('Hello\n\nAgain')
+    expect(events).toContainEqual({ t: 'thinking', delta: 'think' })
+    expect(events).toContainEqual({ t: 'session', id: 'th-1', model: 'gpt-x:high' })
+    expect(events.find((e) => e.t === 'activity')).toMatchObject({ type: 'run', target: 'ls', status: 'done' })
+    expect(events.filter((e) => e.t === 'request_usage')).toHaveLength(2)
+    expect(events).toContainEqual({ t: 'usage', usage: { input: 160, output: 15, cacheRead: 140, cacheWrite: undefined, reasoning: 0 } })
+    expect(events).toContainEqual({ t: 'usage', usage: { context: 210, contextWindow: 1000 } })
+
+    const turnStart = fake.requests.find((r) => r.method === 'turn/start')!.params
+    expect(turnStart.input).toEqual([{ type: 'text', text: 'hello', text_elements: [] }, { type: 'localImage', path: '/tmp/a.png' }])
+    expect(fake.requests.at(-1)).toEqual({ method: 'thread/unsubscribe', params: { threadId: 'th-1' } })
+    expect(stubs.release).toHaveBeenCalledOnce()
+    expect(stubs.copyImages).toHaveBeenCalledWith('/home/.codex', 'th-1', '/proj/out', expect.any(Number), expect.any(Function))
+  })
+
+  it('resumes the previous thread', async () => {
+    const fake = fakeServer({ 'thread/resume': () => ({ thread: { id: 'th-1' }, model: 'gpt-x' }) })
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    const run = runCodexAppServer(spec({ resume: 'th-1' }), vi.fn(), vi.fn())
+    await flush()
+    fake.notify('turn/completed', { turn: { status: 'completed' } })
+    await expect(run.done).resolves.toMatchObject({ ok: true, sessionId: 'th-1' })
+    expect(fake.requests[0]).toMatchObject({ method: 'thread/resume', params: { threadId: 'th-1', cwd: '/proj', sandbox: 'workspace-write' } })
+  })
+
+  it('treats failures before the turn starts as startup errors', async () => {
+    stubs.acquire.mockRejectedValueOnce(new Error('spawn failed'))
+    await expect(runCodexAppServer(spec(), vi.fn(), vi.fn()).done).rejects.toBeInstanceOf(stubs.CodexAppServerStartupError)
+
+    const fake = fakeServer({ 'thread/resume': () => { throw new Error('no rollout found') } })
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    await expect(runCodexAppServer(spec({ resume: 'gone' }), vi.fn(), vi.fn()).done).rejects.toThrow('no rollout found')
+    expect(stubs.release).toHaveBeenCalledOnce()
+  })
+
+  it('reports a failed turn and recognises usage limits', async () => {
+    const fake = fakeServer()
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    const events: AgentEvent[] = []
+    const run = runCodexAppServer(spec(), (e) => events.push(e), vi.fn())
+    await flush()
+    fake.notify('error', { error: { message: 'Reconnecting… 1/5', codexErrorInfo: null }, willRetry: true })
+    fake.notify('error', { error: { message: 'You have reached your plan limit', codexErrorInfo: 'usageLimitExceeded' }, willRetry: false })
+    fake.notify('turn/completed', { turn: { status: 'failed', error: { message: 'You have reached your plan limit' } } })
+    await expect(run.done).resolves.toMatchObject({ ok: false, error: 'You have reached your plan limit', rateLimited: true })
+    expect(events).toContainEqual({ t: 'notice', message: 'Reconnecting… 1/5' })
+  })
+
+  it('ends the turn when the process dies', async () => {
+    const fake = fakeServer()
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    const run = runCodexAppServer(spec(), vi.fn(), vi.fn())
+    await flush()
+    fake.exit('app-server exited (code 1)')
+    await expect(run.done).resolves.toMatchObject({ ok: false, stopped: false, error: 'app-server exited (code 1)' })
+    expect(fake.requests.some((r) => r.method === 'thread/unsubscribe')).toBe(false)
+  })
+
+  it('interrupts the turn on stop and keeps the process', async () => {
+    const fake = fakeServer()
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    const run = runCodexAppServer(spec(), vi.fn(), vi.fn())
+    await flush()
+    run.kill()
+    expect(fake.requests.at(-1)).toEqual({ method: 'turn/interrupt', params: { threadId: 'th-1', turnId: 'turn-1' } })
+    fake.notify('turn/completed', { turn: { status: 'interrupted' } })
+    await expect(run.done).resolves.toMatchObject({ ok: false, stopped: true, error: null })
+    expect(stubs.retire).not.toHaveBeenCalled()
+  })
+
+  it('kills the process when a stop is not acknowledged', async () => {
+    vi.useFakeTimers()
+    try {
+      const fake = fakeServer()
+      stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+      const run = runCodexAppServer(spec(), vi.fn(), vi.fn())
+      await vi.advanceTimersByTimeAsync(0)
+      run.kill()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(stubs.retire).toHaveBeenCalledWith('codex-1', fake.server)
+      await expect(run.done).resolves.toMatchObject({ stopped: true })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('declines approval requests until the approval UI exists', async () => {
+    const fake = fakeServer()
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    const events: AgentEvent[] = []
+    const run = runCodexAppServer(spec(), (e) => events.push(e), vi.fn())
+    await flush()
+    const answer = fake.listeners.get('th-1')!.request('item/commandExecution/requestApproval', { threadId: 'th-1', command: 'rm -rf x' })
+    expect(answer).toEqual({ declined: 'item/commandExecution/requestApproval' })
+    expect(events).toContainEqual({ t: 'notice', message: 'main.codexApprovalDeclined' })
+    fake.notify('turn/completed', { turn: { status: 'completed' } })
+    await run.done
+  })
+
+  it('passes sandbox, model, effort and the history MCP as thread overrides', () => {
+    const params = codexThreadParams(spec({
+      readOnly: true,
+      model: 'gpt-y:low',
+      threadHistory: { command: 'node', args: ['srv.js', '/h.json', 't'], env: { AGENTSWITCH_HISTORY_OWNER_PID: '1' } }
+    }), '/home/.codex')
+    expect(params).toEqual({
+      cwd: '/proj',
+      sandbox: 'read-only',
+      approvalPolicy: 'never',
+      model: 'gpt-y',
+      config: {
+        model_reasoning_summary: 'detailed',
+        model_reasoning_effort: 'low',
+        'mcp_servers.agentswitch.command': 'node',
+        'mcp_servers.agentswitch.args': ['srv.js', '/h.json', 't'],
+        'mcp_servers.agentswitch.env': { AGENTSWITCH_HISTORY_OWNER_PID: '1' },
+        'mcp_servers.agentswitch.enabled': true
+      }
+    })
+  })
+})

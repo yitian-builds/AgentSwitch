@@ -6,13 +6,16 @@ import { agyAcpPool, kiroAcpPool } from '../acp/pool'
 import { agyPrintDriver } from './agy'
 import { claudePrintDriver } from './claude'
 import { codexPrintDriver } from './codex'
+import { CodexAppServerStartupError, runCodexAppServer } from './codexAppServer/runtime'
+import { codexAppServerPool } from './codexAppServer/pool'
 import { runKiroPrintAgent } from './kiro'
 import { runPrintAgent, type PrintDriver } from './printRuntime'
 import { reasonixPrintDriver } from './reasonix'
 import { NO_CAPABILITIES, type Emit, type Log, type Provider, type ProviderRuntime, type RunHandle, type RunResult, type RunSpec } from './types'
 
-const printRuntime = (driver: PrintDriver): ProviderRuntime => ({
+const printRuntime = (driver: PrintDriver, label?: string): ProviderRuntime => ({
   id: 'print',
+  label,
   capabilities: NO_CAPABILITIES,
   available: () => true,
   start: (spec, cfg, emit, onLog) => runPrintAgent(spec, cfg, emit, onLog, driver)
@@ -23,7 +26,20 @@ const printRuntime = (driver: PrintDriver): ProviderRuntime => ({
 let providers: Record<ProfileKind, Provider> | null = null
 const buildProviders = (): Record<ProfileKind, Provider> => ({
   claude: { kind: 'claude', runtimes: [printRuntime(claudePrintDriver)] },
-  codex: { kind: 'codex', runtimes: [printRuntime(codexPrintDriver)] },
+  codex: {
+    kind: 'codex',
+    runtimes: [
+      {
+        id: 'app-server',
+        capabilities: NO_CAPABILITIES,
+        // Opt-in per account; lightweight probes stay on one-shot exec.
+        available: (spec, cfg) => cfg.codexTransport === 'app-server' && !spec.ephemeralProbe && !codexAppServerPool.disabled(cfg.id),
+        start: (spec, _cfg, emit, onLog) => runCodexAppServer(spec, emit, onLog),
+        isStartupError: (error): error is Error => error instanceof CodexAppServerStartupError
+      },
+      printRuntime(codexPrintDriver, 'exec')
+    ]
+  },
   reasonix: { kind: 'reasonix', runtimes: [printRuntime(reasonixPrintDriver)] },
   gemini: {
     kind: 'gemini',
@@ -73,8 +89,15 @@ export function startProvider(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onL
   return startChain(chain, spec, cfg, emit, onLog)
 }
 
-function startChain(chain: readonly ProviderRuntime[], spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: Log): RunHandle {
+export const runtimeLabel = (runtime: ProviderRuntime): string => runtime.label ?? runtime.id
+
+/** Debug-drawer line naming the runtime that runs this turn (dim cyan, like other run headers). */
+export const runtimeLogLine = (cfg: ProfileConfig, runtime: ProviderRuntime, fallbackFrom?: ProviderRuntime): string =>
+  `\n\x1b[36m── runtime: ${cfg.kind} · ${runtimeLabel(runtime)}${fallbackFrom ? ` (fallback from ${runtimeLabel(fallbackFrom)})` : ''}\x1b[0m\n`
+
+function startChain(chain: readonly ProviderRuntime[], spec: RunSpec, cfg: ProfileConfig, emit: Emit, onLog: Log, fallbackFrom?: ProviderRuntime): RunHandle {
   const [runtime, ...rest] = chain
+  onLog(runtimeLogLine(cfg, runtime, fallbackFrom))
   const first = runtime.start(spec, cfg, emit, onLog)
   if (!rest.length || !runtime.isStartupError) return first
 
@@ -84,10 +107,15 @@ function startChain(chain: readonly ProviderRuntime[], spec: RunSpec, cfg: Profi
     if (!runtime.isStartupError!(error)) throw error
     const stoppedResult: RunResult = { ok: false, stopped: true, text: '', sessionId: spec.resume, model: spec.model, error: null, rateLimited: false }
     if (stopped) return stoppedResult
-    onLog(`[${runtime.id.toUpperCase()} startup] ${error.message}\n`)
-    emit({ t: 'notice', message: t('main.acpFallback') })
+    onLog(`[${runtimeLabel(runtime).toUpperCase()} startup] ${error.message}\n`)
+    emit({
+      t: 'notice',
+      message: runtime.id === 'acp'
+        ? t('main.acpFallback')
+        : t('main.runtimeFallback', { from: runtimeLabel(runtime), to: runtimeLabel(rest[0]) })
+    })
     if (stopped) return stoppedResult
-    active = startChain(rest, spec, cfg, emit, onLog)
+    active = startChain(rest, spec, cfg, emit, onLog, runtime)
     if (stopped) active.kill()
     return active.done
   })

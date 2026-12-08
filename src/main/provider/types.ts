@@ -84,7 +84,9 @@ export const NO_CAPABILITIES: RuntimeCapabilities = Object.freeze({ steer: false
 
 /** One way of running a turn (a persistent ACP session, a one-shot print process, …). */
 export interface ProviderRuntime {
-  readonly id: 'acp' | 'print'
+  readonly id: 'acp' | 'app-server' | 'print'
+  /** Shown in the debug log (e.g. codex's print runtime is `exec`); defaults to id. */
+  readonly label?: string
   readonly capabilities: RuntimeCapabilities
   /** Whether this runtime should be tried for the turn (e.g. transport setting, pool health). */
   available(spec: RunSpec, cfg: ProfileConfig): boolean

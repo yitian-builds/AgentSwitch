@@ -5,9 +5,13 @@ import type { RunHandle, RunResult, RunSpec } from './types'
 const stubs = vi.hoisted(() => {
   class AgyAcpStartupError extends Error {}
   class KiroAcpStartupError extends Error {}
+  class CodexAppServerStartupError extends Error {}
   return {
     AgyAcpStartupError,
     KiroAcpStartupError,
+    CodexAppServerStartupError,
+    runCodexAppServer: vi.fn(),
+    codexDisabled: vi.fn(() => false),
     runAgyAcp: vi.fn(),
     runKiroAcp: vi.fn(),
     runPrintAgent: vi.fn(),
@@ -21,6 +25,8 @@ vi.mock('../i18n', () => ({ t: (key: string) => key }))
 vi.mock('../acp/agySession', () => ({ AgyAcpStartupError: stubs.AgyAcpStartupError, runAgyAcp: stubs.runAgyAcp }))
 vi.mock('../acp/kiroSession', () => ({ KiroAcpStartupError: stubs.KiroAcpStartupError, runKiroAcp: stubs.runKiroAcp }))
 vi.mock('../acp/pool', () => ({ agyAcpPool: { disabled: stubs.agyDisabled }, kiroAcpPool: { disabled: stubs.kiroDisabled } }))
+vi.mock('./codexAppServer/runtime', () => ({ CodexAppServerStartupError: stubs.CodexAppServerStartupError, runCodexAppServer: stubs.runCodexAppServer }))
+vi.mock('./codexAppServer/pool', () => ({ codexAppServerPool: { disabled: stubs.codexDisabled } }))
 vi.mock('./printRuntime', () => ({ runPrintAgent: stubs.runPrintAgent }))
 vi.mock('./kiro', () => ({ runKiroPrintAgent: stubs.runKiroPrintAgent }))
 vi.mock('./claude', () => ({ claudePrintDriver: { name: 'claude' } }))
@@ -40,11 +46,12 @@ describe('provider registry', () => {
     vi.clearAllMocks()
     stubs.agyDisabled.mockReturnValue(false)
     stubs.kiroDisabled.mockReturnValue(false)
+    stubs.codexDisabled.mockReturnValue(false)
   })
 
   it('lists runtimes best first with print as the last resort', () => {
     expect(providerFor('claude').runtimes.map((r) => r.id)).toEqual(['print'])
-    expect(providerFor('codex').runtimes.map((r) => r.id)).toEqual(['print'])
+    expect(providerFor('codex').runtimes.map((r) => r.id)).toEqual(['app-server', 'print'])
     expect(providerFor('reasonix').runtimes.map((r) => r.id)).toEqual(['print'])
     expect(providerFor('gemini').runtimes.map((r) => r.id)).toEqual(['acp', 'print'])
     expect(providerFor('kiro').runtimes.map((r) => r.id)).toEqual(['acp', 'print'])
@@ -117,5 +124,38 @@ describe('provider registry', () => {
     fail(new stubs.KiroAcpStartupError('late'))
     await expect(run.done).resolves.toEqual({ ok: false, stopped: true, text: '', sessionId: 'r', model: 'x', error: null, rateLimited: false })
     expect(stubs.runKiroPrintAgent).not.toHaveBeenCalled()
+  })
+
+  it('keeps Codex on exec unless app-server is selected, healthy and not a probe', async () => {
+    stubs.runPrintAgent.mockReturnValue(handle(Promise.resolve(ok('exec'))))
+    const execCfg = cfg('codex', { codexTransport: 'exec' })
+    await startProvider(spec(execCfg), execCfg, vi.fn(), vi.fn()).done
+    const appCfg = cfg('codex', { codexTransport: 'app-server' })
+    await startProvider(spec(appCfg, { ephemeralProbe: true }), appCfg, vi.fn(), vi.fn()).done
+    stubs.codexDisabled.mockReturnValue(true)
+    await startProvider(spec(appCfg), appCfg, vi.fn(), vi.fn()).done
+    expect(stubs.runCodexAppServer).not.toHaveBeenCalled()
+    expect(stubs.runPrintAgent).toHaveBeenCalledTimes(3)
+  })
+
+  it('names the runtime of each turn in the debug log', async () => {
+    stubs.runCodexAppServer.mockReturnValue(handle(Promise.resolve(ok('app'))))
+    const log = vi.fn()
+    const c = cfg('codex', { codexTransport: 'app-server' })
+    await expect(startProvider(spec(c), c, vi.fn(), log).done).resolves.toMatchObject({ text: 'app' })
+    expect(log.mock.calls[0][0]).toContain('runtime: codex · app-server')
+    expect(stubs.runCodexAppServer.mock.calls[0][0].cfg).toBe(c)
+  })
+
+  it('falls back from app-server to exec and says so', async () => {
+    stubs.runCodexAppServer.mockReturnValue(handle(Promise.reject(new stubs.CodexAppServerStartupError('no thread'))))
+    stubs.runPrintAgent.mockReturnValue(handle(Promise.resolve(ok('exec'))))
+    const emit = vi.fn()
+    const log = vi.fn()
+    const c = cfg('codex', { codexTransport: 'app-server' })
+    await expect(startProvider(spec(c), c, emit, log).done).resolves.toMatchObject({ text: 'exec' })
+    expect(log).toHaveBeenCalledWith('[APP-SERVER startup] no thread\n')
+    expect(emit).toHaveBeenCalledWith({ t: 'notice', message: 'main.runtimeFallback' })
+    expect(log.mock.calls.map((c) => c[0]).join('')).toContain('runtime: codex · exec (fallback from app-server)')
   })
 })

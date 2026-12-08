@@ -30,6 +30,41 @@ function codexTopKeys(codexHome: string): Set<string> {
   return out
 }
 
+/**
+ * Sandbox and approval policy for a turn; null leaves the user's own config.toml choice in place
+ * (only with autoApprove "cli"). Shared by `codex exec` and the app-server runtime.
+ */
+export function codexRunPolicy(s: RunSpec, codexHome: string): { sandbox: 'read-only' | 'workspace-write' | 'danger-full-access' | null; approval: 'never' | null } {
+  if (s.readOnly) return { sandbox: 'read-only', approval: 'never' }
+  if (s.cfg.autoApprove === 'full') return { sandbox: 'danger-full-access', approval: 'never' }
+  const own = s.cfg.autoApprove === 'cli' ? codexTopKeys(codexHome) : new Set<string>()
+  return { sandbox: own.has('sandbox_mode') ? null : 'workspace-write', approval: own.has('approval_policy') ? null : 'never' }
+}
+
+/** Built-in image generation lands in $CODEX_HOME/generated_images/<thread>/: copy this turn's files into the project. */
+export async function copyCodexGeneratedImages(codexHome: string, session: string, outDir: string, startedAt: number, emit: Emit): Promise<void> {
+  const dir = join(codexHome, 'generated_images', session)
+  let files: string[]
+  try {
+    files = await readdir(dir)
+  } catch {
+    return
+  }
+  for (const f of files) {
+    const src = join(dir, f)
+    try {
+      if (!IMAGE_RE.test(f) || (await stat(src)).mtimeMs < startedAt - 1000) continue
+      await mkdir(outDir, { recursive: true })
+      const dst = join(outDir, basename(f))
+      await copyFile(src, dst)
+      emit({ t: 'activity', type: 'write', target: dst, status: 'done', detail: { tool: 'image_generation' } })
+      emit({ t: 'output', path: dst })
+    } catch {
+      /* ignore unreadable */
+    }
+  }
+}
+
 /** The rollout log of a codex session: sessions/YYYY/MM/DD/rollout-…-<id>.jsonl (newest days first). */
 async function codexRolloutAsync(codexHome: string, session: string): Promise<string | null> {
   const root = join(codexHome, 'sessions')
@@ -189,7 +224,6 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number): 
   let result: { ok: boolean; error: string | null } | null = null
   let textSoFar = ''
   let thoughtSoFar = ''
-  const own = s.cfg.autoApprove === 'cli' ? codexTopKeys(codexHome) : new Set<string>()
   // `exec resume` reports the session's running totals: remember where this turn starts
   let resumedRollout: string | null = null
   let totalsBefore: CodexTotals | null = null
@@ -198,12 +232,11 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number): 
   let turnStartAt = startedAt
   let turnIndex = 0
   const pendingReqs: { usage: Usage; startedAt: number; endedAt: number; turnIndex: number; rawUsage: unknown }[] = []
-  const policy =
-    s.readOnly
-      ? ['-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"']
-      : s.cfg.autoApprove === 'full'
-        ? ['-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"']
-        : [...(own.has('sandbox_mode') ? [] : ['-c', 'sandbox_mode="workspace-write"']), ...(own.has('approval_policy') ? [] : ['-c', 'approval_policy="never"'])]
+  const { sandbox, approval } = codexRunPolicy(s, codexHome)
+  const policy = [
+    ...(sandbox ? ['-c', `sandbox_mode="${sandbox}"`] : []),
+    ...(approval ? ['-c', `approval_policy="${approval}"`] : [])
+  ]
   const spec = splitSpec(s.model)
   const common = [
     '--json',
@@ -394,26 +427,7 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number): 
       // `exec --json` only reports the turn's summed usage; the session log has the last request
       const ctx = await codexContextAsync(codexHome, session)
       if (ctx) emit({ t: 'usage', usage: { context: ctx.context, contextWindow: ctx.window } })
-      const dir = join(codexHome, 'generated_images', session)
-      let files: string[]
-      try {
-        files = await readdir(dir)
-      } catch {
-        return
-      }
-      for (const f of files) {
-        const src = join(dir, f)
-        try {
-          if (!IMAGE_RE.test(f) || (await stat(src)).mtimeMs < startedAt - 1000) continue
-          await mkdir(s.outDir, { recursive: true })
-          const dst = join(s.outDir, basename(f))
-          await copyFile(src, dst)
-          emit({ t: 'activity', type: 'write', target: dst, status: 'done', detail: { tool: 'image_generation' } })
-          emit({ t: 'output', path: dst })
-        } catch {
-          /* ignore unreadable */
-        }
-      }
+      await copyCodexGeneratedImages(codexHome, session, s.outDir, startedAt, emit)
     }
   }
 }

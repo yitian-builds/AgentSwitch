@@ -353,6 +353,7 @@ const withDefaults = (p: ProfileConfig): ProfileConfig => {
     ...(getProviderCapabilities(p.kind).supportsInteractiveTransport
       ? { agyTransport: p.agyTransport === 'acp' ? ('acp' as const) : ('print' as const) }
       : {}),
+    ...(p.kind === 'codex' ? { codexTransport: p.codexTransport === 'app-server' ? ('app-server' as const) : ('exec' as const) } : {}),
     extraEnv
   }
 }
@@ -585,6 +586,8 @@ export function updateProfile(id: ProfileId, patch: Partial<ProfileConfig>): Pro
   // custom endpoint's model list may change.
   if (!getProviderCapabilities(cur.kind).supportsInteractiveTransport) delete rest.agyTransport
   else if (rest.agyTransport !== undefined && rest.agyTransport !== 'acp') rest.agyTransport = 'print'
+  if (cur.kind !== 'codex') delete rest.codexTransport
+  else if (rest.codexTransport !== undefined && rest.codexTransport !== 'app-server') rest.codexTransport = 'exec'
   delete rest.apiKey
   if (cur.kind === 'reasonix') {
     delete rest.loginCommand

@@ -70,6 +70,7 @@ import { cancelExtensionTranslation, startExtensionTranslation } from './extensi
 import { secrets } from './secrets'
 import { permissions } from './acp/permissions'
 import { agyAcpPool, kiroAcpPool } from './acp/pool'
+import { codexAppServerPool } from './provider/codexAppServer/pool'
 import { ptyModeAllowed } from './apiKey'
 import { extractLatestPtyRunOutput, isKiroAlreadyLoggedInOutput } from './kiro'
 import { capChatProcessEvent, chatEventBatchKey, createIpcBatch, isChatDelta, mergeChatDelta, mergePtyData } from './ipcBatch'
@@ -311,6 +312,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     probeCliVersion: (kind) => cliVersion(kind, true),
     retireAgyAcpOnCliUpdate: () => agyAcpPool.retireOnCliUpdate(),
     retireKiroAcpOnCliUpdate: () => kiroAcpPool.retireOnCliUpdate(),
+    retireCodexAppServerOnCliUpdate: () => codexAppServerPool.retireOnCliUpdate(),
     listProfiles: listConfigs,
     isProfileRunning: (id) => {
       const mode = ptys.sessionMode(id)
@@ -368,6 +370,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     if ((!watch.verified && !exitedSuccessfully) || !loginChanged(id, watch.before)) return
     clearProfileKeychainCache(resolveProfileDir(cfg))
     agyAcpPool.retire(id)
+    codexAppServerPool.retire(id)
     complete()
     void refreshAccountQuota(id).catch((err) => console.warn('[usage] refreshing account quota failed', err))
   }
@@ -455,6 +458,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     ptys.forget(pid, reasonix ? undefined : 'SIGKILL')
     ptys.forget(`run:${pid}`)
     if (!reasonix) agyAcpPool.retire(pid, undefined, true)
+    codexAppServerPool.retire(pid)
     if (getConfig(pid).kind === 'kiro') kiroAcpPool.retire(pid, undefined, true)
     forgetModels(pid)
     if (!reasonix) clearAccountUsageCache(pid)
@@ -537,6 +541,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       ptys.forget(id, 'SIGKILL')
       ptys.forget(`run:${id}`)
       agyAcpPool.retire(id, undefined, true)
+      codexAppServerPool.retire(id)
       if (cfg.kind === 'kiro') {
         kiroAcpPool.retire(id, undefined, true)
         if (forceRelogin) clearKiroIdentityCache(id)

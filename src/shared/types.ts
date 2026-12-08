@@ -121,6 +121,8 @@ export interface ProfileConfig {
   autoApprove: AutoApprove
   /** Gemini chat transport. Existing accounts use print mode unless opted in. */
   agyTransport?: 'print' | 'acp'
+  /** Codex chat transport: one-shot `codex exec` per turn, or a persistent `codex app-server` (opt-in). */
+  codexTransport?: 'exec' | 'app-server'
   /** Set when the account connects with an API key instead of the CLI's sign-in; fixed at creation. */
   apiKey?: ApiKeyConfig
   createdAt: number
