@@ -421,7 +421,7 @@ export function lastSpeaker(t: Thread): AgentRef | null {
 
 // ---- thread management -----------------------------------------------------------------
 
-export function newThread(init: Pick<Thread, 'projectDir' | 'participants' | 'driver'> & Partial<Pick<Thread, 'handoff' | 'messages' | 'title' | 'carriedMessageCount'>>): string {
+export function newThread(init: Pick<Thread, 'projectDir' | 'participants' | 'driver'> & Partial<Pick<Thread, 'worktreeRequest'>> & Partial<Pick<Thread, 'handoff' | 'messages' | 'title' | 'carriedMessageCount'>>): string {
   const t: Thread = { id: uid(), title: tr('chat.newThread'), workdir: init.projectDir, messages: [], activeTurn: null, pause: null, createdAt: now(), updatedAt: now(), ...init }
   set({ threads: [t, ...state.threads], activeId: t.id })
   return t.id
@@ -769,6 +769,11 @@ function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[]
     ...(doc ? { note: tr('chat.handoffSynced', { name: [input.driver, ...input.mentions].find((a) => a.profileId === doc.to)?.name ?? '' }) } : {})
   }
   const firstTurn = !threadMessages(thread).some((m) => m.role === 'user')
+  const activeWorktree = thread.worktree?.state === 'active' ? thread.worktree : null
+  const wantsWorktree = !!thread.worktreeRequest && !activeWorktree && !!input.projectDir && mode === 'chat'
+  // Moving a running chat into a worktree: its native sessions belong to the main folder, so start
+  // fresh ones there (history still goes along in the transcript), as when it leaves a worktree.
+  const sessionScope = wantsWorktree && !firstTurn ? uid() + uid() : thread.sessionScope
   const wantTitle = firstTurn && mode === 'chat' && !thread.titleLocked && !thread.imported
   const transcript = toTranscript(threadMessages(thread))
   // first message in a history preview: it becomes a real chat continuing that CLI session
@@ -780,6 +785,7 @@ function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[]
     ...(promote ? { preview: false, imported: { ...t.imported!, importedAt: now() } } : {}),
     title: firstTurn && !t.titleLocked ? titleFrom(input.text) : t.title,
     titleTurn: wantTitle ? turnId : null,
+    sessionScope,
     suggestedInput: null,
     messages: [...t.messages, user],
     ...(remaining ? { queuedMessages: remaining, queueHold: undefined } : t.queuedMessages?.length ? {} : { queueHold: undefined }),
@@ -808,7 +814,11 @@ function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[]
         mentions: input.mentions.map((m) => ({ profileId: m.profileId, model: m.model })),
         participants: input.participants,
         transcript,
-        sessionScope: thread.sessionScope,
+        sessionScope,
+        ...(wantsWorktree ? { worktree: thread.worktreeRequest } : {}),
+        ...(activeWorktree && input.projectDir
+          ? { expectWorktree: { branch: activeWorktree.branch, baseRef: activeWorktree.baseRef, baseCommit: activeWorktree.baseCommit } }
+          : {}),
         autoApprove: thread.autoApprove,
         planFirst: input.planFirst === true,
         mode,
@@ -870,6 +880,8 @@ function onEvent(e: ChatEvent) {
       const archived = new Map(e.archivedAttachments?.map(({ from, to }) => [from, to]))
       return patchThread(e.threadId, (t) => ({
         ...t, workdir: e.cwd,
+        // The main process reports the worktree on every turn it runs in one.
+        ...(e.worktree ? { worktree: e.worktree, worktreeRequest: undefined } : {}),
         ...(archived.size && { messages: t.messages.map((message) => message.role === 'user' && message.turnId === e.turnId
           ? { ...message, attachments: message.attachments.map((a) => {
               const path = a.path && archived.get(a.path)
@@ -1083,10 +1095,26 @@ function onEvent(e: ChatEvent) {
       }))
       persistNow()
       if (autoSend) void sendNextQueued(e.threadId)
+      const ended = getThread(e.threadId)
+      if (ended) nameWorktreeBranch(ended)
       if (prev && outcome) notifyTurnDone({ threadId: e.threadId, title: prev.title, outcome, background: bg })
       return
     }
   }
+}
+
+const namingBranch = new Set<string>()
+
+/** After a worktree chat's turn: give its branch the final name from the chat title (once; main decides). */
+function nameWorktreeBranch(thread: Thread): void {
+  const wt = thread.worktree
+  if (!wt || wt.state !== 'active' || wt.named || !thread.projectDir || thread.titleTurn || namingBranch.has(thread.id)) return
+  namingBranch.add(thread.id)
+  window.agentswitch.chat.worktreeNameBranch(thread.id, thread.projectDir, thread.title)
+    .then((named) => patchThread(thread.id, (t) => t.worktree?.state === 'active' && t.worktree.path === named.path
+      ? { ...t, worktree: { ...t.worktree, branch: named.branch, named: true } }
+      : t), () => {})
+    .finally(() => namingBranch.delete(thread.id))
 }
 
 const isStandaloneGitWindow = typeof window !== 'undefined'
@@ -1459,6 +1487,9 @@ export function applyThreadImport(
       sourceProjectName: src.sourceProjectName ?? item.projectName,
       // An imported archive cannot grant permissions. Keep any existing local setting on replace.
       autoApprove: existingIdx !== undefined && !makeCopy ? threads[existingIdx].autoApprove : undefined,
+      // A worktree lives on the machine that made it; keep only this machine's own on replace.
+      worktree: existingIdx !== undefined && !makeCopy ? threads[existingIdx].worktree : undefined,
+      worktreeRequest: undefined,
       driver: { profileId: mappedDriverId, model: src.driver?.model ?? null },
       participants: mappedParticipants,
       activeTurn: null,
@@ -1483,6 +1514,38 @@ export function applyThreadImport(
   const added = threads.splice(originalCount).reverse()
   set({ ...state, threads: [...added, ...threads] })
   return { added: added.length, replaced }
+}
+
+/**
+ * After a worktree is merged or discarded: the chat continues in the main working tree with fresh
+ * native sessions (theirs were tied to the worktree folder), and file links follow the artefacts
+ * the main process copied into the project.
+ */
+export function leaveThreadWorktree(threadId: string, state: 'merged' | 'discarded'): void {
+  patchThread(threadId, (t) => {
+    if (!t.worktree || t.worktree.state !== 'active') return t
+    const from = t.workdir
+    const to = t.projectDir
+    const move = (path: string): string =>
+      from && to && from !== to && (path === from || path.startsWith(from + '/')) ? to + path.slice(from.length) : path
+    const moveMessage = (message: Message): Message => {
+      if (message.role === 'user') return { ...message, attachments: message.attachments.map((a) => a.path ? { ...a, path: move(a.path) } : a) }
+      if (message.role !== 'assistant') return message
+      return {
+        ...message,
+        ...(message.outputs ? { outputs: message.outputs.map(move) } : {}),
+        ...(message.outputFiles ? { outputFiles: message.outputFiles.map((ref) => ({ ...ref, path: move(ref.path) })) } : {})
+      }
+    }
+    return {
+      ...t,
+      worktree: { ...t.worktree, state },
+      workdir: to,
+      sessionScope: uid() + uid(),
+      messages: t.messages.map(moveMessage),
+      updatedAt: now()
+    }
+  })
 }
 
 /** Reassociate an idle chat and force its next turn to start a session in the selected folder. */

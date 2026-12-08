@@ -5,7 +5,7 @@ import type { CheckpointStatus, RewindPlan } from '@shared/checkpoints'
 import type { OutputFileRef } from '@shared/chat'
 import { deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile, isPreviewableImagePath, joinPosixRelative, outputRefsForMessage, prepareOutputFilePills, resolveOutputFileCandidates } from '@shared/fileResolve'
 import { defaultContextWindowFor, getProviderCapabilities } from '@shared/providerCapabilities'
-import type { AutoApprove, ModelOption, ProfileId, ProfileState } from '@shared/types'
+import type { AutoApprove, ModelOption, ProfileId, ProfileState, RepoBranches, ThreadWorktree, ThreadWorktreeLost, ThreadWorktreeMergeMode, ThreadWorktreeMergeResult, ThreadWorktreeStatus } from '@shared/types'
 import { AnchoredPopover } from '../components/AnchoredPopover'
 import { ComposerAddMenu, insertComposerTrigger } from '../components/ComposerAddMenu'
 import { ComposerToolbar } from '../components/ComposerToolbar'
@@ -90,7 +90,7 @@ import { CacheColdBanner } from '../components/CacheColdBanner'
 import { InterruptedBanner, buildInterruptedResumePrompt, deriveInterruptedTurn } from '../components/InterruptedBanner'
 import { Markdown, MarkdownBase, OutputImage } from '../components/Markdown'
 import { TurnNavigator } from '../components/TurnNavigator'
-import { IconAlert, IconArchive, IconArrowRight, IconArrowUp, IconAt, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconEdit, IconFile, IconFolder, IconFolderTree, IconLock, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconStop, IconTerminal, IconX, Spinner } from '../components/icons'
+import { IconAlert, IconArchive, IconBranch, IconArrowRight, IconArrowUp, IconAt, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconDiff, IconEdit, IconFile, IconFolder, IconFolderTree, IconLock, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconSparkle, IconStop, IconTerminal, IconUndo, IconX, Spinner } from '../components/icons'
 import { findModel, getModelList, loadModels, useModels, useModelsVersion } from '../state/models'
 import { computeExpandedWindowForMessage } from '../lib/chatSearchUi'
 import {
@@ -106,6 +106,7 @@ import {
   editQueuedMessage,
   exportHandoff,
   isThreadBusy,
+  leaveThreadWorktree,
   lastSpeaker,
   loadHistory,
   newThread,
@@ -288,6 +289,9 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const projectLocked = !!thread && (!!thread.imported || thread.messages.some((m) => m.role === 'user'))
   const [previewRevision, refreshPreviews] = useReducer((n: number) => n + 1, 0)
   const projectDir = ctx.projectDir
+  // A chat running in its own worktree: files, Git and changes come from there, not the main checkout.
+  const activeWorktree = thread?.worktree?.state === 'active' ? thread.worktree : null
+  const workDir = activeWorktree && thread?.workdir ? thread.workdir : ctx.projectDir
   const sourceProjectDir = thread?.sourceProjectDir
   const projectExists = usePathsExist(projectDir ? [projectDir] : [], previewRevision)
   const projectMissing = !!thread && (projectDir ? projectExists[projectDir] === false : !!sourceProjectDir)
@@ -543,7 +547,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       .flatMap(({ file }) => resolveOutputFileCandidates(file, projectDir))
   }), [messages, firstVisible, projectDir, sourceProjectDir])
   const [readerOpen, setReaderOpen] = useState(false)
-  const codeEditor = useCodeEditor(projectDir, developer || readerOpen)
+  const codeEditor = useCodeEditor(workDir, developer || readerOpen)
   const openDocument = useCallback((path: string) => {
     if (!developer) setReaderOpen(true)
     codeEditor.openFile(path)
@@ -948,7 +952,11 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     const mentions = found.filter((m) => !seen.has(m.p.id) && seen.add(m.p.id)).map((m) => ref(m.p, m.model))
     const joined = [...new Set([...participants, driverP.id, ...mentions.map((m) => m.profileId)])]
     let id = thread?.id
-    if (!id) id = newThread({ ...ctx, participants: joined, driver: { profileId: driverP.id, model: driverModel } })
+    if (!id) {
+      id = newThread({ ...ctx, participants: joined, driver: { profileId: driverP.id, model: driverModel } })
+      // Each worktree chat is a deliberate choice: the next new chat starts in the main working tree.
+      if (ctx.worktreeRequest) patchDraft({ worktreeRequest: undefined })
+    }
     else if (joined.length !== participants.length) updateThread(id, { participants: joined })
     engageAutoScroll()
     return send(id, { text, attachments, quote, planFirst, driver: ref(driverP, driverModel), mentions, participants: joined, projectDir: ctx.projectDir }, confirmExternalBusy)
@@ -996,16 +1004,16 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   }
   const toggleChanges = () => setChangesVisible(!changesOpen)
   const openHistory = useCallback(() => {
-    if (!ctx.projectDir) return
-    void window.agentswitch.git.openWindow({ repoPath: ctx.projectDir, initialTab: 'history' }).catch((error) => {
+    if (!workDir) return
+    void window.agentswitch.git.openWindow({ repoPath: workDir, initialTab: 'history' }).catch((error) => {
       toast({ kind: 'error', title: t('git.failed'), desc: error instanceof Error ? error.message : String(error) })
     })
-  }, [ctx.projectDir, toast])
+  }, [workDir, toast])
   const windowActive = useWindowActive()
   const agentRunning = isThreadBusy(thread)
   const changesGateActive = windowActive && (changesOpen || (developer && codeEditor.panelActive && !editorCollapsedByWidth && fileTreeVisible))
-  const fc = useFileChanges(thread, ctx.projectDir, agentRunning, showGitTools && changesOpen, changesGateActive)
-  const git = useProjectGit(showGitTools ? ctx.projectDir : null, thread?.id ?? null, agentRunning, fc.refresh, windowActive)
+  const fc = useFileChanges(thread, workDir, agentRunning, showGitTools && changesOpen, changesGateActive)
+  const git = useProjectGit(showGitTools ? workDir : null, thread?.id ?? null, agentRunning, fc.refresh, windowActive)
   const gitTools = showGitTools && git.status ? { status: git.status, disabled: git.disabled, run: git.run } : null
   const conflictLabel = gitTools ? gitConflictLabel(gitTools.status.inProgress, gitTools.status.conflicts) : null
   const nChanged = (fc.changes?.files.length ?? 0) + (fc.changes?.more ?? 0)
@@ -1130,11 +1138,20 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             data-workbench-header-actions
             className="flex shrink-0 items-center gap-0.5 whitespace-nowrap sm:min-w-0 sm:gap-1.5"
           >
-            {visibility.gitStatus && git.status && <GitSyncBar key={ctx.projectDir} status={git.status} disabled={git.disabled}
+            {visibility.gitStatus && git.status && <GitSyncBar key={workDir} status={git.status} disabled={git.disabled}
               pending={git.pending} run={git.run} compact />}
             {developer && !changesOpen && conflictLabel && <button type="button" onClick={() => setChangesVisible(true)}
               className="as-no-drag no-drag flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium whitespace-nowrap text-danger hover:bg-danger-soft"
               title={conflictLabel}><IconAlert size={14} className="shrink-0" /><span className="hidden sm:inline">{conflictLabel}</span></button>}
+            {developer && ctx.projectDir && (activeWorktree || !thread || (!thread.imported && !thread.preview)) && (
+              <ThreadWorktreeButton key={`${thread?.id ?? 'draft'}:${ctx.projectDir}`} threadId={thread?.preview ? null : thread?.id ?? null}
+                projectDir={ctx.projectDir} worktree={activeWorktree} request={ctx.worktreeRequest} started={projectLocked}
+                onRequest={(worktreeRequest) => update({ worktreeRequest })}
+                onViewChanges={() => setChangesVisible(true)}
+                refreshKey={`${thread?.activeTurn ?? ''}:${nChanged}`}
+                title={thread?.title ?? ''} busy={isThreadBusy(thread)}
+                onAsk={(text) => void onSend(text, [], null)} />
+            )}
             {thread && !thread.preview && driverP && (
               <ThreadPermissionButton key={thread.id} threadId={thread.id} override={thread.autoApprove}
                 driver={driverP} running={isThreadBusy(thread)} />
@@ -1404,7 +1421,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           participants={participants}
           busy={isThreadBusy(thread)}
           threadId={thread?.id ?? null}
-          projectDir={ctx.projectDir}
+          projectDir={workDir}
           previewRevision={previewRevision}
           onRebindProject={onRebindProject}
           onOpenEditorFile={openDocument}
@@ -1605,7 +1622,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
               onPick={() => void pickProject()}
               onNewHere={startThread}
               gitBranch={visibility.gitStatus && git.status && (
-                <GitBranchMenu key={ctx.projectDir} dir={ctx.projectDir!} status={git.status} disabled={git.disabled} pending={git.pending}
+                <GitBranchMenu key={workDir} dir={workDir!} status={git.status} disabled={git.disabled} pending={git.pending}
                   {...gitMenu} run={git.run} onViewChanges={() => setChangesVisible(true)} onViewHistory={openHistory} />
               )}
             />
@@ -1621,7 +1638,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       <div className={`relative min-h-0 flex-1 ${effectiveEditorOnSide ? 'min-w-[380px]' : 'min-w-0'} ${editorMaximized ? 'hidden' : 'flex'} ${editorOnLeft ? 'order-1' : ''}`}>
         {chatPanel}
         {changesOpen && !editorMaximized && (
-          <ChangesPanel key={ctx.projectDir} changes={fc.changes} loading={fc.loading} readFailed={fc.readFailed} dir={ctx.projectDir}
+          <ChangesPanel key={workDir} changes={fc.changes} loading={fc.loading} readFailed={fc.readFailed} dir={workDir}
             overlay={changesOverlay}
             onRefresh={showGitTools ? git.refreshAll : fc.refresh} onClose={toggleChanges} onViewHistory={openHistory}
             onEditFile={(p) => codeEditor.openFile(p)} gitRevision={git.revision} gitTools={gitTools
@@ -1636,7 +1653,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           onSwitchToDeveloper={() => setSetting('uiMode', 'developer')}
           tabs={codeEditor.tabs}
           activeTab={codeEditor.activeTab}
-          projectDir={ctx.projectDir}
+          projectDir={workDir}
           home={info?.realHome ?? null}
           dockPosition={dockPosition}
           fileTreePosition={fileTreePosition}
@@ -1696,7 +1713,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       )}
       {developer && quickOpen && (
         <QuickOpenModal
-          projectDir={ctx.projectDir}
+          projectDir={workDir}
           onSelect={(absPath) => codeEditor.openFile(absPath)}
           onClose={() => setQuickOpen(false)}
         />
@@ -1814,6 +1831,348 @@ const threadPermissionLabels = {
   edits: 'chat.permissionEdits',
   full: 'chat.permissionFull'
 } as const
+
+function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started, onRequest, onViewChanges, refreshKey, title: chatTitle, busy, onAsk }: {
+  threadId: string | null
+  projectDir: string
+  worktree: ThreadWorktree | null
+  request: Thread['worktreeRequest']
+  /** The chat already has messages: turning the worktree on moves it from the main working tree. */
+  started: boolean
+  onRequest: (request: Thread['worktreeRequest']) => void
+  onViewChanges: () => void
+  refreshKey: string
+  /** Chat title: the default commit message. */
+  title: string
+  busy: boolean
+  /** Sends a message in this chat (used to hand conflicts to the agent). */
+  onAsk: (text: string) => void
+}) {
+  const { toast, confirm } = useAppActions()
+  const [merging, setMerging] = useState<{ mode: ThreadWorktreeMergeMode; message: string } | null>(null)
+  const [working, setWorking] = useState(false)
+  const [reload, bumpReload] = useReducer((n: number) => n + 1, 0)
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [branches, setBranches] = useState<RepoBranches | null | undefined>(undefined)
+  const [status, setStatus] = useState<ThreadWorktreeStatus | null>(null)
+  const [lost, setLost] = useState<ThreadWorktreeLost | null>(null)
+
+  useEffect(() => {
+    if (worktree) return
+    let live = true
+    window.agentswitch.chat.worktreeBranches(projectDir)
+      .then((result) => { if (live) setBranches(result) }, () => { if (live) setBranches(null) })
+    return () => { live = false }
+  }, [projectDir, worktree])
+  // A project that isn't a Git repo can't honour a leftover request (e.g. from the draft).
+  useEffect(() => {
+    if (branches === null && request) onRequest(undefined)
+  }, [branches, request, onRequest])
+  useEffect(() => {
+    if (!worktree || !threadId) return
+    let live = true
+    window.agentswitch.chat.worktreeStatus(threadId, projectDir, worktree.branch)
+      .then((result) => {
+        if (!live) return
+        setLost(result && 'lost' in result ? result : null)
+        setStatus(result && !('lost' in result) ? result : null)
+      }, () => {})
+    return () => { live = false }
+  }, [worktree, threadId, projectDir, refreshKey, open, reload])
+
+  const mergeError = (r: Exclude<ThreadWorktreeMergeResult, { ok: true }>): string => {
+    switch (r.reason) {
+      case 'conflicts': return t('wt.err.conflicts')
+      case 'nothing-to-merge': return t('wt.err.nothing')
+      case 'main-dirty': return t('wt.err.mainDirty')
+      case 'main-busy': return t('wt.err.mainBusy')
+      case 'base-not-branch': return t('wt.err.notBranch')
+      case 'worktree-busy': return t('wt.err.busy')
+      case 'base-not-checked-out': return t('wt.err.wrongBranch', { base: r.base, current: r.current ?? 'HEAD' })
+      case 'failed': return r.message
+    }
+  }
+
+  async function act(run: () => Promise<void>) {
+    if (!threadId || working) return
+    setWorking(true)
+    try {
+      await run()
+    } catch (error) {
+      toast({ kind: 'error', title: t('wt.failed'), desc: error instanceof Error ? error.message : String(error) })
+    } finally {
+      setWorking(false)
+      bumpReload()
+    }
+  }
+
+  const merge = () => act(async () => {
+    if (!worktree || !merging) return
+    const result = await window.agentswitch.chat.worktreeMerge(threadId!, projectDir, merging)
+    if (result.ok) {
+      setOpen(false)
+      setMerging(null)
+      leaveThreadWorktree(threadId!, 'merged')
+      toast({ kind: 'success', title: t('wt.merged', { base: worktree.baseRef }), desc: t('wt.backToMain') })
+      return
+    }
+    if (result.reason === 'conflicts') setMerging(null)
+    toast({ kind: 'error', title: t('wt.err.failed'), desc: mergeError(result) })
+  })
+
+  const discard = (deleteBranch: boolean) => act(async () => {
+    if (!worktree) return
+    setOpen(false)
+    if (!await confirm({
+      title: t('wt.discardTitle'),
+      message: t(deleteBranch ? 'wt.discardDeleteMsg' : 'wt.discardKeepMsg', { branch: worktree.branch }),
+      confirmLabel: t('wt.discardConfirm'),
+      destructive: true
+    })) return
+    await window.agentswitch.chat.worktreeDiscard(threadId!, projectDir, deleteBranch)
+    leaveThreadWorktree(threadId!, 'discarded')
+    toast({ kind: 'success', title: t('wt.discarded'), desc: t('wt.backToMain') })
+  })
+
+  const restore = () => act(async () => {
+    if (!worktree) return
+    const { setup } = await window.agentswitch.chat.worktreeRestore(threadId!, projectDir,
+      { branch: worktree.branch, baseRef: worktree.baseRef, baseCommit: worktree.baseCommit })
+    if (setup && !setup.ok) {
+      toast({ kind: 'warn', title: t('wt.restored'), desc: t('wt.setupFailed', {
+        command: setup.command, log: setup.logPath,
+        reason: setup.timedOut ? t('wt.setupTimeout') : t('wt.setupExit', { code: setup.exitCode ?? '?' })
+      }) })
+    } else {
+      toast({ kind: 'success', title: t('wt.restored'),
+        ...(setup && { desc: t('wt.setupOk', { command: setup.command, seconds: Math.max(1, Math.round(setup.ms / 1000)) }) }) })
+    }
+  })
+
+  const leaveLost = () => {
+    if (!threadId || busy) return
+    setOpen(false)
+    leaveThreadWorktree(threadId, 'discarded')
+  }
+
+  const askResolve = (files: string[]) => {
+    if (!worktree) return
+    setOpen(false)
+    onAsk(t('wt.resolvePrompt', { base: worktree.baseRef, files: files.map((f) => `- ${f}`).join('\n') }))
+  }
+
+  if (!worktree && !branches) return null
+  const shortBranch = worktree?.branch.replace(/^agentswitch\//, '')
+  const label = worktree ? shortBranch : t('wt.button')
+  const title = worktree ? `${t('wt.title')} · ${worktree.branch}` : request ? t('wt.toggle') : t('wt.off')
+
+  return (
+    <div className="as-no-drag no-drag shrink-0">
+      <button ref={trigger} type="button" aria-expanded={open} aria-label={title} title={title}
+        onClick={() => setOpen(!open)}
+        className={`${desktopToolbarButton} max-w-[220px] px-1.5 ${lost ? 'text-danger' : worktree || request ? 'text-accent' : 'text-ink-2'}`}>
+        {lost ? <IconAlert size={14} className="shrink-0" /> : <IconBranch size={14} className="shrink-0" />}
+        <span className="hidden min-w-0 truncate text-[13px] lg:inline">{label}</span>
+        {worktree && status && status.changedFiles > 0 && <span className="text-[12px] tabular-nums">{status.changedFiles}</span>}
+      </button>
+      {open && (
+        <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="bottom-end" className="as-popover-wide">
+          {worktree && lost ? (
+            <>
+              <WorktreeHeader label={t('wt.lost')} branch={worktree.branch} danger />
+              <p className="px-2.5 pb-2 text-[12px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">
+                {t(lost.branchExists ? 'wt.lostHint' : 'wt.lostNoBranch', { branch: worktree.branch })}
+              </p>
+              <div className={menuSepCls} />
+              {lost.branchExists && (
+                <button type="button" disabled={busy || working} className={menuItemCls()} onClick={() => void restore()}>
+                  {working ? <Spinner size={14} /> : <IconRefresh size={14} className="shrink-0 text-ink-2" />}
+                  <span className="min-w-0 flex-1 truncate">{t('wt.restore')}</span>
+                </button>
+              )}
+              <button type="button" disabled={busy || working} className={menuItemCls()} onClick={leaveLost}>
+                <IconArrowRight size={14} className="shrink-0 text-ink-2" />
+                <span className="min-w-0 flex-1 truncate">{t('wt.leaveLost')}</span>
+              </button>
+            </>
+          ) : worktree ? (
+            <>
+              <WorktreeHeader label={t('wt.title')} branch={worktree.branch}
+                meta={[t('wt.basedOn', { base: worktree.baseRef }),
+                  ...(status ? [status.changedFiles ? t('wt.files', { n: status.changedFiles }) : t('wt.clean')] : [])]}
+                sync={status && (status.ahead > 0 || status.behind > 0)
+                  ? [status.ahead > 0 && t('wt.ahead', { n: status.ahead }), status.behind > 0 && t('wt.behind', { n: status.behind })].filter(Boolean).join(' · ')
+                  : undefined} />
+              {status && status.conflicts.length > 0 && (
+                <div className="mx-1 mb-1.5 rounded-[8px] bg-danger-soft px-2.5 py-2 text-[12px] text-danger">
+                  <div className="flex items-center gap-1.5 font-medium">
+                    <IconAlert size={13} className="shrink-0" />
+                    <span className="min-w-0 truncate">{t('wt.conflicts', { n: status.conflicts.length })}</span>
+                  </div>
+                  <ul className="mt-1 space-y-0.5 ps-[19px]">
+                    {status.conflicts.slice(0, 8).map((f) => <li key={f} className="truncate font-mono text-[11.5px] select-text" title={f}>{f}</li>)}
+                  </ul>
+                </div>
+              )}
+              <div className={menuSepCls} />
+              {status && status.conflicts.length > 0 ? (
+                <>
+                  <button type="button" disabled={busy || working} className={menuItemCls()} onClick={() => askResolve(status.conflicts)}>
+                    <IconSparkle size={14} className="shrink-0 text-accent" />
+                    <span className="min-w-0 flex-1 truncate">{t('wt.askResolve')}</span>
+                  </button>
+                  <button type="button" disabled={busy || working} className={menuItemCls()}
+                    onClick={() => void act(() => window.agentswitch.chat.worktreeAbortMerge(threadId!, projectDir))}>
+                    <IconUndo size={14} className="shrink-0 text-ink-2" />
+                    <span className="min-w-0 flex-1 truncate">{t('wt.abortMerge')}</span>
+                  </button>
+                </>
+              ) : merging ? (
+                <div className="flex flex-col gap-2 px-1.5 pt-1 pb-1.5">
+                  <div className="px-1 text-[12px] font-medium text-ink">{t('wt.merge', { base: worktree.baseRef })}</div>
+                  <div role="radiogroup" aria-label={t('wt.merge', { base: worktree.baseRef })} className="grid grid-cols-2 gap-0.5 rounded-[8px] bg-fill p-0.5">
+                    {(['squash', 'merge'] as const).map((mode) => (
+                      <button key={mode} type="button" role="radio" aria-checked={merging.mode === mode}
+                        onClick={() => setMerging({ ...merging, mode })}
+                        className={`h-7 min-w-0 truncate rounded-[6px] px-2 text-[12px] whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent ${merging.mode === mode
+                          ? 'bg-elevated font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.12)]' : 'text-ink-2 hover:text-ink'}`}>
+                        {t(mode === 'squash' ? 'wt.modeSquash' : 'wt.modeMerge')}
+                      </button>
+                    ))}
+                  </div>
+                  <textarea aria-label={t('wt.message')} placeholder={t('wt.message')} rows={3}
+                    className="block w-full resize-none rounded-[8px] bg-fill px-2.5 py-1.5 text-[12.5px] leading-relaxed text-ink outline-none placeholder:text-ink-3 focus:bg-surface focus:ring-2 focus:ring-accent/40"
+                    value={merging.message} onChange={(e) => setMerging({ ...merging, message: e.target.value })} />
+                  <div className="flex justify-end gap-1.5">
+                    <button type="button" className="h-7 rounded-[6px] px-2.5 text-[12.5px] whitespace-nowrap text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink"
+                      onClick={() => setMerging(null)}>{t('wt.cancel')}</button>
+                    <button type="button" disabled={busy || working || !merging.message.trim()}
+                      className="inline-flex h-7 min-w-[64px] items-center justify-center rounded-[6px] bg-accent-solid px-3 text-[12.5px] font-medium whitespace-nowrap text-white disabled:opacity-50"
+                      onClick={() => void merge()}>{working ? <Spinner size={12} /> : t('wt.mergeConfirm')}</button>
+                  </div>
+                </div>
+              ) : (
+                <button type="button" disabled={busy || working} className={menuItemCls()}
+                  onClick={() => setMerging({ mode: 'squash', message: chatTitle })}>
+                  <IconBranch size={14} className="shrink-0 text-accent" />
+                  <span className="min-w-0 flex-1 truncate">{t('wt.merge', { base: worktree.baseRef })}</span>
+                </button>
+              )}
+              <button type="button" className={menuItemCls()} onClick={() => { setOpen(false); onViewChanges() }}>
+                <IconDiff size={14} className="shrink-0 text-ink-2" />
+                <span className="min-w-0 flex-1 truncate">{t('wt.viewChanges')}</span>
+              </button>
+              <button type="button" className={menuItemCls()} onClick={() => { setOpen(false); void window.agentswitch.sys.openPath(worktree.path) }}>
+                <IconFolder size={14} className="shrink-0 text-ink-2" />
+                <span className="min-w-0 flex-1 truncate">{t('wt.reveal')}</span>
+              </button>
+              <button type="button" className={menuItemCls()} onClick={() => {
+                setOpen(false)
+                void navigator.clipboard.writeText(worktree.path).then(() => toast({ kind: 'success', title: t('wt.copied') }), () => {})
+              }}>
+                <IconCopy size={14} className="shrink-0 text-ink-2" />
+                <span className="min-w-0 flex-1 truncate">{t('wt.copyPath')}</span>
+              </button>
+              <div className={menuSepCls} />
+              <button type="button" disabled={busy || working} className={menuItemCls(true)} onClick={() => void discard(false)}>
+                <IconArchive size={14} className="shrink-0" />
+                <span className="min-w-0 flex-1 truncate">{t('wt.discard')}</span>
+              </button>
+              <button type="button" disabled={busy || working} className={menuItemCls(true)} onClick={() => void discard(true)}>
+                <IconX size={14} className="shrink-0" />
+                <span className="min-w-0 flex-1 truncate">{t('wt.discardDelete')}</span>
+              </button>
+              <div className={menuSepCls} />
+              <WorktreeSetupField projectDir={projectDir} />
+            </>
+          ) : (
+            <>
+              {([false, true] as const).map((on) => {
+                const checked = !!request === on
+                return (
+                  <button key={String(on)} type="button" role="menuitemradio" aria-checked={checked} className={menuItemCls()}
+                    onClick={() => onRequest(on ? { baseRef: request?.baseRef ?? null } : undefined)}>
+                    {on ? <IconBranch size={14} className="shrink-0 text-ink-2" /> : <IconFolder size={14} className="shrink-0 text-ink-2" />}
+                    <span className="min-w-0 flex-1 truncate">{t(on ? 'wt.toggle' : 'wt.off')}</span>
+                    {checked && <IconCheck size={14} className="shrink-0 text-accent" />}
+                  </button>
+                )
+              })}
+              {request && branches && (
+                <label className="flex items-center gap-2 px-2.5 pt-1 pb-1.5 text-[12px] text-ink-2">
+                  <span className="shrink-0 whitespace-nowrap">{t('wt.base')}</span>
+                  <select className="h-7 min-w-0 flex-1 truncate rounded-[6px] bg-fill px-2 text-[12.5px] text-ink outline-none focus:ring-2 focus:ring-accent/40"
+                    value={request.baseRef ?? ''}
+                    onChange={(e) => onRequest({ baseRef: e.target.value || null })}>
+                    <option value="">{branches.current ? `${t('wt.currentHead')} (${branches.current})` : t('wt.currentHead')}</option>
+                    {branches.branches.filter((b) => b !== branches.current).map((b) => <option key={b} value={b}>{b}</option>)}
+                  </select>
+                </label>
+              )}
+              <p className="px-2.5 pt-0.5 pb-1.5 text-[11.5px] leading-relaxed text-ink-3">{t(started ? 'wt.moveHint' : 'wt.toggleHint')}</p>
+              {request && (
+                <>
+                  <div className={menuSepCls} />
+                  <WorktreeSetupField projectDir={projectDir} />
+                </>
+              )}
+            </>
+          )}
+        </AnchoredPopover>
+      )}
+    </div>
+  )
+}
+
+/** Popover heading: a small label, the full branch name, then compact status lines. */
+function WorktreeHeader({ label, branch, meta, sync, danger }: { label: string; branch: string; meta?: string[]; sync?: string; danger?: boolean }) {
+  return (
+    <div className="px-2.5 pt-1.5 pb-2">
+      <div className={`flex items-center gap-1.5 text-[11.5px] font-medium ${danger ? 'text-danger' : 'text-ink-3'}`}>
+        {danger ? <IconAlert size={13} className="shrink-0" /> : <IconBranch size={13} className="shrink-0" />}
+        <span className="min-w-0 truncate">{label}</span>
+      </div>
+      <div className="mt-1 truncate font-mono text-[12.5px] text-ink select-text" title={branch}>{branch}</div>
+      {meta && meta.length > 0 && <div className="mt-1 truncate text-[12px] text-ink-2 tabular-nums" title={meta.join(' · ')}>{meta.join(' · ')}</div>}
+      {sync && <div className="truncate text-[12px] text-ink-2 tabular-nums" title={sync}>{sync}</div>}
+    </div>
+  )
+}
+
+/** Per-project command run in new or rebuilt worktrees (e.g. installing dependencies). Saved on blur / Enter. */
+function WorktreeSetupField({ projectDir }: { projectDir: string }) {
+  const { toast } = useAppActions()
+  const id = useId()
+  const [saved, setSaved] = useState<string | null>(null)
+  const [value, setValue] = useState('')
+  useEffect(() => {
+    let live = true
+    setSaved(null)
+    window.agentswitch.chat.worktreeSetupGet(projectDir)
+      .then((command) => { if (live) { setSaved(command); setValue(command) } }, () => { if (live) setSaved('') })
+    return () => { live = false }
+  }, [projectDir])
+  const save = () => {
+    if (saved === null || value.trim() === saved) return
+    window.agentswitch.chat.worktreeSetupSet(projectDir, value).then((command) => {
+      setSaved(command)
+      setValue(command)
+      toast({ kind: 'success', title: t('wt.setupSaved') })
+    }, (error: unknown) => toast({ kind: 'error', title: t('wt.failed'), desc: error instanceof Error ? error.message : String(error) }))
+  }
+  return (
+    <div className="px-2.5 pt-1 pb-1.5">
+      <label htmlFor={id} className="block text-[12px] font-medium text-ink-2">{t('wt.setup')}</label>
+      <input id={id} type="text" spellCheck={false} autoComplete="off" maxLength={1000} disabled={saved === null}
+        placeholder={t('wt.setupPlaceholder')} value={value} title={value || undefined}
+        onChange={(e) => setValue(e.target.value)} onBlur={save}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); save() } }}
+        className="mt-1.5 block h-7 w-full min-w-0 rounded-[6px] bg-fill px-2 font-mono text-[12px] text-ink outline-none placeholder:font-sans placeholder:text-ink-3 focus:bg-surface focus:ring-2 focus:ring-accent/40 disabled:opacity-50" />
+      <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-3">{t('wt.setupHint')}</p>
+    </div>
+  )
+}
 
 function ThreadPermissionButton({ threadId, override, driver, running }: {
   threadId: string

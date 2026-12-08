@@ -185,6 +185,73 @@ export interface ResolvedRunAttachment {
   isImage: boolean
 }
 
+/** Chat running in its own git worktree (see docs/design/2026-12-08-thread-worktree.md). */
+export interface ThreadWorktree {
+  /** Absolute path under AgentSwitch's managed worktrees folder. */
+  path: string
+  /** `agentswitch/…` branch the chat's changes land on. */
+  branch: string
+  /** Base the worktree started from (branch name, or a commit when HEAD was detached). */
+  baseRef: string
+  /** Commit `baseRef` resolved to at creation. */
+  baseCommit: string
+  state: 'active' | 'merged' | 'discarded'
+  /** The branch has its final name (renamed from the chat title after the first turn, or kept). */
+  named?: boolean
+}
+
+/** What happened when the project's worktree setup command ran in a new or rebuilt worktree. */
+export interface WorktreeSetupResult {
+  command: string
+  ok: boolean
+  exitCode: number | null
+  timedOut: boolean
+  stopped: boolean
+  ms: number
+  /** Full output, inside the worktree's ignored `.agentswitch/` folder. */
+  logPath: string
+  /** Last lines of output (for the notice). */
+  tail: string
+}
+
+/** A chat recorded an active worktree but its folder is gone (deleted outside AgentSwitch). */
+export interface ThreadWorktreeLost {
+  lost: true
+  /** The chat's branch still exists, so the folder can be rebuilt from it. */
+  branchExists: boolean
+}
+
+export interface ThreadWorktreeStatus {
+  branch: string
+  baseRef: string
+  /** Files with uncommitted changes (including untracked). */
+  changedFiles: number
+  dirty: boolean
+  /** Commits on the worktree branch that the base doesn't have. */
+  ahead: number
+  /** Commits on the base that the worktree branch doesn't have. */
+  behind: number
+  /** A merge of the base into the worktree is in progress (left for conflict resolution). */
+  merging: boolean
+  /** Files with unresolved conflicts in the worktree. */
+  conflicts: string[]
+}
+
+export type ThreadWorktreeMergeMode = 'squash' | 'merge'
+
+export type ThreadWorktreeMergeResult =
+  | { ok: true; commit: string }
+  /** Merging the base into the worktree conflicted; the worktree is left mid-merge for the agent. */
+  | { ok: false; reason: 'conflicts'; files: string[] }
+  | { ok: false; reason: 'nothing-to-merge' | 'main-dirty' | 'main-busy' | 'base-not-branch' | 'worktree-busy' }
+  | { ok: false; reason: 'base-not-checked-out'; base: string; current: string | null }
+  | { ok: false; reason: 'failed'; message: string }
+
+export interface RepoBranches {
+  current: string | null
+  branches: string[]
+}
+
 export interface RunRequest {
   threadId: string
   turnId: string
@@ -213,6 +280,12 @@ export interface RunRequest {
   allowMissingProject?: boolean
   /** First turn of a chat the user hasn't renamed: ask the driver for a title marker. */
   wantTitle?: boolean
+  /** Create the chat's worktree before this turn if it has none (developer mode; first turn, or moving an existing chat). */
+  worktree?: { baseRef: string | null }
+  /** The chat recorded an active worktree: rebuild its folder from the branch if it went missing, never fall back silently. */
+  expectWorktree?: { branch: string; baseRef: string; baseCommit: string }
+  /** Set by the main process: the setup command ran before this turn (new or rebuilt worktree). */
+  worktreeSetup?: WorktreeSetupResult
   /** Optional quoted message snippet attached to this user turn. */
   quote?: { author: string; role: 'user' | 'assistant'; excerpt: string } | null
 }
@@ -703,7 +776,7 @@ export interface DispatchBatchMergeReport {
 }
 
 export type ChatEvent =
-  | { kind: 'turn-start'; threadId: string; turnId: string; cwd: string; archivedAttachments?: { from: string; to: string }[] }
+  | { kind: 'turn-start'; threadId: string; turnId: string; cwd: string; archivedAttachments?: { from: string; to: string }[]; worktree?: ThreadWorktree }
   | {
       kind: 'step-add'
       threadId: string
@@ -998,6 +1071,15 @@ export const IPC = {
   chatExportHandoff: 'chat:exportHandoff',
   chatDeleteThread: 'chat:deleteThread',
   chatCheckpoints: 'chat:checkpoints',
+  worktreeBranches: 'worktree:branches',
+  worktreeStatus: 'worktree:status',
+  worktreeMerge: 'worktree:merge',
+  worktreeAbortMerge: 'worktree:abortMerge',
+  worktreeDiscard: 'worktree:discard',
+  worktreeRestore: 'worktree:restore',
+  worktreeNameBranch: 'worktree:nameBranch',
+  worktreeSetupGet: 'worktree:setupGet',
+  worktreeSetupSet: 'worktree:setupSet',
   chatCheckpointAction: 'chat:checkpointAction',
   chatRewindPlan: 'chat:rewindPlan',
   chatRewind: 'chat:rewind',

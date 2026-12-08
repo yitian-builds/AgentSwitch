@@ -5,7 +5,7 @@ import { getSettings } from './settings'
 import type { Thread } from './chat'
 
 /** Settings of a conversation that hasn't been created yet (no thread selected). */
-export type DraftCtx = Pick<Thread, 'projectDir' | 'participants' | 'driver'>
+export type DraftCtx = Pick<Thread, 'projectDir' | 'participants' | 'driver' | 'worktreeRequest'>
 
 const KEY = 'agentswitch.draft.v1'
 const EMPTY: DraftCtx = { projectDir: null, participants: [], driver: { profileId: null, model: null } }

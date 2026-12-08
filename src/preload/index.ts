@@ -183,6 +183,29 @@ const api = {
     onFlushRequest: (cb: (req: ChatFlushRequest) => void): (() => void) => subscribe(IPC.chatFlushRequest, cb),
     ackFlush: (ack: ChatFlushAck): void => ipcRenderer.send(IPC.chatFlushAck, ack),
     send: (req: RunRequest): Promise<void> => ipcRenderer.invoke(IPC.chatSend, req),
+    /** Local branches to start a worktree from; null when the folder is not a Git repo. */
+    worktreeBranches: (projectDir: string): Promise<import('@shared/types').RepoBranches | null> =>
+      ipcRenderer.invoke(IPC.worktreeBranches, projectDir),
+    /** Changes in a chat's worktree; `{ lost }` when its folder is gone (pass the recorded branch); null when unavailable. */
+    worktreeStatus: (threadId: string, projectDir: string, branch?: string):
+      Promise<import('@shared/types').ThreadWorktreeStatus | import('@shared/types').ThreadWorktreeLost | null> =>
+      ipcRenderer.invoke(IPC.worktreeStatus, threadId, projectDir, branch),
+    /** Rebuilds a lost worktree folder from the chat's branch. */
+    worktreeRestore: (threadId: string, projectDir: string, recorded: { branch: string; baseRef: string; baseCommit: string }):
+      Promise<{ worktree: import('@shared/types').ThreadWorktree; setup: import('@shared/types').WorktreeSetupResult | null }> =>
+      ipcRenderer.invoke(IPC.worktreeRestore, threadId, projectDir, recorded),
+    /** Renames the worktree branch from the chat title, once (after the first turn); returns the updated worktree. */
+    worktreeNameBranch: (threadId: string, projectDir: string, title: string): Promise<import('@shared/types').ThreadWorktree> =>
+      ipcRenderer.invoke(IPC.worktreeNameBranch, threadId, projectDir, title),
+    /** The project's worktree setup command ('' when none). */
+    worktreeSetupGet: (projectDir: string): Promise<string> => ipcRenderer.invoke(IPC.worktreeSetupGet, projectDir),
+    worktreeSetupSet: (projectDir: string, command: string): Promise<string> => ipcRenderer.invoke(IPC.worktreeSetupSet, projectDir, command),
+    worktreeMerge: (threadId: string, projectDir: string, options: { mode: import('@shared/types').ThreadWorktreeMergeMode; message: string }):
+      Promise<import('@shared/types').ThreadWorktreeMergeResult> => ipcRenderer.invoke(IPC.worktreeMerge, threadId, projectDir, options),
+    worktreeAbortMerge: (threadId: string, projectDir: string): Promise<void> => ipcRenderer.invoke(IPC.worktreeAbortMerge, threadId, projectDir),
+    /** Removes the worktree; the branch is kept (with uncommitted work saved onto it) unless deleteBranch. */
+    worktreeDiscard: (threadId: string, projectDir: string, deleteBranch: boolean): Promise<void> =>
+      ipcRenderer.invoke(IPC.worktreeDiscard, threadId, projectDir, deleteBranch),
     stop: (threadId: string): Promise<void> => ipcRenderer.invoke(IPC.chatStop, threadId),
     stopStep: (threadId: string, stepId: string): Promise<boolean> => ipcRenderer.invoke(IPC.chatStopStep, threadId, stepId),
     /** Turns the main process is still running (after a window reload). */

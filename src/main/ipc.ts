@@ -113,7 +113,9 @@ function keyError(e: unknown): Error {
   return new Error(code.startsWith('apikey.') ? t(code as Parameters<typeof t>[0]) : t('apikey.noKeychain'))
 }
 import { PtyManager } from './ptyManager'
-import { Orchestrator, importSession, threadCwd } from './orchestrator'
+import { Orchestrator, importSession, threadCwd, threadWorktreesRoot } from './orchestrator'
+import { getSetupCommand, runSetupCommand, setSetupCommand } from './worktreeSetup'
+import { abortThreadWorktreeMerge, createThreadWorktree, discardThreadWorktree, mergeThreadWorktree, nameThreadWorktreeBranch, pruneOrphanThreadWorktrees, repoBranches, resolveThreadWorktree, restoreThreadWorktree, threadWorktreeLost, threadWorktreeStatus, ThreadWorktreeError } from './threadWorktree'
 import { cwdExists, historyStat, listHistory, openHistory, searchHistory, writeHandoff } from './history'
 import { deleteThreadData, trashHistorySession } from './threadDelete'
 import { clearAccountRateLimitState, clearAccountUsageCache, getAccountQuotaRateLimit, nextQuotaRateLimitExpiry, onQuotaReconcile, onUsageChange, pruneExpiredQuotaErrors, pauseAccountQuota, refreshAccountQuota, refreshUsage, setCustomPrice, syncPrices, snapshot as usageSnapshot, startUsage } from './usage'
@@ -134,7 +136,7 @@ import { constants, existsSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, sep } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
-import type { AttachmentText, FileSearchRequest, OnboardingState, RunRequest } from '@shared/types'
+import type { AttachmentText, FileSearchRequest, OnboardingState, RunRequest, WorktreeSetupResult } from '@shared/types'
 import { findOnPath, getBaseEnv, realHome, refreshRuntimePaths, shellEnvStatus } from './shellEnv'
 import { cliNodeRuntime } from './runtime'
 import { isTranscriptEntry } from '@shared/transcript'
@@ -760,6 +762,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     (event, details) => writeCrashLog(chatSaveLog, event, details))
   const chatTransport = new ChatTransport()
   let stageCleanup: ReturnType<typeof setTimeout> | undefined
+  let worktreePruneScheduled = false
   let searchSequence = 0
   ipcMain.handle(IPC.chatStoreOpen, async (_e, legacy: unknown, aliasOnly: unknown) => {
     if ((legacy !== null && typeof legacy !== 'string') || typeof aliasOnly !== 'boolean') throw new Error('bad request')
@@ -768,6 +771,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       if (typeof dir === 'string' && isAbsolute(dir) && (await stat(dir).catch(() => null))?.isDirectory()) allowRoot(dir)
     }
     clearTimeout(stageCleanup)
+    if (!worktreePruneScheduled) {
+      // Once per launch, after the chat list is known: drop clean worktrees of deleted chats (branches stay).
+      worktreePruneScheduled = true
+      const opening = opened.threads.map((thread) => thread.id)
+      setTimeout(() => {
+        // Read the list when pruning so chats created since launch count as live.
+        void chatStore.listSummaries()
+          .then((current) => pruneOrphanThreadWorktrees(threadWorktreesRoot(), new Set([...opening, ...current.threads.map((thread) => thread.id)])))
+          .catch(() => {})
+      }, 60_000).unref()
+    }
     // Give Local Storage migration a chance to merge any queued attachments before cleanup.
     if (opened.hasBackup || legacy === null) {
       stageCleanup = setTimeout(() => {
@@ -829,7 +843,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   ipcMain.on(IPC.chatStoreFlush, (e, session: unknown, revision: unknown, changes: unknown) => {
     e.returnValue = chatStore.flushDetailed(session, revision, changes)
   })
-  ipcMain.handle(IPC.chatSend, (_e, req: RunRequest) => {
+  ipcMain.handle(IPC.chatSend, async (_e, req: RunRequest) => {
     if (shutdown.sendsPaused()) throw new Error(t('main.busy'))
     if (!req || typeof req.threadId !== 'string' || typeof req.turnId !== 'string' || typeof req.text !== 'string') throw new Error('bad request')
     const attachments = Array.isArray(req.attachments) ? req.attachments.flatMap((a) => {
@@ -845,10 +859,37 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       }]
     }) : []
     for (const { path } of attachments) allowFile(path)
+    const sanitizedProjectDir = typeof req.projectDir === 'string' ? req.projectDir : null
+    const sanitizedMode = req.mode === 'handoff' ? 'handoff' as const : 'chat' as const
+
+    // A chat that recorded a worktree whose folder is gone: rebuild it from the branch rather than
+    // quietly running the agent in the main working tree.
+    const expected = req.expectWorktree && typeof req.expectWorktree === 'object' ? req.expectWorktree : null
+    let worktreeSetup: WorktreeSetupResult | null = null
+    if (expected && sanitizedProjectDir && !orchestrator.hasActiveTurn(req.threadId))
+      worktreeSetup = await ensureThreadWorktree(req.threadId, sanitizedProjectDir, expected)
+
+    // A chat set to run in its own worktree (new, or moved from the main working tree): create it before anything is recorded.
+    if (!expected && req.worktree && typeof req.worktree === 'object' && sanitizedProjectDir && sanitizedMode === 'chat'
+      && !orchestrator.hasActiveTurn(req.threadId) && !resolveThreadWorktree(threadWorktreesRoot(), req.threadId, sanitizedProjectDir)) {
+      const rawBase = (req.worktree as { baseRef?: unknown }).baseRef
+      try {
+        const created = await createThreadWorktree({
+          root: threadWorktreesRoot(), threadId: req.threadId, projectDir: sanitizedProjectDir, title: req.text.slice(0, 200),
+          baseRef: typeof rawBase === 'string' ? rawBase.slice(0, 250) : null
+        })
+        allowRoot(created.path)
+      } catch (error) {
+        throw new Error(t('main.worktreeFailed', { error: worktreeErrorText(error) }))
+      }
+      worktreeSetup = await runThreadWorktreeSetup(req.threadId, sanitizedProjectDir)
+    }
+    if (worktreeSetup?.stopped) throw new Error(t('main.worktreeSetupStopped'))
+
     return orchestrator.start({
       threadId: req.threadId,
       turnId: req.turnId,
-      projectDir: typeof req.projectDir === 'string' ? req.projectDir : null,
+      projectDir: sanitizedProjectDir,
       text: req.text,
       attachments,
       driver: { profileId: assertId(req.driver?.profileId), model: req.driver?.model || null },
@@ -857,7 +898,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       transcript: Array.isArray(req.transcript) ? req.transcript.filter(isTranscriptEntry) : [],
       sessionScope: typeof req.sessionScope === 'string' ? req.sessionScope : undefined,
       planFirst: req.planFirst === true,
-      mode: req.mode === 'handoff' ? 'handoff' : 'chat',
+      mode: sanitizedMode,
       handoffTo: hasProfile(req.handoffTo) ? req.handoffTo : undefined,
       handoffDoc: typeof req.handoffDoc === 'string' && isAbsolute(req.handoffDoc) ? req.handoffDoc : null,
       allowMissingProject: req.allowMissingProject === true,
@@ -875,8 +916,67 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
               author: req.quote.author.trim().slice(0, 80),
               excerpt: req.quote.excerpt.trim().slice(0, 1200)
             }
-          : null
+          : null,
+      ...(worktreeSetup && { worktreeSetup })
     })
+  })
+  ipcMain.handle(IPC.worktreeBranches, async (_e, projectDir: unknown) =>
+    typeof projectDir === 'string' && isAbsolute(projectDir) ? repoBranches(projectDir) : null)
+  ipcMain.handle(IPC.worktreeStatus, async (_e, threadId: unknown, projectDir: unknown, branch: unknown) => {
+    if (typeof threadId !== 'string' || typeof projectDir !== 'string' || !isAbsolute(projectDir)) return null
+    const lost = await threadWorktreeLost(threadWorktreesRoot(), threadId, projectDir, branch).catch(() => null)
+    if (lost) return lost
+    return threadWorktreeStatus(threadWorktreesRoot(), threadId, projectDir).catch(() => null)
+  })
+  const worktreeArgs = (threadId: unknown, projectDir: unknown): { threadId: string; projectDir: string } => {
+    if (typeof threadId !== 'string' || typeof projectDir !== 'string' || !isAbsolute(projectDir)) throw new Error('bad request')
+    // Never move files under a running agent (or a running setup command).
+    if (orchestrator.hasActiveTurn(threadId) || setupRuns.has(threadId)) throw new Error(t('main.busy'))
+    return { threadId, projectDir }
+  }
+  ipcMain.handle(IPC.worktreeMerge, async (_e, threadId: unknown, projectDir: unknown, options: unknown) => {
+    const args = worktreeArgs(threadId, projectDir)
+    const o = (options && typeof options === 'object' ? options : {}) as { mode?: unknown; message?: unknown }
+    return mergeThreadWorktree(threadWorktreesRoot(), args.threadId, args.projectDir, {
+      mode: o.mode === 'merge' ? 'merge' : 'squash',
+      message: typeof o.message === 'string' ? o.message : null
+    })
+  })
+  ipcMain.handle(IPC.worktreeAbortMerge, async (_e, threadId: unknown, projectDir: unknown) => {
+    const args = worktreeArgs(threadId, projectDir)
+    await abortThreadWorktreeMerge(threadWorktreesRoot(), args.threadId, args.projectDir)
+  })
+  ipcMain.handle(IPC.worktreeRestore, async (_e, threadId: unknown, projectDir: unknown, recorded: unknown) => {
+    const args = worktreeArgs(threadId, projectDir)
+    const r = (recorded && typeof recorded === 'object' ? recorded : {}) as Partial<Record<'branch' | 'baseRef' | 'baseCommit', unknown>>
+    try {
+      const restored = await restoreThreadWorktree({
+        root: threadWorktreesRoot(), threadId: args.threadId, projectDir: args.projectDir,
+        branch: typeof r.branch === 'string' ? r.branch : '',
+        baseRef: typeof r.baseRef === 'string' ? r.baseRef : '',
+        baseCommit: typeof r.baseCommit === 'string' ? r.baseCommit : ''
+      })
+      allowRoot(restored.path)
+      const setup = await runThreadWorktreeSetup(args.threadId, args.projectDir)
+      return { worktree: restored, setup }
+    } catch (error) {
+      throw new Error(worktreeErrorText(error))
+    }
+  })
+  ipcMain.handle(IPC.worktreeNameBranch, async (_e, threadId: unknown, projectDir: unknown, title: unknown) => {
+    const args = worktreeArgs(threadId, projectDir)
+    if (typeof title !== 'string') throw new Error('bad request')
+    return nameThreadWorktreeBranch(threadWorktreesRoot(), args.threadId, args.projectDir, title.slice(0, 200))
+  })
+  ipcMain.handle(IPC.worktreeSetupGet, (_e, projectDir: unknown) =>
+    typeof projectDir === 'string' ? getSetupCommand(setupIO, projectDir) : '')
+  ipcMain.handle(IPC.worktreeSetupSet, (_e, projectDir: unknown, command: unknown) => {
+    if (typeof projectDir !== 'string' || typeof command !== 'string') throw new Error('bad request')
+    return setSetupCommand(setupIO, projectDir, command)
+  })
+  ipcMain.handle(IPC.worktreeDiscard, async (_e, threadId: unknown, projectDir: unknown, deleteBranch: unknown) => {
+    const args = worktreeArgs(threadId, projectDir)
+    await discardThreadWorktree(threadWorktreesRoot(), args.threadId, args.projectDir, { deleteBranch: deleteBranch === true })
   })
   ipcMain.handle(IPC.chatExportHandoff, (_e, threadId: unknown, turnId: unknown, projectDir: unknown, markdown: unknown) => {
     if (typeof threadId !== 'string' || typeof turnId !== 'string' || typeof markdown !== 'string') throw new Error('bad request')
@@ -1037,7 +1137,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   ipcMain.handle(IPC.chatCanSteer, (_e, threadId: unknown) => typeof threadId === 'string' && orchestrator.canSteer(threadId))
   ipcMain.handle(IPC.chatSteer, (_e, threadId: unknown, text: unknown) =>
     typeof threadId === 'string' && typeof text === 'string' && text.length <= 100_000 ? orchestrator.steer(threadId, text) : false)
-  ipcMain.handle(IPC.chatStop, (_e, threadId: unknown) => typeof threadId === 'string' && orchestrator.stop(threadId))
+  ipcMain.handle(IPC.chatStop, (_e, threadId: unknown) => {
+    if (typeof threadId !== 'string') return false
+    setupRuns.get(threadId)?.abort()
+    return orchestrator.stop(threadId)
+  })
   ipcMain.handle(IPC.chatStopStep, (_e, threadId: unknown, stepId: unknown) =>
     typeof threadId === 'string' && typeof stepId === 'string' ? orchestrator.stopStep(threadId, stepId) : false)
   ipcMain.handle(IPC.chatResume, (_e, threadId: unknown, turnId: unknown, action: unknown) => {
@@ -1435,4 +1539,56 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   })
 
   return { ptys, orchestrator, editorWatcher, workspaceWatcher, broadcastAll: broadcast }
+}
+
+const setupIO = { read: readSettings, write: writeSettings }
+/** Setup commands in flight, by chat: Stop aborts them, merge/discard wait for them. */
+const setupRuns = new Map<string, AbortController>()
+
+/** Runs the project's setup command in the chat's (new or rebuilt) worktree; null when none is set. */
+async function runThreadWorktreeSetup(threadId: string, projectDir: string): Promise<WorktreeSetupResult | null> {
+  const command = getSetupCommand(setupIO, projectDir)
+  const cwd = command ? resolveThreadWorktree(threadWorktreesRoot(), threadId, projectDir) : null
+  if (!command || !cwd || setupRuns.has(threadId)) return null
+  const controller = new AbortController()
+  setupRuns.set(threadId, controller)
+  try {
+    return await runSetupCommand({ command, cwd, env: getBaseEnv(), signal: controller.signal })
+  } finally {
+    setupRuns.delete(threadId)
+  }
+}
+
+/**
+ * Rebuilds a chat's recorded worktree if its folder is gone (then runs the setup command);
+ * throws instead of letting the turn fall back to the main tree.
+ */
+async function ensureThreadWorktree(threadId: string, projectDir: string, recorded: { branch?: unknown; baseRef?: unknown; baseCommit?: unknown }): Promise<WorktreeSetupResult | null> {
+  if (resolveThreadWorktree(threadWorktreesRoot(), threadId, projectDir)) return null
+  try {
+    const restored = await restoreThreadWorktree({
+      root: threadWorktreesRoot(), threadId, projectDir,
+      branch: typeof recorded.branch === 'string' ? recorded.branch : '',
+      baseRef: typeof recorded.baseRef === 'string' ? recorded.baseRef : '',
+      baseCommit: typeof recorded.baseCommit === 'string' ? recorded.baseCommit : ''
+    })
+    allowRoot(restored.path)
+  } catch (error) {
+    throw new Error(t('main.worktreeLost', { error: worktreeErrorText(error) }))
+  }
+  return runThreadWorktreeSetup(threadId, projectDir)
+}
+
+function worktreeErrorText(error: unknown): string {
+  if (error instanceof ThreadWorktreeError) {
+    const key = ({
+      'not-git-repo': 'main.worktreeNotRepo',
+      'bad-base-ref': 'main.worktreeBadBase',
+      'branch-exists': 'main.worktreeBranchExists',
+      'branch-missing': 'main.worktreeBranchMissing',
+      'already-exists': 'main.worktreeFolderBlocked'
+    } as const)[error.code as 'not-git-repo' | 'bad-base-ref' | 'branch-exists' | 'branch-missing' | 'already-exists']
+    if (key) return t(key)
+  }
+  return error instanceof Error ? error.message : String(error)
 }
