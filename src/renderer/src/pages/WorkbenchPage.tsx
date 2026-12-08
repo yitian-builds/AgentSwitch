@@ -2806,8 +2806,36 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
   )
 }
 
+/** Polls whether the running turn takes extra input (Codex app-server / Claude stream-json). */
+function useCanSteer(threadId: string, active: boolean): boolean {
+  const [can, setCan] = useState(false)
+  useEffect(() => {
+    if (!active) { setCan(false); return }
+    let live = true
+    const check = () => void window.agentswitch.chat.canSteer(threadId).then((v) => { if (live) setCan(v) }, () => { if (live) setCan(false) })
+    check()
+    const timer = setInterval(check, 1500)
+    return () => { live = false; clearInterval(timer) }
+  }, [threadId, active])
+  return can
+}
+
 function QueuedMessages({ thread, confirmBusy }: { thread: Thread; confirmBusy: () => Promise<boolean> }) {
   const [edit, setEdit] = useState<{ id: string; text: string } | null>(null)
+  const [steering, setSteering] = useState<string | null>(null)
+  const { toast } = useAppActions()
+  const canSteer = useCanSteer(thread.id, !!thread.activeTurn && !thread.pause)
+  const steer = async (id: string, text: string) => {
+    setSteering(id)
+    try {
+      if (await window.agentswitch.chat.steer(thread.id, text)) removeQueuedMessage(thread.id, id)
+      else toast({ kind: 'warn', title: t('wb.queueSteerFailed') })
+    } catch {
+      toast({ kind: 'warn', title: t('wb.queueSteerFailed') })
+    } finally {
+      setSteering(null)
+    }
+  }
   const action = 'rounded-md px-2 py-1 text-ink-2 hover:bg-fill hover:text-ink disabled:opacity-50'
   return (
     <section aria-label={t('wb.queueHeading')} className="mb-2 rounded-xl bg-surface px-3 py-2 text-[13px] text-ink ring-1 ring-[var(--ring)]">
@@ -2859,6 +2887,10 @@ function QueuedMessages({ thread, confirmBusy }: { thread: Thread; confirmBusy: 
               ) : (
                 <div className="flex min-w-0 items-center gap-1 py-0.5">
                   <span className="flex-1 truncate px-1" title={summary}>{summary}</span>
+                  {canSteer && !message.attachments.length && message.text.trim() && (
+                    <button className={action + ' text-accent'} title={t('wb.queueSteerHint')} disabled={steering !== null}
+                      onClick={() => void steer(message.id, message.text)}>{t('wb.queueSteer')}</button>
+                  )}
                   <button className={action} onClick={() => setEdit({ id: message.id, text: message.text })}>{t('wb.queueEdit')}</button>
                   <button className={action} onClick={() => removeQueuedMessage(thread.id, message.id)}>{t('common.remove')}</button>
                 </div>

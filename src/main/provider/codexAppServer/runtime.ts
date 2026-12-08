@@ -30,6 +30,7 @@ export { CodexAppServerStartupError }
  */
 
 const SETUP_TIMEOUT_MS = 60_000
+const STEER_TIMEOUT_MS = 10_000
 /** A stop the server has not acknowledged by then kills the process. */
 const INTERRUPT_GRACE_MS = 5_000
 
@@ -475,9 +476,24 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
     }
   }
 
+  const canSteer = (): boolean => !!server?.isAlive && !!threadId && !!turnId && !stopped && !settled
+  const steer = async (text: string): Promise<boolean> => {
+    if (!canSteer() || !text.trim()) return false
+    try {
+      await server!.rpc.request('turn/steer', { threadId, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }] }, STEER_TIMEOUT_MS)
+      log('[app-server] steered the running turn\n')
+      return true
+    } catch (e) {
+      log(`[app-server steer] ${String(e)}\n`)
+      return false
+    }
+  }
+
   const done = run()
   return {
     done,
+    canSteer,
+    steer,
     kill: (force = false) => {
       stopped = true
       cancelTurnApprovals(approvalTurn)

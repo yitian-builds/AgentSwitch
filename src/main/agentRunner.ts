@@ -53,5 +53,5 @@ export function runAgent(spec: RunSpec, emit: Emit, rawOnLog: (text: string) => 
   const handle = startProvider(spec, cfg, wrapped, onLog)
   if (!watchdog) return handle
   void handle.done.then(watchdog.dispose, watchdog.dispose)
-  return { done: handle.done, kill: (force) => { watchdog.dispose(); handle.kill(force) } }
+  return { ...handle, kill: (force) => { watchdog.dispose(); handle.kill(force) } }
 }

@@ -187,6 +187,8 @@ const api = {
     active: (): Promise<{ threadId: string; turnId: string; running: string[]; pauseReason: string | null }[]> => ipcRenderer.invoke(IPC.chatActive),
     permissionReply: (requestId: string, optionId: string | null): Promise<boolean> => ipcRenderer.invoke(IPC.chatPermissionReply, requestId, optionId),
     pendingPermissions: (): Promise<PendingPermissionEntry[]> => ipcRenderer.invoke(IPC.chatPendingPermissions),
+    canSteer: (threadId: string): Promise<boolean> => ipcRenderer.invoke(IPC.chatCanSteer, threadId),
+    steer: (threadId: string, text: string): Promise<boolean> => ipcRenderer.invoke(IPC.chatSteer, threadId, text),
     resume: (threadId: string, turnId: string, action: 'retry' | 'skip' | 'stop'): Promise<void> =>
       ipcRenderer.invoke(IPC.chatResume, threadId, turnId, action),
     onEvent: (cb: (e: ChatEvent) => void) => subscribe(IPC.chatEvent, cb),

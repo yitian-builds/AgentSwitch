@@ -965,6 +965,8 @@ export const IPC = {
   chatActive: 'chat:active',
   chatPermissionReply: 'chat:permissionReply',
   chatPendingPermissions: 'chat:pendingPermissions',
+  chatCanSteer: 'chat:canSteer',
+  chatSteer: 'chat:steer',
   chatResume: 'chat:resume',
   chatEvent: 'chat:event',
   chatExportHandoff: 'chat:exportHandoff',

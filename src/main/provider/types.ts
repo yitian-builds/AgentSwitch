@@ -52,6 +52,10 @@ export interface RunResult {
 export interface RunHandle {
   done: Promise<RunResult>
   kill: (force?: boolean) => void
+  /** Whether the running turn accepts extra user input right now (see `steer`). */
+  canSteer?: () => boolean
+  /** Adds user input to the running turn; resolves false when it was not accepted. */
+  steer?: (text: string) => Promise<boolean>
 }
 
 /** Line-oriented parser for one CLI's NDJSON stream (print runtimes). */

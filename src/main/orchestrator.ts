@@ -735,6 +735,29 @@ export class Orchestrator {
     return false
   }
 
+  /** The running step that can take extra user input right now (only when exactly one step runs). */
+  private steerTarget(threadId: string): { turn: Turn; stepId: string; handle: RunHandle } | null {
+    const turn = this.turns.get(threadId)
+    if (!turn || turn.ending || turn.stopped || turn.running.size !== 1) return null
+    const [[stepId, entry]] = [...turn.running]
+    if (turn.stoppedSteps.has(stepId) || !entry.handle?.canSteer?.() || !entry.handle.steer) return null
+    return { turn, stepId, handle: entry.handle }
+  }
+
+  canSteer(threadId: string): boolean {
+    return !!this.steerTarget(threadId)
+  }
+
+  /** Sends text into the running turn (Codex turn/steer, Claude stream-json). False: not accepted. */
+  async steer(threadId: string, text: string): Promise<boolean> {
+    const target = this.steerTarget(threadId)
+    if (!target || !text.trim()) return false
+    if (!await target.handle.steer!(text)) return false
+    const { turn, stepId } = target
+    this.emit({ kind: 'agent', threadId: turn.req.threadId, turnId: turn.req.turnId, stepId, event: { t: 'notice', message: t('chat.steered', { text: text.length > 500 ? `${text.slice(0, 500)}…` : text }) } })
+    return true
+  }
+
   stop(threadId: string, force = false): void {
     const turn = this.turns.get(threadId)
     if (!turn) return

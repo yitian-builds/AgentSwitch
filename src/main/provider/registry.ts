@@ -47,7 +47,7 @@ const buildProviders = (): Record<ProfileKind, Provider> => ({
     runtimes: [
       {
         id: 'app-server',
-        capabilities: NO_CAPABILITIES,
+        capabilities: { steer: true, interrupt: false, setAutoApprove: false },
         // Opt-in per account; lightweight probes stay on one-shot exec.
         available: (spec, cfg) => cfg.codexTransport === 'app-server' && !spec.ephemeralProbe && !codexAppServerPool.disabled(cfg.id),
         start: (spec, _cfg, emit, onLog) => runCodexAppServer(spec, emit, onLog),
@@ -135,5 +135,10 @@ function startChain(chain: readonly ProviderRuntime[], spec: RunSpec, cfg: Profi
     if (stopped) active.kill()
     return active.done
   })
-  return { done, kill: (force) => { stopped = true; active.kill(force) } }
+  return {
+    done,
+    kill: (force) => { stopped = true; active.kill(force) },
+    canSteer: () => !stopped && !!active.canSteer?.(),
+    steer: (text) => (stopped || !active.steer ? Promise.resolve(false) : active.steer(text))
+  }
 }

@@ -242,6 +242,34 @@ describe('codex app-server runtime', () => {
     await run.done
   })
 
+  it('steers the running turn with turn/steer, only while it runs', async () => {
+    const fake = fakeServer()
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    const run = runCodexAppServer(spec(), () => {}, vi.fn())
+    await flush()
+    await flush()
+    expect(run.canSteer!()).toBe(true)
+    await expect(run.steer!('also add tests')).resolves.toBe(true)
+    expect(fake.requests.find((r) => r.method === 'turn/steer')?.params).toEqual({
+      threadId: 'th-1', expectedTurnId: 'turn-1', input: [{ type: 'text', text: 'also add tests', text_elements: [] }]
+    })
+    fake.notify('turn/completed', { turn: { status: 'completed' } })
+    await run.done
+    expect(run.canSteer!()).toBe(false)
+    await expect(run.steer!('too late')).resolves.toBe(false)
+  })
+
+  it('reports a rejected steer (e.g. the turn just ended on the server)', async () => {
+    const fake = fakeServer({ 'turn/steer': () => { throw new Error('no active turn') } })
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    const run = runCodexAppServer(spec(), () => {}, vi.fn())
+    await flush()
+    await flush()
+    await expect(run.steer!('x')).resolves.toBe(false)
+    fake.notify('turn/completed', { turn: { status: 'completed' } })
+    await run.done
+  })
+
   describe('keeping threads loaded', () => {
     let dir: string
     let rollout: string

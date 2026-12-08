@@ -1029,6 +1029,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   ipcMain.handle(IPC.chatPermissionReply, (_e, requestId: unknown, optionId: unknown) =>
     typeof requestId === 'string' && (typeof optionId === 'string' || optionId === null) && permissions.reply(requestId, optionId, 'user'))
   ipcMain.handle(IPC.chatPendingPermissions, () => permissions.pending())
+  ipcMain.handle(IPC.chatCanSteer, (_e, threadId: unknown) => typeof threadId === 'string' && orchestrator.canSteer(threadId))
+  ipcMain.handle(IPC.chatSteer, (_e, threadId: unknown, text: unknown) =>
+    typeof threadId === 'string' && typeof text === 'string' && text.length <= 100_000 ? orchestrator.steer(threadId, text) : false)
   ipcMain.handle(IPC.chatStop, (_e, threadId: unknown) => typeof threadId === 'string' && orchestrator.stop(threadId))
   ipcMain.handle(IPC.chatStopStep, (_e, threadId: unknown, stepId: unknown) =>
     typeof threadId === 'string' && typeof stepId === 'string' ? orchestrator.stopStep(threadId, stepId) : false)

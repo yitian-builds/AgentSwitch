@@ -64,7 +64,7 @@ describe('provider registry', () => {
     expect(providerFor('kiro').runtimes.map((r) => r.id)).toEqual(['acp', 'print'])
     for (const kind of ['claude', 'codex', 'reasonix', 'gemini', 'kiro'] as const)
       for (const runtime of providerFor(kind).runtimes)
-        expect(runtime.capabilities).toEqual({ steer: false, interrupt: false, setAutoApprove: false })
+        expect(runtime.capabilities).toEqual({ steer: kind === 'codex' && runtime.id === 'app-server', interrupt: false, setAutoApprove: false })
   })
 
   it('runs print-only providers through their own driver', async () => {
@@ -189,5 +189,28 @@ describe('provider registry', () => {
     const log2 = vi.fn()
     await expect(startProvider(spec(c), c, vi.fn(), log2).done).resolves.toMatchObject({ text: 'print' })
     expect(log2.mock.calls.map((x) => x[0]).join('')).toContain('runtime: claude · print (fallback from stream-json)')
+  })
+
+  it('forwards steering to whichever runtime is running the turn', async () => {
+    const c = cfg('codex', { codexTransport: 'app-server' })
+    const steer = vi.fn(async () => true)
+    stubs.runCodexAppServer.mockReturnValueOnce({ ...handle(new Promise(() => {})), canSteer: () => true, steer })
+    const run = startProvider(spec(c), c, vi.fn(), vi.fn())
+    expect(run.canSteer!()).toBe(true)
+    await expect(run.steer!('hi')).resolves.toBe(true)
+    expect(steer).toHaveBeenCalledWith('hi')
+    run.kill()
+    expect(run.canSteer!()).toBe(false)
+    await expect(run.steer!('late')).resolves.toBe(false)
+  })
+
+  it('cannot steer an exec turn after app-server failed to start', async () => {
+    const c = cfg('codex', { codexTransport: 'app-server' })
+    stubs.runCodexAppServer.mockReturnValueOnce(handle(Promise.reject(new stubs.CodexAppServerStartupError('x'))))
+    stubs.runPrintAgent.mockReturnValueOnce(handle(new Promise(() => {})))
+    const run = startProvider(spec(c), c, vi.fn(), vi.fn())
+    await new Promise((r) => setTimeout(r, 0))
+    expect(run.canSteer!()).toBe(false)
+    await expect(run.steer!('x')).resolves.toBe(false)
   })
 })
