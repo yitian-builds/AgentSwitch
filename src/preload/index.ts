@@ -350,7 +350,7 @@ const api = {
   git: {
     /** Changed files of a project folder (read-only git status / diff). */
     changes: (dir: string, split = false): Promise<FileChanges> => ipcRenderer.invoke(IPC.gitChanges, dir, split),
-    status: (dir: string): Promise<GitResult<GitStatus>> => ipcRenderer.invoke(IPC.gitStatus, dir),
+    status: (dir: string, fresh = false): Promise<GitResult<GitStatus>> => ipcRenderer.invoke(IPC.gitStatus, dir, fresh),
     log: (dir: string, limit?: number): Promise<GitResult<{ commits: GitCommit[] }>> => ipcRenderer.invoke(IPC.gitLog, dir, limit),
     graph: (dir: string, options?: number | GitGraphOptions): Promise<GitResult<GitGraphData>> => ipcRenderer.invoke(IPC.gitGraph, dir, options),
     commitDetail: (dir: string, hash: string, metadataOnly = false): Promise<GitResult<{ commit: GitCommitDetail }>> => ipcRenderer.invoke(IPC.gitCommitDetail, dir, hash, metadataOnly),
@@ -365,6 +365,8 @@ const api = {
     mutate: (dir: string, op: GitMutation, _threadId?: string | null): Promise<GitMutationResult> => ipcRenderer.invoke(IPC.gitMutate, dir, op),
     openWindow: (req: GitOpenWindowRequest | string, initialTab?: GitWindowInitialTab): Promise<GitOpenWindowResult> =>
       ipcRenderer.invoke(IPC.gitOpenWindow, typeof req === 'string' ? { repoPath: req, initialTab } : req),
+    /** Watches this window's open repo for Git changes made outside the app; null stops watching. */
+    watchRepo: (dir: string | null): Promise<void> => ipcRenderer.invoke(IPC.gitWatchRepo, dir),
     onRepoChanged: (cb: (event: GitRepoChangedEvent) => void) => subscribe(IPC.gitRepoChanged, cb),
     onWindowNavigate: (cb: (event: GitWindowNavigateEvent) => void) => subscribe(IPC.gitWindowNavigate, cb)
   },

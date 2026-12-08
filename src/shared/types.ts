@@ -1068,6 +1068,7 @@ export const IPC = {
   gitMutate: 'git:mutate',
   gitOpenWindow: 'git:open-window',
   gitRepoChanged: 'git:repo-changed',
+  gitWatchRepo: 'git:watch-repo',
   gitWindowNavigate: 'git:window-navigate',
   ptyData: 'pty:data',
   ptyExit: 'pty:exit',

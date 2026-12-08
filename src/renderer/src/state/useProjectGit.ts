@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import type { GitMutation, GitMutationResult, GitStatus } from '@shared/types'
 import { useAppActions } from './AppContext'
 import { t } from './i18n'
-import { getSettings } from './settings'
-import { markProjectDirty, normalizeProjectId } from './workspaceIoGate'
+import { getSettings, useSettings } from './settings'
+import { markProjectDirty, normalizeProjectId, useWindowFocused } from './workspaceIoGate'
 
 export type RunGit = (op: GitMutation, options?: { errorToast?: boolean }) => Promise<GitMutationResult>
 export type ProjectGitTools = { status: Extract<GitStatus, { repo: true }>; disabled: boolean; run: RunGit }
@@ -101,63 +101,80 @@ export function useProjectGit(
   const [pullConflict, setPullConflict] = useState<{ dir: string; files: string[] } | null>(null)
   const [revision, setRevision] = useState(0)
   const request = useRef(0)
-  const pendingRefresh = useRef(false)
-  const status = dir && snapshot?.dir === dir && snapshot.status.repo ? snapshot.status : null
+  const pendingRefresh = useRef<string | null>(null)
+  const { showGitTools } = useSettings()
+  const target = forceEnable || showGitTools ? dir : null
+  const focused = useWindowFocused()
+  const status = target && snapshot?.dir === target && snapshot.status.repo ? snapshot.status : null
   const repoPath = status?.repoPath ?? dir
   const pending = useGitPending(repoPath)
   const isEnabled = () => forceEnable || getSettings().showGitTools
 
-  const refresh = useCallback(() => {
+  const readStatus = useCallback((fresh: boolean) => {
     const id = ++request.current
-    if (!dir || !(forceEnable || getSettings().showGitTools)) return setSnapshot(null)
-    pendingRefresh.current = false
-    void window.agentswitch.git.status(dir).then((result) => {
+    if (!target) return setSnapshot(null)
+    void window.agentswitch.git.status(target, fresh).then((result) => {
       if (id !== request.current) return
-      if (result.ok) setSnapshot({ dir, status: result })
+      if (result.ok) setSnapshot({ dir: target, status: result })
       else toast({ kind: 'error', title: t(result.code ? errorTitles[result.code] : 'git.failed'), desc: result.error })
     }).catch((error) => {
       if (id === request.current) toast({ kind: 'error', title: t('git.failed'), desc: String(error) })
     })
-  }, [dir, forceEnable, toast])
+  }, [target, toast])
+  const refresh = useCallback(() => readStatus(false), [readStatus])
+
+  useEffect(() => {
+    if (!target) return
+    const { watchRepo } = window.agentswitch.git
+    // Window teardown can interrupt IPC. The main process also releases the subscription on destruction.
+    void watchRepo(target).catch(() => {})
+    return () => {
+      void watchRepo(null).catch(() => {})
+    }
+  }, [target])
+
+  const refreshAll = (fresh = false) => {
+    pendingRefresh.current = null
+    readStatus(fresh)
+    refreshFiles()
+  }
+  const current = useRef({ dir, target, threadId, repoPath, active, refreshAll })
+  current.current = { dir, target, threadId, repoPath, active, refreshAll }
+
+  const previousRefreshInputs = useRef({ focused, active, target, agentRunning })
+  const wasBlurred = useRef(false)
+  // Let the visibility effect below consume the refocus when both changes arrive together.
+  useEffect(() => {
+    const previous = previousRefreshInputs.current
+    previousRefreshInputs.current = { focused, active, target, agentRunning }
+    if (previous.focused && !focused) wasBlurred.current = true
+    const refocused = focused && wasBlurred.current
+    if (refocused) wasBlurred.current = false
+    const agentStopped = previous.agentRunning && !agentRunning
+    if (!target || (!refocused && !agentStopped)) return
+    if (refocused) setRevision((value) => value + 1)
+    const willLoadOnActivation = !previous.active || previous.target !== target
+    if (!active || (willLoadOnActivation && refocused)) {
+      pendingRefresh.current = target
+    } else if (refocused) {
+      current.current.refreshAll(true)
+    } else if (!willLoadOnActivation) {
+      refresh()
+    }
+  }, [focused, active, target, agentRunning, refresh])
 
   useEffect(() => {
     setPullConflict(null)
-    if (!dir) {
-      setSnapshot(null)
-      pendingRefresh.current = false
-      return
-    }
-    if (!active) {
-      pendingRefresh.current = true
-      request.current++
-      return
-    }
-    refresh()
+    if (pendingRefresh.current !== target) pendingRefresh.current = null
+    if (!target) setSnapshot(null)
+    if (!target || !active) return
+    // A deferred repo event or refocus needs both the status and the working-copy changes.
+    if (pendingRefresh.current === target) current.current.refreshAll(true)
+    else refresh()
     return () => {
       request.current++
     }
-  }, [dir, active, refresh])
-
-  const wasRunning = useRef(agentRunning)
-  useEffect(() => {
-    if (wasRunning.current && !agentRunning) {
-      if (active) refresh()
-      else pendingRefresh.current = true
-    }
-    wasRunning.current = agentRunning
-  }, [agentRunning, active, refresh])
-
-  // Flush any deferred refresh once the window becomes active again.
-  useEffect(() => {
-    if (active && dir && pendingRefresh.current) refresh()
-  }, [active, dir, refresh])
-
-  const refreshAll = () => {
-    refresh()
-    refreshFiles()
-  }
-  const current = useRef({ dir, threadId, repoPath, active, refreshAll })
-  current.current = { dir, threadId, repoPath, active, refreshAll }
+  }, [target, active, refresh])
 
   // Listen to cross-window `git:repo-changed` broadcasts so actions performed in the standalone
   // Git window immediately refresh the main window's branch badge, uncommitted counts, and file tree.
@@ -166,14 +183,14 @@ export function useProjectGit(
     if (typeof onRepoChanged !== 'function') return
     return onRepoChanged((event) => {
       const ctx = current.current
-      if (!ctx.dir || !matchesRepoChangedPath(event.repoPath, ctx.dir, ctx.repoPath)) return
-      markProjectDirty(ctx.dir)
+      if (!ctx.target || !matchesRepoChangedPath(event.repoPath, ctx.target, ctx.repoPath)) return
+      markProjectDirty(ctx.target)
       if (ctx.repoPath && pendingByDir.has(ctx.repoPath)) return
       setRevision((value) => value + 1)
       if (ctx.active) {
         ctx.refreshAll()
       } else {
-        pendingRefresh.current = true
+        pendingRefresh.current = ctx.target
       }
     })
   }, [])
@@ -213,12 +230,14 @@ export function useProjectGit(
       pendingByDir.delete(repoPath)
       notifyPending()
       if (current.current.repoPath === repoPath || current.current.dir === dir) {
-        current.current.refreshAll()
+        const ctx = current.current
+        if (ctx.target && ctx.active) ctx.refreshAll()
+        else pendingRefresh.current = ctx.target
         setRevision((value) => value + 1)
       }
     }
   }
 
-  return { status, disabled: pending !== null, pending, run, refresh, refreshAll, revision,
+  return { status, disabled: pending !== null, pending, run, refresh, refreshAll: () => refreshAll(), revision,
     pullConflict: pullConflict?.dir === dir ? pullConflict : null, dismissPullConflict: () => setPullConflict(null) }
 }

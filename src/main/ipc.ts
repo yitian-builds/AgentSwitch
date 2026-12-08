@@ -131,7 +131,8 @@ import { clearAccountRateLimitState, clearAccountUsageCache, getAccountQuotaRate
 import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from './requestLog'
 import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind, setKiroModelsListener } from './models'
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
-import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags, redactGitSecrets } from './gitOps'
+import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags, invalidateGitStatus, redactGitSecrets } from './gitOps'
+import { GitMetaWatcher } from './gitMetaWatcher'
 import { broadcastGitRepoChanged, gitWindowManager } from './gitWindowManager'
 import { windowZoomController } from './windowZoom'
 import { invalidateFileIndex, searchProjectFiles, setFileSearchCacheStore } from './fileSearch'
@@ -731,7 +732,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     workspaceSearcher.cancel()
   })
   ipcMain.handle(IPC.gitChanges, (_e, dir: unknown, split: unknown) => gitChanges(dir, split === true))
-  ipcMain.handle(IPC.gitStatus, (_e, dir: unknown) => gitStatus(dir, true))
+  ipcMain.handle(IPC.gitStatus, (_e, dir: unknown, fresh: unknown) => gitStatus(dir, fresh !== true))
   ipcMain.handle(IPC.gitLog, (_e, dir: unknown, limit?: unknown) => gitLog(dir, limit))
   ipcMain.handle(IPC.gitGraph, (_e, dir: unknown, options?: unknown) => gitGraph(dir, options))
   ipcMain.handle(IPC.gitCommitDetail, (_e, dir: unknown, hash: unknown, metadataOnly: unknown) => gitCommitDetail(dir, hash, metadataOnly === true))
@@ -744,16 +745,36 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   ipcMain.handle(IPC.gitCommandLog, (_e, dir?: unknown) => gitCommandLog(dir))
   ipcMain.handle(IPC.gitCommandLogClear, () => clearGitCommandLog())
   ipcMain.handle(IPC.gitOpenWindow, (_e, req: unknown) => gitWindowManager.openWindow(req))
+  // Git operations done outside the app (terminal, IDE) only show up through metadata watching.
+  const gitMetaWatcher = new GitMetaWatcher((root) => {
+    invalidateGitStatus(root)
+    invalidateFileIndex(root)
+    broadcastGitRepoChanged(root)
+  })
+  const notifyInternalGitWrite = (root: string) => {
+    gitMetaWatcher.noteInternalWrite(root)
+    invalidateFileIndex(root)
+    broadcastGitRepoChanged(root)
+  }
+  const gitMetaOwners = new Set<number>()
+  ipcMain.handle(IPC.gitWatchRepo, (e, dir: unknown) => {
+    const owner = e.sender.id
+    if (!gitMetaOwners.has(owner)) {
+      gitMetaOwners.add(owner)
+      e.sender.once('destroyed', () => {
+        gitMetaOwners.delete(owner)
+        gitMetaWatcher.unwatch(owner)
+      })
+    }
+    return gitMetaWatcher.watch(owner, typeof dir === 'string' && dir ? dir : null)
+  })
   ipcMain.handle(IPC.gitMutate, async (_e, dir: unknown, op: unknown) => {
     let repoRoot: string | undefined
     const result = await gitMutate(dir, op, (root) => {
       repoRoot = root
       return orchestrator.checkpoints.isRestoring(root)
     }, t('git.checkpointBusy'))
-    if (repoRoot) {
-      invalidateFileIndex(repoRoot)
-      broadcastGitRepoChanged(repoRoot)
-    }
+    if (repoRoot) notifyInternalGitWrite(repoRoot)
     return result
   })
   /** Closes a drawer tab: kills the process (if any) and drops its scrollback. */

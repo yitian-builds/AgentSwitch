@@ -343,6 +343,13 @@ export async function gitStatus(dir: unknown, cached = false): Promise<GitResult
   }
 }
 
+/** Drops the short-lived status cache after Git metadata changed outside the app. */
+export function invalidateGitStatus(root: string): void {
+  if (writes.has(root)) return
+  statusCache.delete(root)
+  statusRequests.delete(root)
+}
+
 async function readRepositoryStatus(root: string): Promise<RepositoryStatus> {
   const [branch, upstream, status, stashCount] = await Promise.all([
     currentBranch(root),
