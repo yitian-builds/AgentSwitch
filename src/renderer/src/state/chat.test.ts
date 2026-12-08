@@ -296,6 +296,24 @@ describe('chat rewind, archive, and quote', () => {
     expect(rewind.message).toMatchObject({ text, attachments: [{ ...staged, path: archive }] })
   })
 
+  it('sends the chat permission override with the next turn and clears it when following the account', async () => {
+    await open()
+    await send('inherit')
+    expect(api.send.mock.lastCall![0].autoApprove).toBeUndefined()
+    finish()
+
+    chat.setThreadAutoApprove(fixture.id, 'full')
+    expect(chat.getThread(fixture.id)?.autoApprove).toBe('full')
+    await send('override')
+    expect(api.send.mock.lastCall![0].autoApprove).toBe('full')
+    finish()
+
+    chat.setThreadAutoApprove(fixture.id, null)
+    expect(chat.getThread(fixture.id)?.autoApprove).toBeUndefined()
+    await send('back')
+    expect(api.send.mock.lastCall![0].autoApprove).toBeUndefined()
+  })
+
   it('validates before rewinding, preserves thread on backend failure, and truncates + returns original message on success', async () => {
     await open()
     const quote = { messageId: 'q1', role: 'assistant' as const, author: 'Claude', excerpt: 'quoted answer' }
@@ -516,10 +534,10 @@ describe('chat transfer import and project rebind', () => {
     finish()
   })
 
-  it('applies imported threads with source project metadata and supports replace vs duplicate modes', async () => {
-    await open(fixture)
+  it('applies imported threads and keeps permission overrides local in replace and duplicate modes', async () => {
+    await open({ ...fixture, autoApprove: 'cli' })
     const item = {
-      thread: { ...fixture, title: 'From A', projectDir: '/machine-b/App', workdir: null, updatedAt: 99 },
+      thread: { ...fixture, title: 'From A', projectDir: '/machine-b/App', workdir: null, updatedAt: 99, autoApprove: 'full' as const },
       projectName: 'App',
       sourceProjectDir: '/machine-a/App',
       driverKind: 'claude' as const
@@ -527,8 +545,6 @@ describe('chat transfer import and project rebind', () => {
     const profiles = [{ id: 'test', kind: 'claude' as const, status: 'idle' }]
     const dup = chat.applyThreadImport([item], profiles, 'duplicate')
     expect(dup).toEqual({ added: 1, replaced: 0 })
-    const copy = chat.useChat
-    expect(copy).toBeTypeOf('function')
     const added = chat.getThread(fixture.id)
     expect(added?.title).toBe('Test')
 
@@ -536,9 +552,12 @@ describe('chat transfer import and project rebind', () => {
     expect(rep).toEqual({ added: 0, replaced: 1 })
     const replaced = chat.getThread(fixture.id)!
     expect(replaced.title).toBe('From A')
+    expect(replaced.autoApprove).toBe('cli')
     expect(replaced.projectDir).toBe('/machine-b/App')
     expect(replaced.sourceProjectDir).toBe('/machine-a/App')
     expect(replaced.sourceProjectName).toBe('App')
+    chat.applyThreadImport([{ ...item, thread: { ...item.thread, id: 'new-import' } }], profiles, 'replace')
+    expect(chat.getThread('new-import')?.autoApprove).toBeUndefined()
   })
 
   it('tracks parallel batch metadata, attaches batch-merge reports, and forwards stopStep', async () => {

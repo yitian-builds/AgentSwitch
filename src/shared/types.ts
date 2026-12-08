@@ -203,6 +203,8 @@ export interface RunRequest {
   planFirst?: boolean
   /** 'handoff': the driver only writes a handoff document (saved to .agentswitch/handoffs/). */
   mode?: 'chat' | 'handoff'
+  /** Thread permission override captured when the turn starts. */
+  autoApprove?: AutoApprove
   /** Handoff target account (mode 'handoff'). */
   handoffTo?: ProfileId
   /** Handoff document to inject for accounts that have no session in this thread yet. */

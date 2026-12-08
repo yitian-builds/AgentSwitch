@@ -1,3 +1,4 @@
+import type { AutoApprove } from '@shared/types'
 import { t } from './i18n'
 import { getConfig } from './profiles'
 import { createStartupWatchdog } from './startupWatchdog'
@@ -26,8 +27,9 @@ export { kiroAdapter } from './provider/kiro'
 export { codexDefaultModel, readCodexConfig } from './models'
 
 /** Sends CLI diagnostics to the debug drawer. */
-export function runAgent(spec: RunSpec, emit: Emit, rawOnLog: (text: string) => void): RunHandle {
-  const cfg = getConfig(spec.cfg.id)
+export function runAgent(spec: RunSpec, emit: Emit, rawOnLog: (text: string) => void, autoApprove?: AutoApprove): RunHandle {
+  const profile = getConfig(spec.cfg.id)
+  const cfg = autoApprove === undefined ? profile : { ...profile, autoApprove }
   let others = 0
   // A silent engine is usually blocked on one MCP server (e.g. npx fetching a package): say so.
   const watchdog = spec.ephemeralProbe ? null : createStartupWatchdog({
@@ -50,7 +52,8 @@ export function runAgent(spec: RunSpec, emit: Emit, rawOnLog: (text: string) => 
     }
     emit(e)
   }
-  const handle = startProvider(spec, cfg, wrapped, onLog)
+  const resolvedSpec = autoApprove === undefined ? spec : { ...spec, cfg: { ...spec.cfg, autoApprove } }
+  const handle = startProvider(resolvedSpec, cfg, wrapped, onLog)
   if (!watchdog) return handle
   void handle.done.then(watchdog.dispose, watchdog.dispose)
   return { ...handle, kill: (force) => { watchdog.dispose(); handle.kill(force) } }

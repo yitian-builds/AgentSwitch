@@ -1,10 +1,11 @@
+import { isPermissionModeSupported, resolvePermissionMode } from '@shared/providerCapabilities'
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type SetStateAction } from 'react'
 import { readCodeEditorSelection } from '../lib/editorSelectionBridge'
 import type { CheckpointStatus, RewindPlan } from '@shared/checkpoints'
 import type { OutputFileRef } from '@shared/chat'
 import { deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile, isPreviewableImagePath, joinPosixRelative, outputRefsForMessage, prepareOutputFilePills, resolveOutputFileCandidates } from '@shared/fileResolve'
 import { defaultContextWindowFor, getProviderCapabilities } from '@shared/providerCapabilities'
-import type { ModelOption, ProfileId, ProfileState } from '@shared/types'
+import type { AutoApprove, ModelOption, ProfileId, ProfileState } from '@shared/types'
 import { AnchoredPopover } from '../components/AnchoredPopover'
 import { ComposerAddMenu, insertComposerTrigger } from '../components/ComposerAddMenu'
 import { ComposerToolbar } from '../components/ComposerToolbar'
@@ -26,7 +27,7 @@ import {
   EDITOR_PANEL_DEFAULT_H, EDITOR_PANEL_RESET_RATIO, EDITOR_TREE_DEFAULT_W, setEditorDockPosition,
   shouldAutoCollapseSidebar, TRAFFIC_LIGHT_SAFE_LEFT_PX, type EditorDockPosition, type EditorFileTreePosition
 } from '../lib/editorLayout'
-import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, accountBadge, btnPrimary, btnSecondary, desktopToolbarButton, inputCls, menuItemCls, menuSepCls, isReady, isSignedIn, popover } from '../lib/ui'
+import { ENGINE_TONE, EXT_CAPABILITY_TONE, KIND_META, accountBadge, btnPrimary, btnSecondary, desktopToolbarButton, contextMenuWidth, inputCls, menuItemCls, menuSepCls, isReady, isSignedIn, popover } from '../lib/ui'
 import { defaultHint, effectiveModel, modelLabel, resolveSpec, withEffort } from '../lib/models'
 import { KindAvatar, Modal, ModalBody, ModalFooter, ProfileAvatar } from '../components/common'
 import { AttachmentViewer } from '../components/AttachmentViewer'
@@ -89,11 +90,12 @@ import { CacheColdBanner } from '../components/CacheColdBanner'
 import { InterruptedBanner, buildInterruptedResumePrompt, deriveInterruptedTurn } from '../components/InterruptedBanner'
 import { Markdown, MarkdownBase, OutputImage } from '../components/Markdown'
 import { TurnNavigator } from '../components/TurnNavigator'
-import { IconAlert, IconArchive, IconArrowRight, IconArrowUp, IconAt, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconEdit, IconFile, IconFolder, IconFolderTree, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconStop, IconTerminal, IconX, Spinner } from '../components/icons'
+import { IconAlert, IconArchive, IconArrowRight, IconArrowUp, IconAt, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconEdit, IconFile, IconFolder, IconFolderTree, IconLock, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconStop, IconTerminal, IconX, Spinner } from '../components/icons'
 import { findModel, getModelList, loadModels, useModels, useModelsVersion } from '../state/models'
 import { computeExpandedWindowForMessage } from '../lib/chatSearchUi'
 import {
   activeThread,
+  setThreadAutoApprove,
   clearPendingMessageJump,
   clearQueuedMessages,
   clearSuggestion,
@@ -1133,6 +1135,10 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             {developer && !changesOpen && conflictLabel && <button type="button" onClick={() => setChangesVisible(true)}
               className="as-no-drag no-drag flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium whitespace-nowrap text-danger hover:bg-danger-soft"
               title={conflictLabel}><IconAlert size={14} className="shrink-0" /><span className="hidden sm:inline">{conflictLabel}</span></button>}
+            {thread && !thread.preview && driverP && (
+              <ThreadPermissionButton key={thread.id} threadId={thread.id} override={thread.autoApprove}
+                driver={driverP} running={isThreadBusy(thread)} />
+            )}
             <ParticipantsButton participants={participants} driverId={driverP?.id ?? null} onChange={(ids) => update({ participants: ids })} />
             {visibility.debugTerminal && <DebugTerminalButton />}
             {developer && (
@@ -1802,6 +1808,68 @@ function RewindDialog({
 }
 
 // ---- header: participants ---------------------------------------------------------------
+
+const threadPermissionLabels = {
+  cli: 'chat.permissionCli',
+  edits: 'chat.permissionEdits',
+  full: 'chat.permissionFull'
+} as const
+
+function ThreadPermissionButton({ threadId, override, driver, running }: {
+  threadId: string
+  override?: AutoApprove
+  driver: ProfileState
+  running: boolean
+}) {
+  const { confirm } = useAppActions()
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const effective = resolvePermissionMode(
+    driver.kind,
+    override && isPermissionModeSupported(driver.kind, override) ? override : driver.autoApprove
+  )
+  const label = t(threadPermissionLabels[effective])
+  const choices = [null, 'cli', 'edits', 'full'] as const
+
+  async function select(mode: AutoApprove | null) {
+    setOpen(false)
+    if ((mode ?? undefined) === override) return
+    const enablesFull = mode === 'full' || (mode === null && effective !== 'full' && driver.autoApprove === 'full')
+    if (enablesFull && !await confirm({
+      title: t('chat.permissionFull'), message: t('chat.permissionFullConfirm'), confirmLabel: t('chat.permissionFull'), destructive: true
+    })) return
+    setThreadAutoApprove(threadId, mode)
+  }
+
+  return (
+    <div className="as-no-drag no-drag shrink-0">
+      <button ref={trigger} type="button" aria-expanded={open}
+        aria-label={`${t('chat.permissionMode')} · ${label}`}
+        title={`${t('chat.permissionMode')} · ${label}`}
+        onClick={() => setOpen(!open)}
+        className={`${desktopToolbarButton} px-1.5 ${effective === 'full' ? 'text-warn' : ''}`}>
+        <IconLock size={14} />
+        <span className="hidden lg:inline">{label}</span>
+      </button>
+      {open && (
+        <AnchoredPopover anchor={trigger} onClose={() => setOpen(false)} placement="bottom-end" className={contextMenuWidth}>
+          <div className="px-2.5 py-1.5 text-[12px] text-ink-2">{t('chat.permissionMode')} · {label}</div>
+          {choices.map((mode) => {
+            const checked = (mode ?? undefined) === override
+            return (
+              <button key={mode ?? 'inherit'} type="button" aria-pressed={checked}
+                className={menuItemCls(mode === 'full')} onClick={() => void select(mode)}>
+                <span className="flex-1 text-start">{t(mode ? threadPermissionLabels[mode] : 'chat.permissionInherit')}</span>
+                {checked && <IconCheck size={14} />}
+              </button>
+            )
+          })}
+          {running && <div className="px-2.5 py-1.5 text-[12px] text-ink-3">{t('chat.permissionNextTurn')}</div>}
+        </AnchoredPopover>
+      )}
+    </div>
+  )
+}
 
 function ParticipantsButton({ participants, driverId, onChange }: { participants: ProfileId[]; driverId: ProfileId | null; onChange: (ids: ProfileId[]) => void }) {
   const { navigate } = useAppActions()
