@@ -8,6 +8,7 @@ import { isAutoApprove } from './autoApprove'
 import { isAbsolute, join } from 'node:path'
 import { storedThread, type ChatChanges, type ChatIndex, type ChatSaveResult, type ChatSearchHit, type ChatSearchRequest, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread, type ThreadWorktree } from '@shared/chat'
 import { sanitizeReviewNotes } from '@shared/reviewNotes'
+import { parseStoredPullRequest } from './pullRequest'
 
 const INDEX = 'index.json'
 const BACKUP = 'legacy-localstorage-backup.json'
@@ -103,6 +104,13 @@ function parseMessage(message: Message | null): Message {
       createdAt: Number.isFinite(message.createdAt) ? message.createdAt : 0
     }
   }
+  if (message?.role === 'system' && message.kind === 'pull-request' && typeof message.id === 'string') {
+    return {
+      role: 'system', id: message.id, turnId: '', kind: 'pull-request',
+      pullRequest: parseStoredPullRequest(message.pullRequest),
+      createdAt: Number.isFinite(message.createdAt) ? message.createdAt : 0
+    }
+  }
   throw new Error('Invalid chat message')
 }
 
@@ -127,8 +135,9 @@ export function parseThreadWorktree(value: unknown): ThreadWorktree | undefined 
 
 export function parseThread(value: unknown): StoredThread {
   if (!hasChatFields(value)) throw new Error('Invalid chat')
-  const { sourceProjectDir, sourceProjectName, worktree: rawWorktree, ...t } = value as StoredThread
+  const { sourceProjectDir, sourceProjectName, worktree: rawWorktree, pullRequest: rawPullRequest, ...t } = value as StoredThread
   const worktree = parseThreadWorktree(rawWorktree)
+  const pullRequest = parseStoredPullRequest(rawPullRequest)
   return storedThread({
     ...t,
     messages: t.messages.map(parseMessage),
@@ -143,6 +152,7 @@ export function parseThread(value: unknown): StoredThread {
     ...(typeof sourceProjectName === 'string' || sourceProjectName === null ? { sourceProjectName } : {}),
     workdir: typeof t.workdir === 'string' ? t.workdir : null,
     ...(worktree ? { worktree } : {}),
+    ...(pullRequest ? { pullRequest } : {}),
     ...(t.worktreeRequest && typeof t.worktreeRequest === 'object'
       ? { worktreeRequest: { baseRef: typeof t.worktreeRequest.baseRef === 'string' ? t.worktreeRequest.baseRef : null } }
       : { worktreeRequest: undefined }),

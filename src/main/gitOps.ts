@@ -108,6 +108,11 @@ function recordGit(cwd: string, args: string[], started: number, exitCode: numbe
   nextCommand = (nextCommand + 1) % logCapacity
 }
 
+/** Share the Git drawer with related CLI operations without logging their environment. */
+export function recordGitHubCommand(cwd: string, args: string[], started: number, exitCode: number | null, ok: boolean, stdout: Buffer, stderr: Buffer) {
+  recordGit(cwd, ['gh', ...args], started, exitCode, ok, stdout, stderr)
+}
+
 const gitRepoKey = (path: string) => createHash('sha256').update(path).digest('hex')
 
 export async function gitCommandLog(dir?: unknown): Promise<GitCommandLogEntry[]> {

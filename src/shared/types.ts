@@ -930,6 +930,51 @@ export interface ActiveProcEntry {
   commandHint: string
 }
 
+export interface PullRequest {
+  host: string
+  owner: string
+  repo: string
+  number: number
+  url: string
+  headBranch: string
+  baseBranch: string
+  state: 'open' | 'merged' | 'closed'
+  isDraft: boolean
+}
+
+export interface PullRequestPreview {
+  token: string
+  account: string
+  remoteUrl: string
+  branch: string
+  base: string
+  title: string
+  body: string
+  commits: string[]
+  pullRequest: PullRequest | null
+  linked: boolean
+  canCreate: boolean
+  canDeleteBranch: boolean
+  dirty: boolean
+  worktree: boolean
+}
+
+export type PullRequestAction =
+  | { kind: 'create'; title: string; base: string; body: string; draft: boolean }
+  | { kind: 'cleanup'; deleteBranch: boolean }
+  | { kind: 'associate' | 'push' | 'open' | 'draft-start' | 'draft-read' }
+
+export interface PullRequestActionValue {
+  pullRequest?: PullRequest
+  associated?: boolean
+  created?: boolean
+  cleaned?: boolean
+  draft?: string
+  url?: string
+}
+
+export type PullRequestResult<T> = { ok: true; value: T } | { ok: false; code: string; message: string; host?: string }
+
 export const IPC = {
   themeGetSync: 'theme:getSync',
   themeSet: 'theme:set',
@@ -1076,6 +1121,9 @@ export const IPC = {
   chatCheckpoints: 'chat:checkpoints',
   worktreeBranches: 'worktree:branches',
   worktreeStatus: 'worktree:status',
+  pullRequestPreview: 'pullRequest:preview',
+  pullRequestAction: 'pullRequest:action',
+  pullRequestLogin: 'pullRequest:login',
   worktreeMerge: 'worktree:merge',
   worktreeAbortMerge: 'worktree:abortMerge',
   worktreeDiscard: 'worktree:discard',

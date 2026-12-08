@@ -438,6 +438,20 @@ async function conflictedFiles(run: GitRun): Promise<string[]> {
   return out.split('\0').filter(Boolean)
 }
 
+/** PRs use the same validated admin dir and hook-free commit as worktree merges. */
+export async function threadWorktreeForPullRequest(root: string, threadId: string, projectDir: string) {
+  const { path, marker, wt } = await locate(root, threadId, projectDir)
+  await assertRemovable(root, path, marker)
+  if (await checkedOutBranch(marker.repoRoot, path) !== marker.branch ||
+      !await ownBranch(marker.repoRoot, threadId, marker.branch)) {
+    throw new ThreadWorktreeError('unsafe-path', 'Worktree branch changed')
+  }
+  return {
+    path, cwd: join(path, marker.subdir), repo: marker.repoRoot, branch: marker.branch, baseRef: marker.baseRef, run: wt,
+    commit: (message: string) => commitPending(wt, message)
+  }
+}
+
 /**
  * Every commit or merge here carries content from the agent's branch, and hooks can reach code it
  * controls (tracked hook folders, or installed hooks that read tracked config such as lefthook.yml or

@@ -1469,6 +1469,20 @@ export type ImportConflictMode = 'replace' | 'duplicate'
  *  - Remaps driver & participants to accounts available on this machine.
  *  - Respects `conflictMode` ('replace' updates matching id; 'duplicate' keeps both with a new id).
  */
+export function applyPullRequest(threadId: string, pullRequest: NonNullable<Thread['pullRequest']>, created: boolean) {
+  const previous = getThread(threadId)?.pullRequest
+  if (!created && previous && previous.url === pullRequest.url && previous.state === pullRequest.state &&
+      previous.isDraft === pullRequest.isDraft && previous.headBranch === pullRequest.headBranch &&
+      previous.baseBranch === pullRequest.baseBranch) return
+  patchThread(threadId, (thread) => ({
+    ...thread, pullRequest,
+    messages: created ? [...thread.messages, {
+      role: 'system', id: uid(), turnId: '', kind: 'pull-request', pullRequest, createdAt: now()
+    }] : thread.messages
+  }))
+  persistNow()
+}
+
 export function applyThreadImport(
   items: ExportedThread[],
   profiles: { id: ProfileId; kind: ProfileKind; status: string; rateLimitedUntil?: number | null }[],
@@ -1512,6 +1526,7 @@ export function applyThreadImport(
       autoApprove: existingIdx !== undefined && !makeCopy ? threads[existingIdx].autoApprove : undefined,
       // A worktree lives on the machine that made it; keep only this machine's own on replace.
       worktree: existingIdx !== undefined && !makeCopy ? threads[existingIdx].worktree : undefined,
+      pullRequest: existingIdx !== undefined && !makeCopy ? threads[existingIdx].pullRequest : undefined,
       worktreeRequest: undefined,
       driver: { profileId: mappedDriverId, model: src.driver?.model ?? null },
       participants: mappedParticipants,

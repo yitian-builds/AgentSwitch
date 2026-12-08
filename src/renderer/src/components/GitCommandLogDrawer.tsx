@@ -72,11 +72,12 @@ export function GitCommandLogDrawer({ dir, revision }: { dir: string; revision: 
 }
 
 function CommandEntry({ entry }: { entry: GitCommandLogEntry }) {
+  const args = entry.args[0] === 'gh' ? entry.args : ['git', ...entry.args]
   return (
     <details className="border-b border-hairline py-1.5 last:border-b-0">
       <summary className="cursor-pointer text-[11.5px]">
         <span className={`break-all font-mono ${entry.ok ? 'text-ink' : 'text-danger'}`}>
-          git {entry.args.map((arg) => /\s/.test(arg) ? JSON.stringify(arg) : arg || '""').join(' ')}
+          {args.map((arg) => /\s/.test(arg) ? JSON.stringify(arg) : arg || '""').join(' ')}
         </span>
         <span className="block break-all pl-3 text-[10.5px] text-ink-3">{entry.repoPath}</span>
         <span className="block pl-3 text-[10.5px] text-ink-3">

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import type { GitBranch, GitMutation, GitPullStrategy, GitStatus } from '@shared/types'
 import { ComposerPopoverAnchorContext, composerPopoverPosition } from '../lib/composerPopover'
 import { filterBranches, getBranchCapabilities, isInvalidBranchName, splitBranchName } from '../lib/gitBranches'
@@ -61,8 +61,9 @@ export function GitSyncBar({
   disabled,
   run,
   compact = false,
-  showOptions = true
-}: GitSyncProps & { compact?: boolean; showOptions?: boolean }) {
+  showOptions = true,
+  pullRequestMenu
+}: GitSyncProps & { compact?: boolean; showOptions?: boolean; pullRequestMenu?: (close: () => void) => ReactNode }) {
   const { confirm } = useAppActions()
   const { gitPullStrategy, gitFetchPrune } = useSettings()
   const [options, setOptions] = useState(false)
@@ -137,6 +138,7 @@ export function GitSyncBar({
                 disabled={disabled || !!status.inProgress || !status.branch || (!status.upstream && !status.remotes.includes('origin'))}>
                 {t('git.forcePush')}
               </button>
+              {pullRequestMenu?.(() => setOptions(false))}
             </AnchoredPopover>
           )}
         </div>

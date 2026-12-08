@@ -80,6 +80,9 @@ import { storedThread } from '@shared/chat'
 import { ChatTransport } from './chatTransport'
 import { ChatStore } from './chatStore'
 import { isAutoApprove } from './autoApprove'
+import { PullRequests } from './pullRequest'
+import { GitHubError } from './githubCli'
+import type { PullRequestAction, PullRequestResult } from '@shared/types'
 import { writeCrashLog } from './crashLog'
 import { createCliUpdateHandler } from './cliUpdate'
 import type { ApiKeyConfig } from '@shared/types'
@@ -124,7 +127,7 @@ import { clearAccountRateLimitState, clearAccountUsageCache, getAccountQuotaRate
 import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from './requestLog'
 import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind, setKiroModelsListener } from './models'
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
-import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags } from './gitOps'
+import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags, redactGitSecrets } from './gitOps'
 import { broadcastGitRepoChanged, gitWindowManager } from './gitWindowManager'
 import { windowZoomController } from './windowZoom'
 import { invalidateFileIndex, searchProjectFiles, setFileSearchCacheStore } from './fileSearch'
@@ -845,9 +848,66 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   ipcMain.on(IPC.chatStoreFlush, (e, session: unknown, revision: unknown, changes: unknown) => {
     e.returnValue = chatStore.flushDetailed(session, revision, changes)
   })
+  const pullRequests = new PullRequests(threadWorktreesRoot(), (id) => orchestrator.hasActiveTurn(id) || setupRuns.has(id))
+  const pullRequestThread = async (id: unknown) => {
+    if (typeof id !== 'string' || !/^[\w-]{1,128}$/.test(id)) throw new GitHubError('invalid-context')
+    const thread = await chatStore.loadThread(id)
+    if (!thread?.projectDir || thread.preview || !isAbsolute(thread.projectDir) ||
+        !isAllowedPath(thread.projectDir)) throw new GitHubError('invalid-context')
+    return { ...thread, projectDir: thread.projectDir }
+  }
+  const prResult = async <T>(run: () => Promise<T>): Promise<PullRequestResult<T>> => {
+    try { return { ok: true, value: await run() } }
+    catch (error) {
+      return {
+        ok: false, code: error instanceof GitHubError ? error.code : 'github',
+        message: redactGitSecrets(error instanceof Error ? error.message : String(error)).slice(0, 2000),
+        ...(error instanceof GitHubError && error.host ? { host: error.host } : {})
+      }
+    }
+  }
+  ipcMain.handle(IPC.pullRequestPreview, (_e, id: unknown) => prResult(async () =>
+    pullRequests.preview(await pullRequestThread(id))))
+  ipcMain.handle(IPC.pullRequestLogin, (_e, id: unknown) => prResult(async () => {
+    const host = await pullRequests.loginHost(await pullRequestThread(id))
+    const bin = findOnPath('gh')
+    if (!bin) throw new GitHubError('missing-cli')
+    const sessionId = `term:${++termSeq}`
+    const env = { ...getBaseEnv(), TERM: 'xterm-256color', GH_NO_UPDATE_NOTIFIER: '1' }
+    delete (env as NodeJS.ProcessEnv).GH_PROMPT_DISABLED
+    ptys.start(sessionId, 'shell', {
+      shell: bin, args: ['auth', 'login', '--hostname', host, '--web'], cwd: realHome, env, injected: {}
+    }, 80, 20)
+    return sessionId
+  }))
+  ipcMain.handle(IPC.pullRequestAction, (_e, id: unknown, token: unknown, raw: unknown) => prResult(async () => {
+    if (typeof token !== 'string' || !/^[a-f0-9-]{36}$/.test(token) || !raw || typeof raw !== 'object')
+      throw new GitHubError('invalid-context')
+    const input = raw as Record<string, unknown>
+    let action: PullRequestAction
+    switch (input.kind) {
+      case 'create':
+        if (typeof input.title !== 'string' || typeof input.base !== 'string' || typeof input.body !== 'string' || typeof input.draft !== 'boolean')
+          throw new GitHubError('invalid-context')
+        action = { kind: 'create', title: input.title, base: input.base, body: input.body, draft: input.draft }
+        break
+      case 'cleanup':
+        action = { kind: 'cleanup', deleteBranch: input.deleteBranch === true }
+        break
+      case 'associate': case 'push': case 'open': case 'draft-start': case 'draft-read':
+        action = { kind: input.kind }
+        break
+      default: throw new GitHubError('invalid-context')
+    }
+    const thread = await pullRequestThread(id)
+    const result = await pullRequests.action(thread, token, action)
+    if (result.url) await shell.openExternal(result.url)
+    return result
+  }))
   ipcMain.handle(IPC.chatSend, async (_e, req: RunRequest) => {
     if (shutdown.sendsPaused()) throw new Error(t('main.busy'))
     if (!req || typeof req.threadId !== 'string' || typeof req.turnId !== 'string' || typeof req.text !== 'string') throw new Error('bad request')
+    if (pullRequests.busy(req.threadId)) throw new Error(t('main.busy'))
     const attachments = Array.isArray(req.attachments) ? req.attachments.flatMap((a) => {
       if (typeof a?.path !== 'string' || !isAbsolute(a.path) || a.path.includes('\0')) return []
       return [{
@@ -888,6 +948,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     }
     if (worktreeSetup?.stopped) throw new Error(t('main.worktreeSetupStopped'))
 
+    if (pullRequests.busy(req.threadId)) throw new Error(t('main.busy'))
     return orchestrator.start({
       threadId: req.threadId,
       turnId: req.turnId,
@@ -934,7 +995,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   const worktreeArgs = (threadId: unknown, projectDir: unknown): { threadId: string; projectDir: string } => {
     if (typeof threadId !== 'string' || typeof projectDir !== 'string' || !isAbsolute(projectDir)) throw new Error('bad request')
     // Never move files under a running agent (or a running setup command).
-    if (orchestrator.hasActiveTurn(threadId) || setupRuns.has(threadId)) throw new Error(t('main.busy'))
+    if (orchestrator.hasActiveTurn(threadId) || setupRuns.has(threadId) || pullRequests.busy(threadId)) throw new Error(t('main.busy'))
     return { threadId, projectDir }
   }
   ipcMain.handle(IPC.worktreeMerge, async (_e, threadId: unknown, projectDir: unknown, options: unknown) => {

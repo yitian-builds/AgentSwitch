@@ -51,6 +51,7 @@ const CodeEditorPanel = lazy(() => import('../components/CodeEditorPanel').then(
 import { gitConflictLabel } from '../components/GitConflicts'
 import { ProjectBar } from '../components/ProjectBar'
 import { GitBranchMenu, GitSyncBar } from '../components/GitBranchMenu'
+import { PullRequestDialog, PullRequestLogin, PullRequestMenu, type PullRequestModalState } from '../components/PullRequestMenu'
 import { useProjectGit } from '../state/useProjectGit'
 import { CheckpointUndo, useCheckpoints } from '../components/CheckpointUndo'
 import { CollapsibleBody } from '../components/CollapsibleBody'
@@ -943,6 +944,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     loading: boolean
     error: string | null
   } | null>(null)
+  const [pullRequestModal, setPullRequestModal] = useState<PullRequestModalState | null>(null)
+  const [pullRequestLogin, setPullRequestLogin] = useState<string | null>(null)
 
   const ref = (p: ProfileState, model: string | null): AgentRef => ({ profileId: p.id, name: p.name, kind: p.kind, model: effectiveModel(model, p) })
   const confirmExternalBusy = () => confirm({ title: t('wb.extBusyTitle'), message: t('wb.extBusyDesc'), confirmLabel: t('wb.extBusySend') })
@@ -1149,7 +1152,10 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             className="flex shrink-0 items-center gap-0.5 whitespace-nowrap sm:min-w-0 sm:gap-1.5"
           >
             {visibility.gitStatus && git.status && <GitSyncBar key={workDir} status={git.status} disabled={git.disabled}
-              pending={git.pending} run={git.run} compact />}
+              pending={git.pending} run={git.run} compact pullRequestMenu={thread && !thread.preview && !activeWorktree && git.status.branch
+                ? (close) => <PullRequestMenu threadId={thread.id} branch={git.status!.branch!} busy={git.disabled || isThreadBusy(thread)}
+                    onClose={close} onDialog={setPullRequestModal} onLogin={setPullRequestLogin} />
+                : undefined} />}
             {developer && !changesOpen && conflictLabel && <button type="button" onClick={() => setChangesVisible(true)}
               className="as-no-drag no-drag flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium whitespace-nowrap text-danger hover:bg-danger-soft"
               title={conflictLabel}><IconAlert size={14} className="shrink-0" /><span className="hidden sm:inline">{conflictLabel}</span></button>}
@@ -1160,6 +1166,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                 onViewChanges={() => setChangesVisible(true)}
                 refreshKey={`${thread?.activeTurn ?? ''}:${nChanged}`}
                 title={thread?.title ?? ''} busy={isThreadBusy(thread)}
+                pullRequest={thread?.pullRequest} onPullRequest={setPullRequestModal} onPullRequestLogin={setPullRequestLogin}
                 onAsk={(text) => void onSend(text, [], null)} />
             )}
             {thread && !thread.preview && driverP && (
@@ -1645,6 +1652,12 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
 
   return (
     <div ref={layoutRef} className={`relative flex h-full min-h-0 min-w-0 ${editorOnBottom ? 'flex-col' : ''}`}>
+      {pullRequestLogin && <PullRequestLogin sessionId={pullRequestLogin} onClose={() => setPullRequestLogin(null)} />}
+      {pullRequestModal && thread?.id === pullRequestModal.threadId && (
+        <PullRequestDialog key={pullRequestModal.preview.token} state={pullRequestModal} activeTurn={thread.activeTurn}
+          canAsk={!!driverP && isReady(driverP)} onAsk={(prompt) => onSend(prompt, [], null)}
+          onClose={() => setPullRequestModal(null)} />
+      )}
       <div className={`relative min-h-0 flex-1 ${effectiveEditorOnSide ? 'min-w-[380px]' : 'min-w-0'} ${editorMaximized ? 'hidden' : 'flex'} ${editorOnLeft ? 'order-1' : ''}`}>
         {chatPanel}
         {changesOpen && !editorMaximized && (
@@ -1842,7 +1855,7 @@ const threadPermissionLabels = {
   full: 'chat.permissionFull'
 } as const
 
-function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started, onRequest, onViewChanges, refreshKey, title: chatTitle, busy, onAsk }: {
+function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started, onRequest, onViewChanges, refreshKey, title: chatTitle, busy, onAsk, pullRequest, onPullRequest, onPullRequestLogin }: {
   threadId: string | null
   projectDir: string
   worktree: ThreadWorktree | null
@@ -1857,6 +1870,9 @@ function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started
   busy: boolean
   /** Sends a message in this chat (used to hand conflicts to the agent). */
   onAsk: (text: string) => void
+  pullRequest: Thread['pullRequest']
+  onPullRequest: (state: PullRequestModalState) => void
+  onPullRequestLogin: (sessionId: string) => void
 }) {
   const { toast, confirm } = useAppActions()
   const [merging, setMerging] = useState<{ mode: ThreadWorktreeMergeMode; message: string } | null>(null)
@@ -1977,6 +1993,55 @@ function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started
   const label = worktree ? shortBranch : t('wt.button')
   const title = worktree ? `${t('wt.title')} · ${worktree.branch}` : request ? t('wt.toggle') : t('wt.off')
 
+  const mergeEntry = worktree && (status && status.conflicts.length > 0 ? (
+    <>
+      <button type="button" disabled={busy || working} className={menuItemCls()} onClick={() => askResolve(status.conflicts)}>
+        <IconSparkle size={14} className="shrink-0 text-accent" />
+        <span className="min-w-0 flex-1 truncate">{t('wt.askResolve')}</span>
+      </button>
+      <button type="button" disabled={busy || working} className={menuItemCls()}
+        onClick={() => void act(() => window.agentswitch.chat.worktreeAbortMerge(threadId!, projectDir))}>
+        <IconUndo size={14} className="shrink-0 text-ink-2" />
+        <span className="min-w-0 flex-1 truncate">{t('wt.abortMerge')}</span>
+      </button>
+    </>
+  ) : merging ? (
+    <div className="flex flex-col gap-2 px-1.5 pt-1 pb-1.5">
+      <div className="px-1 text-[12px] font-medium text-ink">{t('wt.merge', { base: worktree.baseRef })}</div>
+      {pullRequest?.state === 'open' && <p className="px-1 text-[12px] text-warn tabular-nums">{t('pr.localMerge', { n: pullRequest.number })}</p>}
+      <div role="radiogroup" aria-label={t('wt.merge', { base: worktree.baseRef })} className="grid grid-cols-2 gap-0.5 rounded-[8px] bg-fill p-0.5">
+        {(['squash', 'merge'] as const).map((mode) => (
+          <button key={mode} type="button" role="radio" aria-checked={merging.mode === mode}
+            onClick={() => setMerging({ ...merging, mode })}
+            className={`h-7 min-w-0 truncate rounded-[6px] px-2 text-[12px] whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent ${merging.mode === mode
+              ? 'bg-elevated font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.12)]' : 'text-ink-2 hover:text-ink'}`}>
+            {t(mode === 'squash' ? 'wt.modeSquash' : 'wt.modeMerge')}
+          </button>
+        ))}
+      </div>
+      <textarea aria-label={t('wt.message')} placeholder={t('wt.message')} rows={3}
+        className="block w-full resize-none rounded-[8px] bg-fill px-2.5 py-1.5 text-[12.5px] leading-relaxed text-ink outline-none placeholder:text-ink-3 focus:bg-surface focus:ring-2 focus:ring-accent/40"
+        value={merging.message} onChange={(e) => setMerging({ ...merging, message: e.target.value })} />
+      <div className="flex justify-end gap-1.5">
+        <button type="button" className="h-7 rounded-[6px] px-2.5 text-[12.5px] whitespace-nowrap text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink"
+          onClick={() => setMerging(null)}>{t('wt.cancel')}</button>
+        <button type="button" disabled={busy || working || !merging.message.trim()}
+          className="inline-flex h-7 min-w-[64px] items-center justify-center rounded-[6px] bg-accent-solid px-3 text-[12.5px] font-medium whitespace-nowrap text-white disabled:opacity-50"
+          onClick={() => void merge()}>{working ? <Spinner size={12} /> : t('wt.mergeConfirm')}</button>
+      </div>
+    </div>
+  ) : (
+    <button type="button" disabled={busy || working} className={menuItemCls()}
+      onClick={() => setMerging({ mode: 'squash', message: chatTitle })}>
+      <IconBranch size={14} className="shrink-0 text-accent" />
+      <span className="min-w-0 flex-1 truncate">{t('wt.merge', { base: worktree.baseRef })}</span>
+    </button>
+  ))
+  const prMenu = worktree && threadId && !merging && status && !status.merging && status.conflicts.length === 0 && (
+    <PullRequestMenu threadId={threadId} branch={worktree.branch} busy={busy || working} onDialog={onPullRequest}
+      onClose={() => setOpen(false)} onLogin={onPullRequestLogin} />
+  )
+
   return (
     <div className="as-no-drag no-drag shrink-0">
       <button ref={trigger} type="button" aria-expanded={open} aria-label={title} title={title}
@@ -2025,50 +2090,11 @@ function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started
                   </ul>
                 </div>
               )}
+              {/* PR 已合并时，清理入口排在本地合并前面，避免误点合并；PullRequestMenu 自带顶部分隔线 */}
+              {pullRequest?.state === 'merged' && prMenu}
               <div className={menuSepCls} />
-              {status && status.conflicts.length > 0 ? (
-                <>
-                  <button type="button" disabled={busy || working} className={menuItemCls()} onClick={() => askResolve(status.conflicts)}>
-                    <IconSparkle size={14} className="shrink-0 text-accent" />
-                    <span className="min-w-0 flex-1 truncate">{t('wt.askResolve')}</span>
-                  </button>
-                  <button type="button" disabled={busy || working} className={menuItemCls()}
-                    onClick={() => void act(() => window.agentswitch.chat.worktreeAbortMerge(threadId!, projectDir))}>
-                    <IconUndo size={14} className="shrink-0 text-ink-2" />
-                    <span className="min-w-0 flex-1 truncate">{t('wt.abortMerge')}</span>
-                  </button>
-                </>
-              ) : merging ? (
-                <div className="flex flex-col gap-2 px-1.5 pt-1 pb-1.5">
-                  <div className="px-1 text-[12px] font-medium text-ink">{t('wt.merge', { base: worktree.baseRef })}</div>
-                  <div role="radiogroup" aria-label={t('wt.merge', { base: worktree.baseRef })} className="grid grid-cols-2 gap-0.5 rounded-[8px] bg-fill p-0.5">
-                    {(['squash', 'merge'] as const).map((mode) => (
-                      <button key={mode} type="button" role="radio" aria-checked={merging.mode === mode}
-                        onClick={() => setMerging({ ...merging, mode })}
-                        className={`h-7 min-w-0 truncate rounded-[6px] px-2 text-[12px] whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent ${merging.mode === mode
-                          ? 'bg-elevated font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.12)]' : 'text-ink-2 hover:text-ink'}`}>
-                        {t(mode === 'squash' ? 'wt.modeSquash' : 'wt.modeMerge')}
-                      </button>
-                    ))}
-                  </div>
-                  <textarea aria-label={t('wt.message')} placeholder={t('wt.message')} rows={3}
-                    className="block w-full resize-none rounded-[8px] bg-fill px-2.5 py-1.5 text-[12.5px] leading-relaxed text-ink outline-none placeholder:text-ink-3 focus:bg-surface focus:ring-2 focus:ring-accent/40"
-                    value={merging.message} onChange={(e) => setMerging({ ...merging, message: e.target.value })} />
-                  <div className="flex justify-end gap-1.5">
-                    <button type="button" className="h-7 rounded-[6px] px-2.5 text-[12.5px] whitespace-nowrap text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink"
-                      onClick={() => setMerging(null)}>{t('wt.cancel')}</button>
-                    <button type="button" disabled={busy || working || !merging.message.trim()}
-                      className="inline-flex h-7 min-w-[64px] items-center justify-center rounded-[6px] bg-accent-solid px-3 text-[12.5px] font-medium whitespace-nowrap text-white disabled:opacity-50"
-                      onClick={() => void merge()}>{working ? <Spinner size={12} /> : t('wt.mergeConfirm')}</button>
-                  </div>
-                </div>
-              ) : (
-                <button type="button" disabled={busy || working} className={menuItemCls()}
-                  onClick={() => setMerging({ mode: 'squash', message: chatTitle })}>
-                  <IconBranch size={14} className="shrink-0 text-accent" />
-                  <span className="min-w-0 flex-1 truncate">{t('wt.merge', { base: worktree.baseRef })}</span>
-                </button>
-              )}
+              {mergeEntry}
+              {pullRequest?.state !== 'merged' && prMenu}
               <button type="button" className={menuItemCls()} onClick={() => { setOpen(false); onViewChanges() }}>
                 <IconDiff size={14} className="shrink-0 text-ink-2" />
                 <span className="min-w-0 flex-1 truncate">{t('wt.viewChanges')}</span>
@@ -2089,10 +2115,10 @@ function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started
                 <IconArchive size={14} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{t('wt.discard')}</span>
               </button>
-              <button type="button" disabled={busy || working} className={menuItemCls(true)} onClick={() => void discard(true)}>
+              {pullRequest?.state !== 'merged' && <button type="button" disabled={busy || working} className={menuItemCls(true)} onClick={() => void discard(true)}>
                 <IconX size={14} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{t('wt.discardDelete')}</span>
-              </button>
+              </button>}
               <div className={menuSepCls} />
               <WorktreeSetupField projectDir={projectDir} />
             </>
@@ -2400,6 +2426,17 @@ function CopyText({ text }: { text: string }) {
 }
 
 const SystemDivider = memo(function SystemDivider({ msg }: { msg: SystemMessage }) {
+  if (msg.kind === 'pull-request') {
+    const pr = msg.pullRequest
+    return pr ? (
+      <div className="flex items-center justify-center gap-2 py-1 text-[12px] tabular-nums" role="status">
+        <button type="button" className="max-w-full truncate rounded px-2 py-1 text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+          title={pr.url} onClick={() => void window.agentswitch.sys.openExternal(pr.url)}>
+          {t('pr.created', { n: pr.number })}
+        </button>
+      </div>
+    ) : null
+  }
   return (
     <div className="flex items-center gap-3 py-1 select-none" role="status">
       <div className="h-px flex-1 bg-hairline" />

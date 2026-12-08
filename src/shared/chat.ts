@@ -2,6 +2,7 @@ import type { ActivityDetail, ActivityType, AutoApprove, DispatchAccess, Dispatc
 export type { ThreadWorktree } from './types'
 import type { ReplyMarks } from './markers'
 import type { ReviewNote } from './reviewNotes'
+import type { PullRequest } from './types'
 
 
 export const CHAT_CLOSE_EVENT = 'agentswitch:close-chats'
@@ -179,7 +180,8 @@ export interface SystemMessage {
   role: 'system'
   id: string
   turnId: string
-  kind: 'compact'
+  kind: 'compact' | 'pull-request'
+  pullRequest?: PullRequest
   /** Accounts whose native CLI sessions were unbound by this compaction (omitted = all). */
   profileIds?: ProfileId[]
   createdAt: number
@@ -207,6 +209,7 @@ export interface Thread {
   autoApprove?: AutoApprove
   /** Set when the chat runs in its own worktree; the main process re-checks it before use. */
   worktree?: ThreadWorktree
+  pullRequest?: PullRequest
   /** Chat not started yet whose first turn should create a worktree (from this base; null = current HEAD). */
   worktreeRequest?: { baseRef: string | null }
   /** History copied when starting a fresh native session in a new chat. */

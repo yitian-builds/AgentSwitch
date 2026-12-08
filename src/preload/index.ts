@@ -191,6 +191,13 @@ const api = {
     worktreeStatus: (threadId: string, projectDir: string, branch?: string):
       Promise<import('@shared/types').ThreadWorktreeStatus | import('@shared/types').ThreadWorktreeLost | null> =>
       ipcRenderer.invoke(IPC.worktreeStatus, threadId, projectDir, branch),
+    pullRequestPreview: (threadId: string): Promise<import('@shared/types').PullRequestResult<import('@shared/types').PullRequestPreview>> =>
+      ipcRenderer.invoke(IPC.pullRequestPreview, threadId),
+    pullRequestLogin: (threadId: string): Promise<import('@shared/types').PullRequestResult<SessionId>> =>
+      ipcRenderer.invoke(IPC.pullRequestLogin, threadId),
+    pullRequestAction: (threadId: string, token: string, action: import('@shared/types').PullRequestAction):
+      Promise<import('@shared/types').PullRequestResult<import('@shared/types').PullRequestActionValue>> =>
+      ipcRenderer.invoke(IPC.pullRequestAction, threadId, token, action),
     /** Rebuilds a lost worktree folder from the chat's branch. */
     worktreeRestore: (threadId: string, projectDir: string, recorded: { branch: string; baseRef: string; baseCommit: string }):
       Promise<{ worktree: import('@shared/types').ThreadWorktree; setup: import('@shared/types').WorktreeSetupResult | null }> =>
