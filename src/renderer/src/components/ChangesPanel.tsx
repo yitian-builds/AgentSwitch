@@ -1,5 +1,5 @@
 import { usePopoverLayer } from './common'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { FileChange, FileChanges, GitCommitFile, GitStashDetail, GitStashEntry, GitStatus } from '@shared/types'
 import { buildChangesTree, splitStagedUnstaged, type ChangesTreeNode, type ChangesViewMode } from '../lib/changesTree'
@@ -18,7 +18,10 @@ import { desktopToolbarButton, gitFileStatusTone, menuItemCls, menuSepCls, menuS
 import { EditorResizeHandle } from './EditorResizeHandle'
 import { FileTypeIcon, FolderIcon } from './FileTypeIcon'
 import { DiffView } from './Process'
-import { IconBranch, IconChevronDown, IconEdit, IconExternal, IconFile, IconFolder, IconMinus, IconPlus, IconRefresh, IconUndo, IconX, Spinner } from './icons'
+import { ReviewDiff, ReviewNotesContext } from './ReviewDiff'
+import { isSafeNotePath } from '@shared/reviewNotes'
+import { clearReviewNotes, setReviewNotesAttached, useReviewNotes } from '../state/reviewNotes'
+import { IconBranch, IconChat, IconCheck, IconChevronDown, IconEdit, IconExternal, IconFile, IconFolder, IconMinus, IconPlus, IconRefresh, IconUndo, IconX, Spinner } from './icons'
 
 /**
  * 文件修改 panel (right of the chat): the project's working-tree changes from git, or — when
@@ -176,7 +179,8 @@ export function ChangesPanel({
   onEditFile,
   gitTools,
   gitRevision,
-  overlay
+  overlay,
+  threadId = null
 }: {
   changes: FileChanges | null
   loading: boolean
@@ -189,6 +193,8 @@ export function ChangesPanel({
   gitTools: GitTools | null
   gitRevision: number
   overlay: boolean
+  /** The chat: diff line comments are available in git repos. */
+  threadId?: string | null
 }) {
   const tools = dir ? gitTools : null
   const [tab, setTab] = useState<'changes' | 'stashes'>('changes')
@@ -208,7 +214,10 @@ export function ChangesPanel({
   const files = changes?.files ?? []
   const conflictFiles = tools ? files.filter((file) => file.conflicted) : []
   const canShowHistory = !!dir && (!!gitTools || !!changes?.repo)
+  const reviewThread = threadId && dir && changes?.repo ? threadId : null
+  const reviewContext = useMemo(() => (reviewThread ? { threadId: reviewThread } : null), [reviewThread])
   return (
+    <ReviewNotesContext.Provider value={reviewContext}>
     <aside
       className={`flex min-h-0 shrink-0 flex-col border-editor-hairline ${overlay
         ? 'absolute top-[52px] right-0 bottom-0 z-20 border bg-editor-elevated shadow-[-10px_8px_28px_rgba(0,0,0,0.13)]'
@@ -280,6 +289,7 @@ export function ChangesPanel({
           )}
         </div>
       )}
+      {reviewThread && <ReviewNotesBar threadId={reviewThread} />}
       {tools && <GitConflictBar tools={tools} />}
       {tools && <div hidden={tab === 'stashes' || !!tools.status.inProgress || !!tools.status.conflicts}>
         <CommitSection key={dir} git={tools.status} disabled={tools.disabled} run={tools.run} />
@@ -313,11 +323,54 @@ export function ChangesPanel({
           files.map((f) => <FileRow key={f.abs + ':' + f.status} f={f} onEditFile={onEditFile} />)
         )}
         {(!tools || tab === 'changes') && !!changes?.more && <div className="px-2 py-2 text-[12px] text-ink-3">{t('chg.more', { n: changes.more })}</div>}
+        {reviewThread && (!tools || tab === 'changes') && <UnplacedReviewNotes threadId={reviewThread} files={files} split={!!tools?.status.dirty} />}
       </div>
       {tools && dir && <GitCommandLogDrawer key={dir} dir={dir} revision={gitRevision} />}
       {tools && dir && conflictPath && <GitConflictModal key={dir + conflictPath} dir={dir} path={conflictPath}
         run={tools.run} disabled={tools.disabled} onClose={() => setConflictPath(null)} />}
     </aside>
+    </ReviewNotesContext.Provider>
+  )
+}
+
+function canReviewDiff(file: FileChange) {
+  return !!file.diff && !file.binary && file.status !== 'D' && isSafeNotePath(file.path)
+}
+
+/** Keep pending notes accessible when a file leaves the diff (for example after deletion). */
+function UnplacedReviewNotes({ threadId, files, split }: { threadId: string; files: readonly FileChange[]; split: boolean }) {
+  const { notes } = useReviewNotes(threadId)
+  if (!notes.length) return null
+  const diffs = split ? splitStagedUnstaged(files) : null
+  const visiblePaths = new Set((diffs ? [...diffs.staged, ...diffs.unstaged] : files).filter(canReviewDiff).map((file) => file.path))
+  const unplaced = [...new Set(notes.map((note) => note.path))].filter((path) => !visiblePaths.has(path))
+  return unplaced.map((path) => (
+    <section key={path} className="mt-2 min-w-0">
+      <div className="truncate px-2 py-1 font-mono text-[11px] text-ink-2" title={path}>{path}</div>
+      <ReviewDiff diff="" path={path} threadId={threadId} />
+    </section>
+  ))
+}
+
+/** Pending diff comments of the chat: count, attach to the next message, clear. */
+function ReviewNotesBar({ threadId }: { threadId: string }) {
+  const { confirm } = useAppActions()
+  const { notes, attached } = useReviewNotes(threadId)
+  if (!notes.length) return null
+  const files = new Set(notes.map((n) => n.path)).size
+  return (
+    <div className="flex h-9 shrink-0 items-center gap-2 border-b border-editor-hairline px-3 text-[12px]">
+      <span className="min-w-0 flex-1 truncate text-ink-2 tabular-nums">{t('review.pending', { n: notes.length, files })}</span>
+      <button type="button" className={`${desktopToolbarButton} enabled:hover:text-danger!`}
+        onClick={() => void confirm({ title: t('review.clear'), message: t('review.clearConfirm', { n: notes.length }), confirmLabel: t('review.clear'), destructive: true })
+          .then((ok) => { if (ok) clearReviewNotes(threadId) })}>{t('review.clear')}</button>
+      {attached ? (
+        <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-ok"><IconCheck size={12} aria-hidden="true" />{t('review.attached')}</span>
+      ) : (
+        <button type="button" className="inline-flex h-7 shrink-0 items-center rounded-md bg-(--as-primary-btn-bg) px-2.5 text-[12px] font-medium whitespace-nowrap text-(--as-primary-btn-fg) hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          onClick={() => setReviewNotesAttached(threadId, true)}>{t('review.attach')}</button>
+      )}
+    </div>
   )
 }
 
@@ -463,11 +516,23 @@ function ChangeGroup({ name, group, viewMode, tools, onEditFile }: {
   )
 }
 
+function FileNoteCount({ threadId, path }: { threadId: string; path: string }) {
+  const { notes } = useReviewNotes(threadId)
+  const n = notes.filter((note) => note.path === path).length
+  if (!n) return null
+  return (
+    <span className="inline-flex shrink-0 items-center gap-0.5 text-[10.5px] font-medium text-accent tabular-nums" title={t('review.fileCount', { n })}>
+      <IconChat size={11} aria-hidden="true" />{n}
+    </span>
+  )
+}
+
 type FileMenuAction = { label: string; run: () => void; destructive?: boolean }
 
 export function FileRow({ f, children, menu, onEditFile, hideParent = false }: { f: FileChange | GitCommitFile; children?: ReactNode; menu?: FileMenuAction[]; onEditFile?: (absPath: string) => void; hideParent?: boolean }) {
   const [open, setOpen] = useState(false)
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null)
+  const review = useContext(ReviewNotesContext)
   const slash = f.path.lastIndexOf('/')
   const name = f.path.slice(slash + 1)
   const parent = slash >= 0 ? f.path.slice(0, slash) : ''
@@ -491,6 +556,7 @@ export function FileRow({ f, children, menu, onEditFile, hideParent = false }: {
             title={t(`chg.st.${f.status}`)}>{f.status}</span>
           <FileTypeIcon meta={resolveFileTypeMeta(name)} />
           {'conflicted' in f && f.conflicted && <span className="shrink-0 text-[10.5px] font-medium text-danger">{t('git.conflictTag')}</span>}
+          {review && 'abs' in f && <FileNoteCount threadId={review.threadId} path={f.path} />}
           <span className="min-w-0 flex-1 truncate text-[12.5px]">
             <span className={`text-ink ${f.status === 'D' ? 'line-through opacity-70' : ''}`}>{name}</span>
             {!hideParent && parent && <span className="ml-1.5 text-ink-3">{parent}</span>}
@@ -520,6 +586,8 @@ export function FileRow({ f, children, menu, onEditFile, hideParent = false }: {
         <div className={`mt-0.5 mb-2 ${'abs' in f ? 'ml-6' : 'git-diff-reveal'}`}>
           {f.binary ? (
             <div className="px-2 py-1.5 text-[12px] text-ink-3">{t('chg.binary')}</div>
+          ) : review && 'abs' in f && canReviewDiff(f) ? (
+            <ReviewDiff key={review.threadId} diff={f.diff} path={f.path} threadId={review.threadId} />
           ) : f.diff ? (
             <DiffView diff={f.diff} />
           ) : (

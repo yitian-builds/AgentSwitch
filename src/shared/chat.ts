@@ -1,6 +1,7 @@
 import type { ActivityDetail, ActivityType, AutoApprove, DispatchAccess, DispatchBatchMergeReport, DispatchMode, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, ThreadWorktree, Usage } from './types'
 export type { ThreadWorktree } from './types'
 import type { ReplyMarks } from './markers'
+import type { ReviewNote } from './reviewNotes'
 
 
 export const CHAT_CLOSE_EVENT = 'agentswitch:close-chats'
@@ -72,6 +73,8 @@ export interface MessageInput {
   participants: ProfileId[]
   projectDir: string | null
   quote?: MessageQuote | null
+  /** Diff line comments attached in the composer. */
+  reviewNotes?: ReviewNote[]
 }
 
 export interface QueuedMessage extends MessageInput {
@@ -95,6 +98,8 @@ export interface UserMessage {
   note?: string
   /** Optional quoted earlier message attached when sending. */
   quote?: MessageQuote | null
+  /** Diff line comments sent with this message. */
+  reviewNotes?: ReviewNote[]
 }
 
 export interface Activity {

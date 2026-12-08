@@ -14,6 +14,7 @@ import { addPermission, isPendingPermission, reconcilePermissions, resolvePermis
 import { dequeueMessage, enqueueMessage, shouldAutoSendQueued } from './messageQueue'
 import { clearThreadTurnBookmarks } from '../lib/turnNavigator'
 import { markProjectDirty } from './workspaceIoGate'
+import { forgetReviewNotes, restoreReviewNotes } from './reviewNotes'
 
 /**
  * Threads: one unified multi-model conversation each. Module-level store (survives page
@@ -631,6 +632,7 @@ export async function deleteThread(id: string, purgeCli = false) {
   const current = getThread(id)
   const t = current?.messageCount === undefined ? current : await ensureThreadLoaded(id)
   if (!t) return null
+  forgetReviewNotes(id)
   drafts.delete(id)
   deletedDrafts.add(id)
   clearThreadTurnBookmarks(id)
@@ -682,7 +684,7 @@ const handoffToNewThread = new Set<string>()
  */
 export async function send(threadId: string, input: SendInput, confirmBusy?: () => Promise<boolean>): Promise<boolean> {
   const thread = await ensureThreadLoaded(threadId)
-  if (!thread || gating.get(threadId) === 'direct') return true
+  if (!thread || gating.get(threadId) === 'direct') return !input.reviewNotes?.length
   if (gating.get(threadId) === 'queue') return false
   if (thread.activeTurn) {
     const queuedMessages = enqueueMessage(thread.queuedMessages, uid(), input)
@@ -698,8 +700,8 @@ export async function send(threadId: string, input: SendInput, confirmBusy?: () 
       gating.delete(threadId)
     }
   }
-  sendNow(threadId, input)
-  return true
+  const started = sendNow(threadId, input)
+  return started || !input.reviewNotes?.length
 }
 
 export function editQueuedMessage(threadId: string, messageId: string, text: string) {
@@ -746,9 +748,9 @@ async function sendNextQueued(threadId: string, confirmBusy?: () => Promise<bool
   if (next) sendNow(threadId, next.message, next.remaining)
 }
 
-function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[]): void {
+function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[]): boolean {
   const thread = state.threads.find((t) => t.id === threadId)
-  if (!thread || thread.activeTurn) return
+  if (!thread || thread.activeTurn) return false
   const turnId = uid() + uid()
   const mode = input.handoffTo ? 'handoff' : 'chat'
   if (input.handoffTo && input.newThreadOnHandoff) handoffToNewThread.add(threadId)
@@ -766,6 +768,7 @@ function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[]
     createdAt: now(),
     ...(mode === 'handoff' ? { kind: 'handoff' as const } : {}),
     ...(input.quote ? { quote: input.quote } : {}),
+    ...(mode === 'chat' && input.reviewNotes?.length ? { reviewNotes: input.reviewNotes } : {}),
     ...(doc ? { note: tr('chat.handoffSynced', { name: [input.driver, ...input.mentions].find((a) => a.profileId === doc.to)?.name ?? '' }) } : {})
   }
   const firstTurn = !threadMessages(thread).some((m) => m.role === 'user')
@@ -826,17 +829,19 @@ function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[]
         handoffDoc: doc?.path ?? null,
         allowMissingProject: !!thread.imported,
         wantTitle,
-        quote: input.quote ? { role: input.quote.role, author: input.quote.author, excerpt: input.quote.excerpt } : null
+        quote: input.quote ? { role: input.quote.role, author: input.quote.author, excerpt: input.quote.excerpt } : null,
+        ...(mode === 'chat' && input.reviewNotes?.length ? { reviewNotes: input.reviewNotes } : {})
       })
     )
     .catch((e: unknown) => {
       const msg = String(e instanceof Error ? e.message : e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
       patchThread(threadId, (t) => ({
         ...t,
-        messages: [...t.messages, errorMessage(turnId, input.driver, msg)],
+        messages: [...restoreTurnReviewNotes(t, turnId).messages, errorMessage(turnId, input.driver, msg)],
         ...(t.activeTurn === turnId ? { activeTurn: null, queueHold: t.queuedMessages?.length ? 'manual' as const : undefined } : {})
       }))
     })
+  return true
 }
 
 export function stop(threadId: string) {
@@ -872,6 +877,21 @@ export function resolvePause(threadId: string, action: 'retry' | 'skip' | 'stop'
 }
 
 // ---- events from the main process ------------------------------------------------------------
+
+function restoreTurnReviewNotes(thread: Thread, turnId: string): Thread {
+  const user = thread.messages.find((message): message is UserMessage =>
+    message.role === 'user' && message.turnId === turnId && !!message.reviewNotes?.length)
+  if (!user?.reviewNotes) return thread
+  const { reviewNotes, ...message } = user
+  restoreReviewNotes(thread.id, reviewNotes)
+  return { ...thread, messages: thread.messages.map((entry) => entry === user ? message : entry) }
+}
+
+function turnHasAgentOutput(thread: Thread, turnId: string): boolean {
+  return thread.messages.some((message) => message.role === 'assistant' && message.turnId === turnId &&
+    (!!message.content.trim() || message.outputs.length > 0 || message.activity.some(({ status, detail }) =>
+      status !== 'running' || !!(detail?.output || detail?.stderr || detail?.diff) || detail?.exitCode != null)))
+}
 
 function onEvent(e: ChatEvent) {
   if (!state.threads.some((t) => t.id === e.threadId)) return
@@ -1081,7 +1101,8 @@ function onEvent(e: ChatEvent) {
       const outcome: 'done' | 'error' | null = hadError ? 'error' : hadDone ? 'done' : null
       const bg = state.activeId !== e.threadId
       const unfocused = typeof document !== 'undefined' && !document.hasFocus()
-      patchThread(e.threadId, (t) => ({
+      patchThread(e.threadId, (t) => {
+        const next: Thread = {
         ...t,
         activeTurn: t.activeTurn === e.turnId ? null : t.activeTurn,
         ...(t.titleTurn === e.turnId ? { titleTurn: null } : {}),
@@ -1092,7 +1113,9 @@ function onEvent(e: ChatEvent) {
         messages: t.messages.map((m) =>
           m.role === 'assistant' && m.turnId === e.turnId && (m.status === 'queued' || m.status === 'streaming') ? { ...m, status: 'stopped', endedAt: m.startedAt ? now() : null } : m
         )
-      }))
+        }
+        return e.status === 'error' && !turnHasAgentOutput(next, e.turnId) ? restoreTurnReviewNotes(next, e.turnId) : next
+      })
       persistNow()
       if (autoSend) void sendNextQueued(e.threadId)
       const ended = getThread(e.threadId)

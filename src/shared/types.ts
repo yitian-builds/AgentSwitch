@@ -1,6 +1,7 @@
 import type { Locale } from './i18n'
 import type { TranscriptEntry } from './transcript'
 import type { ReplyMarks } from './markers'
+import type { ReviewNote } from './reviewNotes'
 export type {
   CliInstallAction,
   CliInstallErrorCode,
@@ -288,6 +289,8 @@ export interface RunRequest {
   worktreeSetup?: WorktreeSetupResult
   /** Optional quoted message snippet attached to this user turn. */
   quote?: { author: string; role: 'user' | 'assistant'; excerpt: string } | null
+  /** Diff line comments sent with this message (renderer → main; the code is re-read from disk). */
+  reviewNotes?: ReviewNote[]
 }
 
 export type ActivityType = 'read' | 'write' | 'run' | 'search' | 'tool'
@@ -1080,6 +1083,8 @@ export const IPC = {
   worktreeNameBranch: 'worktree:nameBranch',
   worktreeSetupGet: 'worktree:setupGet',
   worktreeSetupSet: 'worktree:setupSet',
+  reviewNotesGet: 'reviewNotes:get',
+  reviewNotesSet: 'reviewNotes:set',
   chatCheckpointAction: 'chat:checkpointAction',
   chatRewindPlan: 'chat:rewindPlan',
   chatRewind: 'chat:rewind',

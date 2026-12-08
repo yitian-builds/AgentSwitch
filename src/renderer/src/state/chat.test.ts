@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ChatChanges, ChatSaveResult, MessageInput, OpenChats, Thread } from '@shared/chat'
-import type { ChatEvent, ChatFlushAck, ChatFlushRequest, RunRequest } from '@shared/types'
+import { REVIEW_NOTE_LIMITS, type ReviewNote } from '@shared/reviewNotes'
+import type { AgentEvent, ChatEvent, ChatFlushAck, ChatFlushRequest, RunRequest } from '@shared/types'
 
 vi.mock('./i18n', () => ({ t: (key: string) => key }))
 
@@ -194,6 +195,107 @@ describe('chat queue dispatch', () => {
     finish()
     await deleting
     expect(sent()).toEqual(['edited', 'new turn', 'last turn'])
+  })
+})
+
+describe('review note recovery after a turn ends', () => {
+  const note: ReviewNote = {
+    id: 'review-1', path: 'src/file.ts', startLine: 1, endLine: 1, lineText: ['code'],
+    body: 'Change this', createdAt: 1, source: 'local'
+  }
+  let notes: typeof import('./reviewNotes')
+
+  async function sendWithNotes(reviewNotes = [note]) {
+    notes = await import('./reviewNotes')
+    await notes.loadReviewNotes(fixture.id)
+    notes.restoreReviewNotes(fixture.id, reviewNotes)
+    await chat.send(fixture.id, { ...input, text: 'Review this', reviewNotes: notes.takeAttachedReviewNotes(fixture.id) })
+    return addStep()
+  }
+
+  function addStep() {
+    const { threadId, turnId } = api.send.mock.lastCall![0]
+    const ids = { threadId, turnId, stepId: `step-${turnId}` }
+    emit({ kind: 'step-add', ...ids, profileId: 'test', name: 'Test', profileKind: 'claude', model: null, dispatchedBy: null, review: false, retry: 0, after: null })
+    emit({ kind: 'step-start', ...ids })
+    return ids
+  }
+
+  const sentNoteMessage = (turnId: string) =>
+    chat.getThread(fixture.id)?.messages.find((m) => m.role === 'user' && m.turnId === turnId)
+
+  it('restores attached notes after a CLI startup error even if another turn produced output', async () => {
+    await open()
+    await send('Earlier turn')
+    const earlier = addStep()
+    emit({ kind: 'agent', ...earlier, event: { t: 'text', delta: 'Earlier answer' } })
+    emit({ kind: 'step-end', ...earlier, status: 'done' })
+    finish()
+
+    const failed = await sendWithNotes()
+    expect(api.send.mock.lastCall![0].reviewNotes).toEqual([note])
+    expect(notes.getReviewNotes(fixture.id)).toEqual({ attached: false, notes: [] })
+    emit({ kind: 'agent', ...failed, event: { t: 'error', message: 'CLI failed to start' } })
+    emit({ kind: 'step-end', ...failed, status: 'error' })
+    finish('error')
+
+    expect(notes.getReviewNotes(fixture.id)).toEqual({ attached: true, notes: [note] })
+    expect(sentNoteMessage(failed.turnId)).toMatchObject({ text: 'Review this' })
+    expect(sentNoteMessage(failed.turnId)).not.toHaveProperty('reviewNotes')
+    expect(notes.takeAttachedReviewNotes(fixture.id)).toEqual([note])
+    finish('error')
+    expect(notes.getReviewNotes(fixture.id)).toEqual({ attached: false, notes: [] })
+  })
+
+  const outputEvents: [string, AgentEvent][] = [
+    ['assistant text', { t: 'text', delta: 'I updated the file.' }],
+    ['a completed tool call without stdout', { t: 'activity', type: 'write', target: 'src/file.ts', status: 'done' }],
+    ['streamed tool output', { t: 'activity', type: 'run', target: 'command', status: 'running', detail: { output: 'partial result' } }],
+    ['a generated file', { t: 'output', path: '/tmp/test-project/result.txt' }]
+  ]
+
+  it.each(outputEvents)('keeps notes on the sent message when the failing turn produced %s', async (_label, event) => {
+    await open()
+    const ids = await sendWithNotes()
+    emit({ kind: 'agent', ...ids, event })
+    emit({ kind: 'agent', ...ids, event: { t: 'error', message: 'Failed later' } })
+    emit({ kind: 'step-end', ...ids, status: 'error' })
+    finish('error')
+
+    expect(notes.getReviewNotes(fixture.id)).toEqual({ attached: false, notes: [] })
+    expect(sentNoteMessage(ids.turnId)).toMatchObject({ reviewNotes: [note] })
+  })
+
+  it('keeps notes on the sent message when the user stops the turn', async () => {
+    await open()
+    const ids = await sendWithNotes()
+    chat.stop(fixture.id)
+    expect(api.stop).toHaveBeenCalledWith(fixture.id)
+    emit({ kind: 'step-end', ...ids, status: 'stopped' })
+    finish('stopped')
+
+    expect(notes.getReviewNotes(fixture.id)).toEqual({ attached: false, notes: [] })
+    expect(sentNoteMessage(ids.turnId)).toMatchObject({ reviewNotes: [note] })
+  })
+
+  it('merges notes created while the turn was running, deduplicates IDs, and honors the note limit', async () => {
+    await open()
+    const duplicate = { ...note, id: 'duplicate' }
+    const ids = await sendWithNotes([note, duplicate])
+    const pending = Array.from({ length: REVIEW_NOTE_LIMITS.maxNotes - 1 },
+      (_, index) => ({ ...note, id: `pending-${index}` }))
+    const edited = { ...duplicate, body: 'Newer text for the same note' }
+    notes.restoreReviewNotes(fixture.id, [edited, ...pending])
+    notes.setReviewNotesAttached(fixture.id, false)
+
+    emit({ kind: 'step-end', ...ids, status: 'error' })
+    finish('error')
+
+    expect(notes.getReviewNotes(fixture.id)).toEqual({
+      attached: true,
+      notes: [note, edited, ...pending.slice(0, REVIEW_NOTE_LIMITS.maxNotes - 2)]
+    })
+    expect(sentNoteMessage(ids.turnId)).not.toHaveProperty('reviewNotes')
   })
 })
 

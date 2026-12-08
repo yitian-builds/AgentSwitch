@@ -9,6 +9,7 @@ import { LEGACY_PROJECT_DIR, LEGACY_USER_DATA } from './legacy'
 import type { Checkpoints } from './checkpoints'
 import { nativeSessionEntries, type NativeSessions } from './historyResume'
 import { removePersistentThreadHistory } from './threadHistoryConfig'
+import { removeReviewNotes, reviewNotesFile } from './reviewNotes'
 
 /**
  * Deleting a chat thread for real:
@@ -21,6 +22,8 @@ import { removePersistentThreadHistory } from './threadHistoryConfig'
  */
 
 const userData = () => app.getPath('userData')
+/** Pending diff line comments, one file per chat (see reviewNotes.ts). */
+export const reviewNotesRoot = () => join(userData(), 'review-notes')
 const safeId = (s: string) => s.replace(/[^\w-]/g, '')
 const tombstoneFile = () => join(userData(), 'deleted-sessions.json')
 
@@ -116,6 +119,10 @@ export async function deleteThreadData(req: DeleteThreadRequest, checkpoints: Ch
   if (!id) throw new Error('bad thread id')
   removePersistentThreadHistory(req.threadId)
   const result: DeleteThreadResult = { removed: 0, trashed: [], failed: [] }
+  const notesFile = reviewNotesFile(reviewNotesRoot(), req.threadId)
+  if (notesFile) {
+    await removeReviewNotes(reviewNotesRoot(), req.threadId).catch(() => result.failed.push(notesFile))
+  }
   const rm = (p: string) => {
     if (!existsSync(p)) return
     rmSync(p, { recursive: true, force: true })

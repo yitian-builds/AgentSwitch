@@ -7,6 +7,7 @@ import { limitConcurrency } from './ioLimit'
 import { isAutoApprove } from './autoApprove'
 import { isAbsolute, join } from 'node:path'
 import { storedThread, type ChatChanges, type ChatIndex, type ChatSaveResult, type ChatSearchHit, type ChatSearchRequest, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread, type ThreadWorktree } from '@shared/chat'
+import { sanitizeReviewNotes } from '@shared/reviewNotes'
 
 const INDEX = 'index.json'
 const BACKUP = 'legacy-localstorage-backup.json'
@@ -78,7 +79,8 @@ function parseMessage(message: Message | null): Message {
     return {
       ...message,
       attachments: Array.isArray(message.attachments) ? message.attachments : [],
-      mentions: Array.isArray(message.mentions) ? message.mentions : []
+      mentions: Array.isArray(message.mentions) ? message.mentions : [],
+      ...(message.reviewNotes === undefined ? {} : { reviewNotes: sanitizeReviewNotes(message.reviewNotes) })
     }
   }
   if (message?.role === 'assistant' && typeof message.content === 'string' && message.agent) {
@@ -131,7 +133,8 @@ export function parseThread(value: unknown): StoredThread {
     ...t,
     messages: t.messages.map(parseMessage),
     ...(t.queuedMessages === undefined ? {} : {
-      queuedMessages: Array.isArray(t.queuedMessages) ? t.queuedMessages.filter(isQueuedMessage) : []
+      queuedMessages: Array.isArray(t.queuedMessages) ? t.queuedMessages.filter(isQueuedMessage).map((message) =>
+        message.reviewNotes === undefined ? message : { ...message, reviewNotes: sanitizeReviewNotes(message.reviewNotes) }) : []
     }),
     ...(t.queueHold === undefined || t.queueHold === 'manual' || t.queueHold === 'external' ? {} : { queueHold: undefined }),
     ...(t.autoApprove === undefined || isAutoApprove(t.autoApprove) ? {} : { autoApprove: undefined }),
@@ -306,7 +309,7 @@ function summarize(thread: StoredThread, count = thread.messages.length): Thread
     messageCount: count,
     ...(queuedMessages?.length ? {
       queuedMessages: queuedMessages.map((message) => ({
-        ...message, text: '', quote: null,
+        ...message, text: '', quote: null, reviewNotes: undefined,
         attachments: message.attachments.map((attachment) => ({ ...attachment, thumb: null }))
       }))
     } : {})

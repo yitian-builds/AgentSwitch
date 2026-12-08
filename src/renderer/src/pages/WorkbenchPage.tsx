@@ -3,6 +3,8 @@ import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLay
 import { readCodeEditorSelection } from '../lib/editorSelectionBridge'
 import type { CheckpointStatus, RewindPlan } from '@shared/checkpoints'
 import type { OutputFileRef } from '@shared/chat'
+import { noteRangeLabel, type ReviewNote } from '@shared/reviewNotes'
+import { restoreReviewNotes, setReviewNotesAttached, takeAttachedReviewNotes, useReviewNotes } from '../state/reviewNotes'
 import { deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile, isPreviewableImagePath, joinPosixRelative, outputRefsForMessage, prepareOutputFilePills, resolveOutputFileCandidates } from '@shared/fileResolve'
 import { defaultContextWindowFor, getProviderCapabilities } from '@shared/providerCapabilities'
 import type { AutoApprove, ModelOption, ProfileId, ProfileState, RepoBranches, ThreadWorktree, ThreadWorktreeLost, ThreadWorktreeMergeMode, ThreadWorktreeMergeResult, ThreadWorktreeStatus } from '@shared/types'
@@ -90,7 +92,7 @@ import { CacheColdBanner } from '../components/CacheColdBanner'
 import { InterruptedBanner, buildInterruptedResumePrompt, deriveInterruptedTurn } from '../components/InterruptedBanner'
 import { Markdown, MarkdownBase, OutputImage } from '../components/Markdown'
 import { TurnNavigator } from '../components/TurnNavigator'
-import { IconAlert, IconArchive, IconBranch, IconArrowRight, IconArrowUp, IconAt, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconDiff, IconEdit, IconFile, IconFolder, IconFolderTree, IconLock, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconSparkle, IconStop, IconTerminal, IconUndo, IconX, Spinner } from '../components/icons'
+import { IconAlert, IconArchive, IconBranch, IconArrowRight, IconArrowUp, IconAt, IconChat, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconDiff, IconEdit, IconFile, IconFolder, IconFolderTree, IconLock, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconSparkle, IconStop, IconTerminal, IconUndo, IconX, Spinner } from '../components/icons'
 import { findModel, getModelList, loadModels, useModels, useModelsVersion } from '../state/models'
 import { computeExpandedWindowForMessage } from '../lib/chatSearchUi'
 import {
@@ -945,7 +947,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const ref = (p: ProfileState, model: string | null): AgentRef => ({ profileId: p.id, name: p.name, kind: p.kind, model: effectiveModel(model, p) })
   const confirmExternalBusy = () => confirm({ title: t('wb.extBusyTitle'), message: t('wb.extBusyDesc'), confirmLabel: t('wb.extBusySend') })
 
-  const onSend = (text: string, attachments: Attachment[], quote: MessageQuote | null, planFirst = false) => {
+  const onSend = (text: string, attachments: Attachment[], quote: MessageQuote | null, planFirst = false, withReviewNotes = false) => {
     if (!driverP) return
     const found = parseMentions(text, profiles, scanFileReferences(text, attachments))
     const seen = new Set<string>()
@@ -959,7 +961,15 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     }
     else if (joined.length !== participants.length) updateThread(id, { participants: joined })
     engageAutoScroll()
-    return send(id, { text, attachments, quote, planFirst, driver: ref(driverP, driverModel), mentions, participants: joined, projectDir: ctx.projectDir }, confirmExternalBusy)
+    const reviewNotes = withReviewNotes ? takeAttachedReviewNotes(id) : []
+    const body = text || (reviewNotes.length ? t('review.defaultPrompt') : text)
+    const sent = send(id, { text: body, attachments, quote, planFirst, driver: ref(driverP, driverModel), mentions, participants: joined, projectDir: ctx.projectDir,
+      ...(reviewNotes.length ? { reviewNotes } : {}) }, confirmExternalBusy)
+    if (!reviewNotes.length) return sent
+    return sent.catch(() => false).then((ok) => {
+      if (!ok) restoreReviewNotes(id, reviewNotes)
+      return ok
+    })
   }
 
   const onResumeInterrupted = () => {
@@ -1426,7 +1436,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           onRebindProject={onRebindProject}
           onOpenEditorFile={openDocument}
           onHeight={setComposerH}
-          onSend={onSend}
+          onSend={(text, attachments, quote, planFirst) => onSend(text, attachments, quote, planFirst, true)}
           onStop={() => thread && stop(thread.id)}
           canCompact={canCompact}
           compacting={compacting}
@@ -1639,7 +1649,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
         {chatPanel}
         {changesOpen && !editorMaximized && (
           <ChangesPanel key={workDir} changes={fc.changes} loading={fc.loading} readFailed={fc.readFailed} dir={workDir}
-            overlay={changesOverlay}
+            overlay={changesOverlay} threadId={thread && !thread.preview ? thread.id : null}
             onRefresh={showGitTools ? git.refreshAll : fc.refresh} onClose={toggleChanges} onViewHistory={openHistory}
             onEditFile={(p) => codeEditor.openFile(p)} gitRevision={git.revision} gitTools={gitTools
               ? { ...gitTools, disabled: gitTools.disabled || fc.loading }
@@ -2307,6 +2317,31 @@ function MentionChip({ a }: { a: AgentRef }) {
   )
 }
 
+/** Diff comments that went out with a message: folded to one line, expand to read them. */
+function SentReviewNotes({ notes }: { notes: ReviewNote[] }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="mx-4 mt-2.5 min-w-0 border-l-2 border-(--as-border-strong) pl-2.5 text-[12px] leading-[1.5] text-ink-2">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+        className="inline-flex max-w-full items-center gap-1 font-medium text-ink tabular-nums hover:text-accent">
+        <IconChat size={12} className="shrink-0" aria-hidden="true" />
+        <span className="truncate">{t('review.sentWith', { n: notes.length })}</span>
+        <IconChevronDown size={11} className={`shrink-0 transition-transform ${open ? '' : '-rotate-90'}`} />
+      </button>
+      {open && (
+        <ul className="mt-1 space-y-1.5">
+          {notes.map((n) => (
+            <li key={n.id} className="min-w-0">
+              <div className="truncate font-mono text-[11px] text-ink-3 tabular-nums" title={n.path}>{n.path} {noteRangeLabel(n.startLine, n.endLine)}</div>
+              <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text">{n.body}</div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 /** Long user messages start folded (≈6 lines); short ones never show the toggle. */
 const FOLD_PX = 140
 
@@ -2320,6 +2355,7 @@ const UserText = memo(function UserText({ msg, onOpen }: { msg: UserMessage; onO
           <div className="mt-0.5 line-clamp-3 whitespace-pre-wrap">{msg.quote.excerpt}</div>
         </div>
       )}
+      {!!msg.reviewNotes?.length && <SentReviewNotes notes={msg.reviewNotes} />}
       <CollapsibleBody threshold={FOLD_PX + 40} collapsedHeight={FOLD_PX} tone="bubble" className="min-w-0 overflow-clip rounded-[inherit]">
         <div className="min-w-0 px-4 py-2.5">
           <Markdown variant="user" text={prepared.text} userTokens={{
@@ -4062,7 +4098,15 @@ function Composer({
     })
   }
 
-  const canSend = !!driver && (text.trim().length > 0 || atts.length > 0)
+  const reviewNotes = useReviewNotes(threadId)
+  const notesAttached = reviewNotes.attached && reviewNotes.notes.length > 0
+  const wasAttached = useRef(notesAttached)
+  useEffect(() => {
+    // "Attach to message" in the Changes panel: bring the composer forward
+    if (notesAttached && !wasAttached.current) ta.current?.focus({ preventScroll: true })
+    wasAttached.current = notesAttached
+  }, [notesAttached])
+  const canSend = !!driver && (text.trim().length > 0 || atts.length > 0 || notesAttached)
   const doSend = () => {
     if (isCompactCommand(text)) {
       setSlash(null)
@@ -4072,7 +4116,7 @@ function Composer({
       return
     }
     if (!driver) return toast({ kind: 'warn', title: t('wb.noModel'), action: { label: t('wb.addAccount'), run: () => navigate('engines') } })
-    if (!text.trim() && !atts.length) return
+    if (!text.trim() && !atts.length && !notesAttached) return
     if (!isSignedIn(driver))
       return toast({
         kind: 'warn',
@@ -4346,7 +4390,7 @@ function Composer({
           }}
         >
           {quote && (
-            <div className="mx-3.5 mt-3 flex shrink-0 items-start gap-2.5 rounded-xl border border-hairline bg-fill/75 px-3 py-2 text-[12px] text-ink-2">
+            <div className="mx-3.5 mt-3 flex shrink-0 items-start gap-2.5 border-b border-hairline px-2 py-2 text-[12px] text-ink-2">
               <IconQuote size={13} className="mt-0.5 shrink-0 text-accent" />
               <div className="min-w-0 flex-1">
                 <div className="font-medium text-ink">{t('quote.replyingTo', { name: quote.author })}</div>
@@ -4358,6 +4402,27 @@ function Composer({
                 className="shrink-0 rounded-full p-1 text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
                 title={t('quote.remove')}
                 aria-label={t('quote.remove')}
+              >
+                <IconX size={12} />
+              </button>
+            </div>
+          )}
+          {notesAttached && threadId && (
+            <div className="mx-3.5 mt-3 flex shrink-0 items-start gap-2.5 rounded-xl border border-hairline bg-fill/75 px-3 py-2 text-[12px] text-ink-2">
+              <IconChat size={13} className="mt-0.5 shrink-0 text-accent" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-ink tabular-nums">{t('review.chipTitle', { n: reviewNotes.notes.length })}</div>
+                <div className="mt-0.5 truncate text-ink-3 tabular-nums">
+                  {reviewNotes.notes.slice(0, 3).map((n) => `${n.path.slice(n.path.lastIndexOf('/') + 1)} ${noteRangeLabel(n.startLine, n.endLine)}`).join(' · ')}
+                  {reviewNotes.notes.length > 3 ? ' …' : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewNotesAttached(threadId, false)}
+                className="shrink-0 rounded-full p-1 text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
+                title={t('review.detach')}
+                aria-label={t('review.detach')}
               >
                 <IconX size={12} />
               </button>

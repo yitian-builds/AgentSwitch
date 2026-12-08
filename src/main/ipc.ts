@@ -115,9 +115,11 @@ function keyError(e: unknown): Error {
 import { PtyManager } from './ptyManager'
 import { Orchestrator, importSession, threadCwd, threadWorktreesRoot } from './orchestrator'
 import { getSetupCommand, runSetupCommand, setSetupCommand } from './worktreeSetup'
+import { readReviewNotes, writeReviewNotes } from './reviewNotes'
+import { sanitizeReviewNotes } from '@shared/reviewNotes'
 import { abortThreadWorktreeMerge, createThreadWorktree, discardThreadWorktree, mergeThreadWorktree, nameThreadWorktreeBranch, pruneOrphanThreadWorktrees, repoBranches, resolveThreadWorktree, restoreThreadWorktree, threadWorktreeLost, threadWorktreeStatus, ThreadWorktreeError } from './threadWorktree'
 import { cwdExists, historyStat, listHistory, openHistory, searchHistory, writeHandoff } from './history'
-import { deleteThreadData, trashHistorySession } from './threadDelete'
+import { deleteThreadData, reviewNotesRoot, trashHistorySession } from './threadDelete'
 import { clearAccountRateLimitState, clearAccountUsageCache, getAccountQuotaRateLimit, nextQuotaRateLimitExpiry, onQuotaReconcile, onUsageChange, pruneExpiredQuotaErrors, pauseAccountQuota, refreshAccountQuota, refreshUsage, setCustomPrice, syncPrices, snapshot as usageSnapshot, startUsage } from './usage'
 import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from './requestLog'
 import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind, setKiroModelsListener } from './models'
@@ -917,6 +919,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
               excerpt: req.quote.excerpt.trim().slice(0, 1200)
             }
           : null,
+      ...(sanitizedMode === 'chat' && req.reviewNotes !== undefined && { reviewNotes: sanitizeReviewNotes(req.reviewNotes) }),
       ...(worktreeSetup && { worktreeSetup })
     })
   })
@@ -968,6 +971,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     if (typeof title !== 'string') throw new Error('bad request')
     return nameThreadWorktreeBranch(threadWorktreesRoot(), args.threadId, args.projectDir, title.slice(0, 200))
   })
+  ipcMain.handle(IPC.reviewNotesGet, (_e, threadId: unknown) => readReviewNotes(reviewNotesRoot(), threadId))
+  ipcMain.handle(IPC.reviewNotesSet, (_e, threadId: unknown, state: unknown) => writeReviewNotes(reviewNotesRoot(), threadId, state))
   ipcMain.handle(IPC.worktreeSetupGet, (_e, projectDir: unknown) =>
     typeof projectDir === 'string' ? getSetupCommand(setupIO, projectDir) : '')
   ipcMain.handle(IPC.worktreeSetupSet, (_e, projectDir: unknown, command: unknown) => {

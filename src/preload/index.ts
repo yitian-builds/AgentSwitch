@@ -5,6 +5,7 @@ import type { AppInstallRestriction, AppUpdateState } from '@shared/appUpdate'
 import type { CheckpointChoice, CheckpointResult, RewindCheckResult, RewindExecuteResult, TurnCheckpoint } from '@shared/checkpoints'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { ChatBodyPage, ChatChanges, ChatSaveResult, ChatSearchHit, ChatSearchRequest, OpenChats, StoredThread } from '@shared/chat'
+import type { ReviewNotesState } from '@shared/reviewNotes'
 import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceCacheSnapshot, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
 import type { CommitImportRequest, CommitImportResult, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
@@ -199,6 +200,8 @@ const api = {
       ipcRenderer.invoke(IPC.worktreeNameBranch, threadId, projectDir, title),
     /** The project's worktree setup command ('' when none). */
     worktreeSetupGet: (projectDir: string): Promise<string> => ipcRenderer.invoke(IPC.worktreeSetupGet, projectDir),
+    reviewNotesGet: (threadId: string): Promise<ReviewNotesState> => ipcRenderer.invoke(IPC.reviewNotesGet, threadId),
+    reviewNotesSet: (threadId: string, state: ReviewNotesState): Promise<ReviewNotesState> => ipcRenderer.invoke(IPC.reviewNotesSet, threadId, state),
     worktreeSetupSet: (projectDir: string, command: string): Promise<string> => ipcRenderer.invoke(IPC.worktreeSetupSet, projectDir, command),
     worktreeMerge: (threadId: string, projectDir: string, options: { mode: import('@shared/types').ThreadWorktreeMergeMode; message: string }):
       Promise<import('@shared/types').ThreadWorktreeMergeResult> => ipcRenderer.invoke(IPC.worktreeMerge, threadId, projectDir, options),
