@@ -67,7 +67,7 @@ describe('claude stream runtime', () => {
 
   it('turns print args into persistent stream-json args', () => {
     expect(streamArgs(['-p', '--output-format', 'stream-json', '--resume', 's1', '--model', 'opus']))
-      .toEqual(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--model', 'opus', '--permission-prompt-tool', 'stdio'])
+      .toEqual(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--model', 'opus', '--permission-prompt-tool', 'stdio', '--replay-user-messages'])
   })
 
   it('sends the prompt as a user message and streams the reply', async () => {
@@ -195,6 +195,64 @@ describe('claude stream runtime', () => {
     expect(q.events.some((e) => e.t === 'permission')).toBe(false)
     q.emitLine(result())
     await q.handle.done
+  })
+
+  describe('with session state events', () => {
+    const running = { type: 'system', subtype: 'session_state_changed', state: 'running' }
+    const idle = { type: 'system', subtype: 'session_state_changed', state: 'idle' }
+
+    it('ends the turn on idle after the result, not on the result', async () => {
+      const t = await startTurn()
+      t.emitLine(running)
+      t.emitLine(init)
+      t.emitLine(result())
+      await flush()
+      expect(stubs.release).not.toHaveBeenCalled()
+      t.emitLine(idle)
+      await expect(t.handle.done).resolves.toMatchObject({ ok: true })
+      expect(stubs.release).toHaveBeenCalledWith(true)
+    })
+
+    it('steers while running and keeps one reply across the extra CLI turn it causes', async () => {
+      const t = await startTurn()
+      expect(t.handle.canSteer!()).toBe(false)
+      t.emitLine(running)
+      t.emitLine(init)
+      expect(t.handle.canSteer!()).toBe(true)
+      await expect(t.handle.steer!('in French please')).resolves.toBe(true)
+      expect(t.sent.at(-1)).toEqual({ type: 'user', message: { role: 'user', content: 'in French please' }, parent_tool_use_id: null, session_id: '', priority: 'next' })
+      t.emitLine(delta('one two'))
+      t.emitLine(result({ total_cost_usd: 0.1, usage: { input_tokens: 10, output_tokens: 2 } }))
+      // the steer was not folded in: the CLI runs it as its own turn
+      t.emitLine(running)
+      t.emitLine(init)
+      t.emitLine({ type: 'user', isReplay: true, message: { role: 'user', content: 'in French please' } })
+      t.emitLine(delta('un deux'))
+      t.emitLine(result({ total_cost_usd: 0.25, usage: { input_tokens: 30, output_tokens: 4 } }))
+      t.emitLine(idle)
+      const r = await t.handle.done
+      expect(r.ok).toBe(true)
+      expect(t.events.filter((e) => e.t === 'text').map((e: any) => e.delta).join('')).toContain('un deux')
+      const usage = (t.events.filter((e) => e.t === 'usage').at(-1) as any).usage
+      expect(usage).toMatchObject({ input: 40, output: 6, costUsd: 0.25 })
+      expect(t.handle.canSteer!()).toBe(false)
+      await expect(t.handle.steer!('late')).resolves.toBe(false)
+    })
+
+    it('closes the process when idle never follows the result', async () => {
+      const t = await startTurn()
+      t.emitLine(running)
+      t.emitLine(init)
+      vi.useFakeTimers()
+      try {
+        t.emitLine(result())
+        await vi.advanceTimersByTimeAsync(10_000)
+        await expect(t.handle.done).resolves.toMatchObject({ ok: true })
+        expect(stubs.release).toHaveBeenCalledWith(false)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 
   it('returns a stopped result when stopped before the process is ready', async () => {

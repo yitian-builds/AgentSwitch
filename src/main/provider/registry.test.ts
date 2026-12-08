@@ -64,7 +64,7 @@ describe('provider registry', () => {
     expect(providerFor('kiro').runtimes.map((r) => r.id)).toEqual(['acp', 'print'])
     for (const kind of ['claude', 'codex', 'reasonix', 'gemini', 'kiro'] as const)
       for (const runtime of providerFor(kind).runtimes)
-        expect(runtime.capabilities).toEqual({ steer: kind === 'codex' && runtime.id === 'app-server', interrupt: false, setAutoApprove: false })
+        expect(runtime.capabilities).toEqual({ steer: (kind === 'codex' && runtime.id === 'app-server') || (kind === 'claude' && runtime.id === 'stream'), interrupt: false, setAutoApprove: false })
   })
 
   it('runs print-only providers through their own driver', async () => {

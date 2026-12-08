@@ -33,7 +33,7 @@ const buildProviders = (): Record<ProfileKind, Provider> => ({
       {
         id: 'stream',
         label: 'stream-json',
-        capabilities: NO_CAPABILITIES,
+        capabilities: { steer: true, interrupt: false, setAutoApprove: false },
         // Opt-in per account; lightweight probes stay on one-shot print.
         available: (spec, cfg) => cfg.claudeTransport === 'stream' && !spec.ephemeralProbe && !claudeStreamPool.disabled(cfg.id),
         start: (spec, cfg, emit, onLog) => runClaudeStream({ ...spec, cfg }, emit, onLog),
