@@ -19,9 +19,11 @@ import { EditorResizeHandle } from './EditorResizeHandle'
 import { FileTypeIcon, FolderIcon } from './FileTypeIcon'
 import { DiffView } from './Process'
 import { ReviewDiff, ReviewNotesContext } from './ReviewDiff'
-import { isSafeNotePath } from '@shared/reviewNotes'
-import { clearReviewNotes, setReviewNotesAttached, useReviewNotes } from '../state/reviewNotes'
-import { IconBranch, IconChat, IconCheck, IconChevronDown, IconEdit, IconExternal, IconFile, IconFolder, IconMinus, IconPlus, IconRefresh, IconUndo, IconX, Spinner } from './icons'
+import { isSafeNotePath, noteRangeLabel } from '@shared/reviewNotes'
+import { clearReviewNotes, removeReviewNote, setReviewNotesAttached, useReviewNotes } from '../state/reviewNotes'
+import { loadPrReviews, usePrReviews } from '../state/prReviews'
+import { GitHubReviewThread, useSendGithubThreads } from './GitHubReviewThread'
+import { IconBranch, IconChat, IconCheck, IconChevronDown, IconChevronRight, IconEdit, IconExternal, IconFile, IconFolder, IconMinus, IconPlus, IconRefresh, IconUndo, IconX, Spinner } from './icons'
 
 /**
  * 文件修改 panel (right of the chat): the project's working-tree changes from git, or — when
@@ -180,7 +182,8 @@ export function ChangesPanel({
   gitTools,
   gitRevision,
   overlay,
-  threadId = null
+  threadId = null,
+  prUrl = null
 }: {
   changes: FileChanges | null
   loading: boolean
@@ -195,6 +198,8 @@ export function ChangesPanel({
   overlay: boolean
   /** The chat: diff line comments are available in git repos. */
   threadId?: string | null
+  /** The chat's linked PR: its unresolved GitHub review threads are shown with the diff. */
+  prUrl?: string | null
 }) {
   const tools = dir ? gitTools : null
   const [tab, setTab] = useState<'changes' | 'stashes'>('changes')
@@ -215,7 +220,7 @@ export function ChangesPanel({
   const conflictFiles = tools ? files.filter((file) => file.conflicted) : []
   const canShowHistory = !!dir && (!!gitTools || !!changes?.repo)
   const reviewThread = threadId && dir && changes?.repo ? threadId : null
-  const reviewContext = useMemo(() => (reviewThread ? { threadId: reviewThread } : null), [reviewThread])
+  const reviewContext = useMemo(() => (reviewThread ? { threadId: reviewThread, prUrl } : null), [reviewThread, prUrl])
   return (
     <ReviewNotesContext.Provider value={reviewContext}>
     <aside
@@ -290,6 +295,7 @@ export function ChangesPanel({
         </div>
       )}
       {reviewThread && <ReviewNotesBar threadId={reviewThread} />}
+      {reviewThread && prUrl && <GitHubReviewsBar threadId={reviewThread} prUrl={prUrl} />}
       {tools && <GitConflictBar tools={tools} />}
       {tools && <div hidden={tab === 'stashes' || !!tools.status.inProgress || !!tools.status.conflicts}>
         <CommitSection key={dir} git={tools.status} disabled={tools.disabled} run={tools.run} />
@@ -324,6 +330,7 @@ export function ChangesPanel({
         )}
         {(!tools || tab === 'changes') && !!changes?.more && <div className="px-2 py-2 text-[12px] text-ink-3">{t('chg.more', { n: changes.more })}</div>}
         {reviewThread && (!tools || tab === 'changes') && <UnplacedReviewNotes threadId={reviewThread} files={files} split={!!tools?.status.dirty} />}
+        {reviewThread && prUrl && (!tools || tab === 'changes') && <GitHubReviewList threadId={reviewThread} prUrl={prUrl} />}
       </div>
       {tools && dir && <GitCommandLogDrawer key={dir} dir={dir} revision={gitRevision} />}
       {tools && dir && conflictPath && <GitConflictModal key={dir + conflictPath} dir={dir} path={conflictPath}
@@ -343,13 +350,84 @@ function UnplacedReviewNotes({ threadId, files, split }: { threadId: string; fil
   if (!notes.length) return null
   const diffs = split ? splitStagedUnstaged(files) : null
   const visiblePaths = new Set((diffs ? [...diffs.staged, ...diffs.unstaged] : files).filter(canReviewDiff).map((file) => file.path))
-  const unplaced = [...new Set(notes.map((note) => note.path))].filter((path) => !visiblePaths.has(path))
-  return unplaced.map((path) => (
-    <section key={path} className="mt-2 min-w-0">
-      <div className="truncate px-2 py-1 font-mono text-[11px] text-ink-2" title={path}>{path}</div>
-      <ReviewDiff diff="" path={path} threadId={threadId} />
+  const local = notes.filter((note) => note.source === 'local')
+  const unplaced = [...new Set(local.map((note) => note.path))].filter((path) => !visiblePaths.has(path))
+  // CI checks and GitHub threads are not line comments the user wrote: list them for removal only.
+  const evidence = notes.filter((note) => note.source !== 'local')
+  return (
+    <>
+      {unplaced.map((path) => (
+        <section key={path} className="mt-2 min-w-0">
+          <div className="truncate px-2 py-1 font-mono text-[11px] text-ink-2" title={path}>{path}</div>
+          <ReviewDiff diff="" path={path} threadId={threadId} />
+        </section>
+      ))}
+      {evidence.length > 0 && (
+        <section className="mt-2 min-w-0">
+          <div className="px-2 py-1 text-[11px] font-medium text-ink-3">{t('ghr.evidence')}</div>
+          {evidence.map((note) => (
+            <div key={note.id} className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-[12px]">
+              <span className="shrink-0 rounded bg-black/[0.06] px-1 text-[10.5px] font-medium text-ink-2 dark:bg-white/[0.08]">{note.source === 'ci' ? 'CI' : 'GitHub'}</span>
+              <span className="min-w-0 flex-1 truncate text-ink-2 tabular-nums" title={note.ci?.name ?? note.path}>
+                {note.ci?.name ?? `${note.path} ${noteRangeLabel(note.startLine, note.endLine)}`}
+              </span>
+              <button type="button" className="grid size-6 shrink-0 place-items-center rounded text-ink-3 hover:bg-(--as-hover-bg) hover:text-danger focus-visible:outline-2 focus-visible:outline-accent"
+                title={t('review.delete')} aria-label={t('review.delete')} onClick={() => removeReviewNote(threadId, note.id)}><IconX size={12} /></button>
+            </div>
+          ))}
+        </section>
+      )}
+    </>
+  )
+}
+
+/** The PR's unresolved review threads: count, refresh, attach all to the next message. */
+function GitHubReviewsBar({ threadId, prUrl }: { threadId: string; prUrl: string }) {
+  const { loading, data, error } = usePrReviews(threadId, prUrl)
+  const send = useSendGithubThreads(threadId)
+  const open = data?.threads.filter((thread) => !thread.outdated) ?? []
+  const all = data?.threads ?? []
+  return (
+    <div className="flex h-9 shrink-0 items-center gap-2 border-b border-editor-hairline px-3 text-[12px]">
+      <span className="shrink-0 rounded bg-black/[0.06] px-1 text-[10.5px] font-medium text-ink-2 dark:bg-white/[0.08]">GitHub</span>
+      <span className={`min-w-0 flex-1 truncate tabular-nums ${error ? 'text-danger' : 'text-ink-2'}`} title={error ?? undefined}>
+        {error ? t('ghr.failed') : data ? t('ghr.count', { n: open.length, outdated: all.length - open.length }) : t('ghr.loading')}
+      </span>
+      <button type="button" className={`${desktopToolbarButton} w-7 justify-center`} disabled={loading}
+        title={t('ghr.refresh')} aria-label={t('ghr.refresh')} onClick={() => void loadPrReviews(threadId)}>
+        {loading ? <Spinner size={13} /> : <IconRefresh size={14} />}
+      </button>
+      {all.length > 0 && (
+        <button type="button" className={`${desktopToolbarButton} whitespace-nowrap text-accent`}
+          onClick={() => void send(all)}>{t('ghr.sendAll')}</button>
+      )}
+    </div>
+  )
+}
+
+/** All unresolved threads (jump-free list); outdated ones folded away. */
+function GitHubReviewList({ threadId, prUrl }: { threadId: string; prUrl: string }) {
+  const { data } = usePrReviews(threadId, prUrl)
+  const [showOutdated, setShowOutdated] = useState(false)
+  if (!data?.threads.length) return null
+  const current = data.threads.filter((thread) => !thread.outdated)
+  const outdated = data.threads.filter((thread) => thread.outdated)
+  return (
+    <section className="mt-3 min-w-0">
+      <div className="px-2 py-1 text-[11px] font-medium text-ink-3 tabular-nums">{t('ghr.title', { n: current.length })}</div>
+      {current.map((thread) => <GitHubReviewThread key={thread.id} threadId={threadId} thread={thread} showPath />)}
+      {outdated.length > 0 && (
+        <>
+          <button type="button" aria-expanded={showOutdated} onClick={() => setShowOutdated(!showOutdated)}
+            className="mt-1 flex w-full min-w-0 items-center gap-1 rounded px-2 py-1 text-left text-[11px] font-medium text-ink-3 tabular-nums hover:text-ink focus-visible:outline-2 focus-visible:outline-accent">
+            {showOutdated ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+            <span className="min-w-0 truncate">{t('ghr.outdated', { n: outdated.length })}</span>
+          </button>
+          {showOutdated && outdated.map((thread) => <GitHubReviewThread key={thread.id} threadId={threadId} thread={thread} showPath />)}
+        </>
+      )}
     </section>
-  ))
+  )
 }
 
 /** Pending diff comments of the chat: count, attach to the next message, clear. */
@@ -518,7 +596,7 @@ function ChangeGroup({ name, group, viewMode, tools, onEditFile }: {
 
 function FileNoteCount({ threadId, path }: { threadId: string; path: string }) {
   const { notes } = useReviewNotes(threadId)
-  const n = notes.filter((note) => note.path === path).length
+  const n = notes.filter((note) => note.path === path && note.source === 'local').length
   if (!n) return null
   return (
     <span className="inline-flex shrink-0 items-center gap-0.5 text-[10.5px] font-medium text-accent tabular-nums" title={t('review.fileCount', { n })}>

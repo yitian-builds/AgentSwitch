@@ -1,13 +1,15 @@
-import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { REVIEW_NOTE_LIMITS, diffNewLines, noteRangeLabel, parseUnifiedDiff, relocateNote, type DiffRow, type ReviewNote } from '@shared/reviewNotes'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { REVIEW_NOTE_LIMITS, diffNewLines, noteRangeLabel, parseUnifiedDiff, relocateNote, type DiffRow, type PrReviewThread, type ReviewNote } from '@shared/reviewNotes'
 import { useEscape } from '../lib/escStack'
 import { t } from '../state/i18n'
 import { useAppActions } from '../state/AppContext'
 import { addReviewNote, editReviewNote, removeReviewNote, useReviewNotes } from '../state/reviewNotes'
+import { usePrReviews } from '../state/prReviews'
+import { GitHubReviewThread } from './GitHubReviewThread'
 import { IconEdit, IconPlus, IconX } from './icons'
 
 /** Set by the Changes panel when diff line comments are available (git repo + a chat). */
-export const ReviewNotesContext = createContext<{ threadId: string } | null>(null)
+export const ReviewNotesContext = createContext<{ threadId: string; prUrl: string | null } | null>(null)
 
 const rowTone: Record<DiffRow['kind'], string> = {
   meta: 'text-ink-3',
@@ -39,7 +41,19 @@ export function ReviewDiff({ diff, path, threadId }: { diff: string; path: strin
     for (const row of rows) if (row.newLine !== undefined) map.set(row.newLine, row.hunk)
     return map
   }, [rows])
-  const notes = useMemo(() => all.filter((n) => n.path === path), [all, path])
+  const notes = useMemo(() => all.filter((n) => n.path === path && n.source === 'local'), [all, path])
+  const review = useContext(ReviewNotesContext)
+  const { data: prReviews } = usePrReviews(threadId, review?.prUrl ?? null)
+  // GitHub threads under their line: line numbers are at the PR head, so match by content first.
+  const remote = useMemo(() => {
+    const placed = new Map<number, Array<{ thread: PrReviewThread; at: { startLine: number; endLine: number } }>>()
+    for (const thread of prReviews?.threads ?? []) {
+      if (thread.path !== path || thread.outdated || !thread.lineText.length) continue
+      const at = relocateNote(thread, (n) => lines.get(n))
+      if (at) placed.set(at.endLine, [...(placed.get(at.endLine) ?? []), { thread, at }])
+    }
+    return placed
+  }, [prReviews, path, lines])
   const { placed, outdated, marked } = useMemo(() => {
     const placed = new Map<number, Array<ReviewNote & { at: { startLine: number; endLine: number } }>>()
     const outdated: ReviewNote[] = []
@@ -191,6 +205,10 @@ export function ReviewDiff({ diff, path, threadId }: { diff: string; path: strin
                 <span className="px-2 whitespace-pre">{row.text || ' '}</span>
               </div>
               {line !== undefined && placed.get(line)?.map((note) => noteCard(note, noteRangeLabel(note.at.startLine, note.at.endLine)))}
+              {line !== undefined && remote.get(line)?.map(({ thread, at }) => (
+                <GitHubReviewThread key={thread.id} threadId={threadId} thread={thread} style={cardStyle}
+                  label={noteRangeLabel(at.startLine, at.endLine)} />
+              ))}
               {line !== undefined && draft && !drag && draft.end === line && (
                 <div style={cardStyle} className="sticky left-0 border-y border-hairline bg-fill px-3 py-2 font-sans text-[12.5px] whitespace-normal">
                   <div className="font-mono text-[11px] text-ink-3 tabular-nums">{noteRangeLabel(draft.start, draft.end)}</div>

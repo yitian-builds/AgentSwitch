@@ -28,7 +28,8 @@ export function classifyGitHubError(output: string, exitCode: number | string | 
 
 const runLimited = limitConcurrency(2)
 
-export function githubCli(cwd: string, args: string[], host?: string, logCwd = cwd): Promise<string> {
+export function githubCli(cwd: string, args: string[], host?: string, logCwd = cwd,
+  options: { accept?: readonly number[]; logDownload?: boolean } = {}): Promise<string> {
   return runLimited(() => new Promise((resolve, reject) => {
     const started = Date.now()
     let env: NodeJS.ProcessEnv
@@ -36,11 +37,15 @@ export function githubCli(cwd: string, args: string[], host?: string, logCwd = c
     delete env.GH_REPO
     delete env.GH_HOST
     Object.assign(env, { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_NO_EXTENSION_UPDATE_NOTIFIER: '1', GH_PAGER: 'cat', NO_COLOR: '1', LC_ALL: 'C' })
-    const child = execFile('gh', args, { cwd, env, timeout: 30_000, maxBuffer: 1024 * 1024, encoding: 'buffer' },
+    const child = execFile('gh', args, { cwd, env, timeout: options.logDownload ? 60_000 : 30_000,
+      maxBuffer: (options.logDownload ? 16 : 1) * 1024 * 1024, encoding: 'buffer' },
       (error, stdout, stderr) => {
-        recordGitHubCommand(logCwd, args, started, error ? typeof error.code === 'number' ? error.code : null : 0, !error, stdout, stderr)
+        const accepted = !error || (typeof error.code === 'number' && !!options.accept?.includes(error.code) && !!stdout.length)
+        recordGitHubCommand(logCwd, args, started, error ? typeof error.code === 'number' ? error.code : null : 0, accepted,
+          options.logDownload ? Buffer.from('[CI log download]') : stdout, stderr)
         const output = redactGitSecrets(stdout.toString()).trim()
-        if (!error) return resolve(output)
+        if (accepted) return resolve(output)
+        if (!error) return
         const detail = redactGitSecrets([stderr.toString(), stdout.toString()].filter(Boolean).join('\n')).trim()
         reject(new GitHubError(error.killed ? 'timeout' : classifyGitHubError(detail, error.code ?? null), detail.slice(0, 2000) || undefined, host))
       })

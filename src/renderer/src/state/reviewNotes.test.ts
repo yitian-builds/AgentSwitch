@@ -95,4 +95,28 @@ describe('pending review notes', () => {
     expect(user).toBeDefined()
     expect(user?.reviewNotes).toBeUndefined()
   })
+
+  it('attaches GitHub threads once per thread and reports when the note limit cuts them off', async () => {
+    const { githubThreadToNote, REVIEW_NOTE_LIMITS } = await import('@shared/reviewNotes')
+    const make = (id: string) => githubThreadToNote({ id, path: 'src/a.ts', startLine: 2, endLine: 2, lineText: ['b'], outdated: false,
+      comments: [{ author: 'alice', body: 'fix', createdAt: '', url: 'https://github.com/o/r/pull/1' }] }, 1)
+    expect(await notes.attachGithubNotes(thread.id, [make('T1'), make('T2')])).toBe(2)
+    expect(await notes.attachGithubNotes(thread.id, [make('T1')])).toBe(0)
+    const state = notes.getReviewNotes(thread.id)
+    expect(state.attached).toBe(true)
+    expect(state.notes.filter((n) => n.source === 'github').map((n) => n.id)).toEqual([make('T1').id, make('T2').id])
+    const many = Array.from({ length: REVIEW_NOTE_LIMITS.maxNotes }, (_, i) => make(`M${i}`))
+    expect(await notes.attachGithubNotes(thread.id, many)).toBe(-1)
+    expect(notes.getReviewNotes(thread.id).notes).toHaveLength(REVIEW_NOTE_LIMITS.maxNotes)
+  })
+
+  it('attaches the same CI check of the same commit only once', async () => {
+    const ci: ReviewNote = { id: 'ci-1', path: '.agentswitch/ci/test-abcdef0.log', startLine: 1, endLine: 1, lineText: [''],
+      body: 'log', createdAt: 1, source: 'ci', ci: { name: 'test', link: 'https://github.com/o/r/actions/runs/1/job/2', log: true } }
+    expect(await notes.attachReviewEvidence(thread.id, ci)).toBe(true)
+    expect(await notes.attachReviewEvidence(thread.id, { ...ci, id: 'ci-2' })).toBe(true)
+    expect(notes.getReviewNotes(thread.id).notes.filter((n) => n.source === 'ci')).toHaveLength(1)
+    expect(await notes.attachReviewEvidence(thread.id, { ...ci, id: 'ci-3', ci: { ...ci.ci!, link: 'https://github.com/o/r/actions/runs/1/job/3' } })).toBe(true)
+    expect(notes.getReviewNotes(thread.id).notes.filter((n) => n.source === 'ci')).toHaveLength(2)
+  })
 })

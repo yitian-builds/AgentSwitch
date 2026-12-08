@@ -193,6 +193,13 @@ const api = {
       ipcRenderer.invoke(IPC.worktreeStatus, threadId, projectDir, branch),
     pullRequestPreview: (threadId: string): Promise<import('@shared/types').PullRequestResult<import('@shared/types').PullRequestPreview>> =>
       ipcRenderer.invoke(IPC.pullRequestPreview, threadId),
+    watchPrChecks: (id: string | null): Promise<void> => ipcRenderer.invoke(IPC.prChecksWatch, id),
+    onPrChecks: (cb: (update: import('@shared/types').PullRequestChecksUpdate) => void) => subscribe(IPC.prChecksUpdate, cb),
+    attachPrCheck: (id: string, head: string, index: number, name: string, link: string):
+      Promise<import('@shared/types').PullRequestResult<import('@shared/reviewNotes').ReviewNote>> =>
+      ipcRenderer.invoke(IPC.prCheckAttach, id, head, index, name, link),
+    prReviews: (id: string): Promise<import('@shared/types').PullRequestResult<import('@shared/reviewNotes').PrReviews>> =>
+      ipcRenderer.invoke(IPC.prReviews, id),
     pullRequestLogin: (threadId: string): Promise<import('@shared/types').PullRequestResult<SessionId>> =>
       ipcRenderer.invoke(IPC.pullRequestLogin, threadId),
     pullRequestAction: (threadId: string, token: string, action: import('@shared/types').PullRequestAction):

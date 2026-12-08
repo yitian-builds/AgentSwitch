@@ -942,6 +942,29 @@ export interface PullRequest {
   isDraft: boolean
 }
 
+export type PullRequestCheckBucket = 'pass' | 'fail' | 'pending' | 'skipping' | 'cancel'
+export interface PullRequestCheck {
+  name: string
+  workflow: string
+  bucket: PullRequestCheckBucket
+  link: string
+  startedAt: string
+  completedAt: string
+  actions: boolean
+}
+export interface PullRequestChecks {
+  number: number
+  url: string
+  headSha: string
+  checks: PullRequestCheck[]
+}
+export interface PullRequestChecksUpdate {
+  threadId: string
+  snapshot: PullRequestChecks | null
+  completed?: boolean
+  noticeOnly?: boolean
+}
+
 export interface PullRequestPreview {
   token: string
   account: string
@@ -971,6 +994,7 @@ export interface PullRequestActionValue {
   cleaned?: boolean
   draft?: string
   url?: string
+  pushedHead?: string
 }
 
 export type PullRequestResult<T> = { ok: true; value: T } | { ok: false; code: string; message: string; host?: string }
@@ -1122,6 +1146,10 @@ export const IPC = {
   worktreeBranches: 'worktree:branches',
   worktreeStatus: 'worktree:status',
   pullRequestPreview: 'pullRequest:preview',
+  prChecksWatch: 'pullRequest:checksWatch',
+  prChecksUpdate: 'pullRequest:checksUpdate',
+  prCheckAttach: 'pullRequest:checkAttach',
+  prReviews: 'pullRequest:reviews',
   pullRequestAction: 'pullRequest:action',
   pullRequestLogin: 'pullRequest:login',
   worktreeMerge: 'worktree:merge',

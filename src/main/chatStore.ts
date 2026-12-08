@@ -111,6 +111,18 @@ function parseMessage(message: Message | null): Message {
       createdAt: Number.isFinite(message.createdAt) ? message.createdAt : 0
     }
   }
+  if (message?.role === 'system' && message.kind === 'pr-checks' && typeof message.id === 'string') {
+    const ci = message.ci
+    return {
+      role: 'system', kind: 'pr-checks', id: message.id, turnId: '',
+      createdAt: Number.isFinite(message.createdAt) ? message.createdAt : 0,
+      ...(ci && Number.isSafeInteger(ci.number) && Array.isArray(ci.failures) && { ci: {
+        number: ci.number,
+        failures: ci.failures.filter((item) => typeof item?.name === 'string' && typeof item?.link === 'string')
+          .map((item) => ({ name: item.name.slice(0, 250), link: /^https:\/\//i.test(item.link) ? item.link.slice(0, 2048) : '' }))
+      } })
+    }
+  }
   throw new Error('Invalid chat message')
 }
 

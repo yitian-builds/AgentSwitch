@@ -578,7 +578,7 @@ export class Orchestrator {
     try {
       resolved = await this.resolveAttachments(req, cwd, runDir)
       if (!turn.stopped && req.reviewNotes?.length) {
-        turn.reviewNotesPrompt = await reviewNotesPrompt(canReadReviewCode ? cwd : null, req.reviewNotes)
+        turn.reviewNotesPrompt = await reviewNotesPrompt(canReadReviewCode ? cwd : null, req.reviewNotes, app.getPath('userData'), req.threadId)
       }
     } catch (error) {
       this.end(turn, turn.stopped ? 'stopped' : 'error')

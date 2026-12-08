@@ -1,3 +1,4 @@
+import { PrChecksBadge } from '../components/PrChecksBadge'
 import { isPermissionModeSupported, resolvePermissionMode } from '@shared/providerCapabilities'
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type SetStateAction } from 'react'
 import { readCodeEditorSelection } from '../lib/editorSelectionBridge'
@@ -1169,6 +1170,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                 pullRequest={thread?.pullRequest} onPullRequest={setPullRequestModal} onPullRequestLogin={setPullRequestLogin}
                 onAsk={(text) => void onSend(text, [], null)} />
             )}
+            {thread && !thread.preview && thread.pullRequest && <PrChecksBadge key={`pr-checks:${thread.id}`} threadId={thread.id} pr={thread.pullRequest} />}
             {thread && !thread.preview && driverP && (
               <ThreadPermissionButton key={thread.id} threadId={thread.id} override={thread.autoApprove}
                 driver={driverP} running={isThreadBusy(thread)} />
@@ -1662,7 +1664,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
         {chatPanel}
         {changesOpen && !editorMaximized && (
           <ChangesPanel key={workDir} changes={fc.changes} loading={fc.loading} readFailed={fc.readFailed} dir={workDir}
-            overlay={changesOverlay} threadId={thread && !thread.preview ? thread.id : null}
+            overlay={changesOverlay} threadId={thread && !thread.preview ? thread.id : null} prUrl={thread && !thread.preview ? thread.pullRequest?.url ?? null : null}
             onRefresh={showGitTools ? git.refreshAll : fc.refresh} onClose={toggleChanges} onViewHistory={openHistory}
             onEditFile={(p) => codeEditor.openFile(p)} gitRevision={git.revision} gitTools={gitTools
               ? { ...gitTools, disabled: gitTools.disabled || fc.loading }
@@ -2358,7 +2360,7 @@ function SentReviewNotes({ notes }: { notes: ReviewNote[] }) {
         <ul className="mt-1 space-y-1.5">
           {notes.map((n) => (
             <li key={n.id} className="min-w-0">
-              <div className="truncate font-mono text-[11px] text-ink-3 tabular-nums" title={n.path}>{n.path} {noteRangeLabel(n.startLine, n.endLine)}</div>
+              <div className="truncate font-mono text-[11px] text-ink-3 tabular-nums" title={n.path}>{n.ci?.name ?? n.path} {n.ci ? null : noteRangeLabel(n.startLine, n.endLine)}</div>
               <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text">{n.body}</div>
             </li>
           ))}
@@ -2426,6 +2428,16 @@ function CopyText({ text }: { text: string }) {
 }
 
 const SystemDivider = memo(function SystemDivider({ msg }: { msg: SystemMessage }) {
+  if (msg.kind === 'pr-checks') {
+    const ci = msg.ci
+    return ci ? <div className="flex flex-wrap items-center justify-center gap-x-2 py-1 text-[12px] text-ink-2 tabular-nums" role="status">
+      <span>{t('ci.notification', { n: ci.number })} · {ci.failures.length ? t('ci.failures', { n: ci.failures.length }) : t('ci.complete')}</span>
+      {ci.failures.map((check, index) => check.link
+        ? <button key={index} type="button" className="max-w-[180px] truncate text-accent hover:underline" title={check.name}
+            onClick={() => void window.agentswitch.sys.openExternal(check.link)}>{check.name}</button>
+        : <span key={index} className="max-w-[180px] truncate" title={check.name}>{check.name}</span>)}
+    </div> : null
+  }
   if (msg.kind === 'pull-request') {
     const pr = msg.pullRequest
     return pr ? (
@@ -4450,7 +4462,7 @@ function Composer({
               <div className="min-w-0 flex-1">
                 <div className="font-medium text-ink tabular-nums">{t('review.chipTitle', { n: reviewNotes.notes.length })}</div>
                 <div className="mt-0.5 truncate text-ink-3 tabular-nums">
-                  {reviewNotes.notes.slice(0, 3).map((n) => `${n.path.slice(n.path.lastIndexOf('/') + 1)} ${noteRangeLabel(n.startLine, n.endLine)}`).join(' · ')}
+                  {reviewNotes.notes.slice(0, 3).map((n) => n.ci?.name ?? `${n.path.slice(n.path.lastIndexOf('/') + 1)} ${noteRangeLabel(n.startLine, n.endLine)}`).join(' · ')}
                   {reviewNotes.notes.length > 3 ? ' …' : ''}
                 </div>
               </div>

@@ -2,8 +2,10 @@ import { constants } from 'node:fs'
 import { mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { formatCiNotes } from './ciLog'
 import {
   REVIEW_NOTE_LIMITS,
+  formatGithubNotesPrompt,
   formatReviewNotesPrompt,
   isSafeNotePath,
   relocateNote,
@@ -134,8 +136,12 @@ export async function resolveReviewNotes(cwd: string | null, notes: ReviewNote[]
   return out
 }
 
-export async function reviewNotesPrompt(cwd: string | null, notes: unknown): Promise<string> {
+export async function reviewNotesPrompt(cwd: string | null, notes: unknown, staging?: string, threadId?: string): Promise<string> {
   const clean = sanitizeReviewNotes(notes)
   if (!clean.length) return ''
-  return formatReviewNotesPrompt(await resolveReviewNotes(cwd, clean))
+  const code = formatReviewNotesPrompt(await resolveReviewNotes(cwd, clean.filter((note) => note.source === 'local')))
+  const github = formatGithubNotesPrompt(clean, REVIEW_NOTE_LIMITS.maxPromptBytes - Buffer.byteLength(code))
+  const ci = await formatCiNotes(cwd, staging, threadId, clean,
+    REVIEW_NOTE_LIMITS.maxPromptBytes - Buffer.byteLength(code) - Buffer.byteLength(github))
+  return [code, github, ci].filter(Boolean).join('\n\n')
 }

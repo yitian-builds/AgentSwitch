@@ -90,6 +90,27 @@ async function resolveContext(root: string, thread: PullRequestThread): Promise<
 }
 
 const repoArg = (remote: Remote) => `${remote.host}/${remote.owner}/${remote.repo}`
+
+/** Resolve the linked PR from trusted chat state and the repository on every read. */
+export async function resolveLinkedPullRequest(root: string, thread: PullRequestThread) {
+  if (!thread.pullRequest) throw new GitHubError('not-found')
+  const ctx = await resolveContext(root, thread)
+  verifyLinked(thread, ctx)
+  const pr = await view(ctx)
+  verifyLinked(thread, ctx, pr)
+  if (!pr) throw new GitHubError('not-found')
+  return {
+    pr,
+    selector: repoArg(ctx.remote),
+    run: (args: string[], options?: Parameters<typeof githubCli>[4]) =>
+      githubCli(ctx.repo, [...args, '--repo', repoArg(ctx.remote)], ctx.remote.host, ctx.path, options),
+    /** `gh api graphql` on the PR's host; fields go in as -f/-F arguments, never into the query text. */
+    graphql: (query: string, fields: Record<string, string | number>) =>
+      githubCli(ctx.repo, ['api', 'graphql', '--hostname', ctx.remote.host, '-f', `query=${query}`,
+        ...Object.entries(fields).flatMap(([key, value]) => [typeof value === 'number' ? '-F' : '-f', `${key}=${value}`])],
+      ctx.remote.host, ctx.path)
+  }
+}
 const gh = (ctx: Context, args: string[]) => githubCli(ctx.repo, args, ctx.remote.host, ctx.path)
 const api = (ctx: Context, path: string) => gh(ctx, ['api', '--hostname', ctx.remote.host, path])
 
@@ -249,8 +270,8 @@ export class PullRequests {
       }
       if (pr.state !== 'open') throw new GitHubError('not-open')
       if (ctx.branch === pr.baseBranch || ctx.branch === confirmed.defaultBranch) throw new GitHubError('same-branch')
-      await this.commitAndPush(thread, confirmed, ctx, `Update PR #${pr.number}`)
-      return { pullRequest: pr }
+      const pushedHead = await this.commitAndPush(thread, confirmed, ctx, `Update PR #${pr.number}`)
+      return { pullRequest: pr, pushedHead }
     } finally {
       this.working.delete(thread.id)
     }
@@ -276,7 +297,9 @@ export class PullRequests {
     const current = await resolveContext(this.root, thread)
     this.verifyContext(confirmed, current)
     if (this.isBusy(thread.id)) throw new GitHubError('busy')
+    const head = (await current.run(['rev-parse', '--verify', 'HEAD'])).trim()
     await this.pushBranch(current.repo, current.remote.name, current.branch)
+    return head
   }
 
   private async create(thread: PullRequestThread, confirmed: Confirmation, ctx: Context, action: Extract<PullRequestAction, { kind: 'create' }>) {
@@ -289,7 +312,7 @@ export class PullRequests {
       if (error instanceof GitHubError && error.code === 'not-found') throw new GitHubError('missing-base')
       throw error
     })
-    await this.commitAndPush(thread, confirmed, ctx, title)
+    const pushedHead = await this.commitAndPush(thread, confirmed, ctx, title)
     try {
       await withPullRequestBody(action.body, (file) => gh(ctx, ['pr', 'create', '--repo', repoArg(ctx.remote),
         '--base', base, '--head', ctx.branch, '--title', title, '--body-file', file, ...(action.draft ? ['--draft'] : [])]))
@@ -297,11 +320,11 @@ export class PullRequests {
       if (!(error instanceof GitHubError && error.code === 'already-exists' && ctx.commit)) throw error
       const existing = await view(ctx)
       if (existing?.state !== 'open') throw error
-      return { pullRequest: existing, associated: true }
+      return { pullRequest: existing, associated: true, pushedHead }
     }
     const pr = await view(ctx)
     if (!pr || pr.baseBranch !== base || pr.state !== 'open') throw new GitHubError('changed')
-    return { pullRequest: pr, created: true }
+    return { pullRequest: pr, created: true, pushedHead }
   }
 
   private async draft(ctx: Context, confirmed: Confirmation, kind: 'draft-start' | 'draft-read') {

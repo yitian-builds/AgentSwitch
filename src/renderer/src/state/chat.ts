@@ -1145,6 +1145,20 @@ const isStandaloneGitWindow = typeof window !== 'undefined'
   && new URLSearchParams(window.location.search).get('window') === 'git'
 
 if (!isStandaloneGitWindow) {
+  window.agentswitch.chat.onPrChecks?.(async ({ threadId, snapshot, completed }) => {
+    if (!completed || !snapshot) return
+    const id = `ci-${snapshot.number}-${snapshot.headSha}`
+    const current = await ensureThreadLoaded(threadId).catch(() => null)
+    if (!current || current.pullRequest?.url !== snapshot.url || current.messages.some((m) => m.id === id)) return
+    patchThread(threadId, (thread) => thread.pullRequest?.url !== snapshot.url || thread.messages.some((m) => m.id === id)
+      ? thread : { ...thread, messages: [...thread.messages, {
+        role: 'system', kind: 'pr-checks', id, turnId: '', createdAt: now(), ci: {
+          number: snapshot.number, failures: snapshot.checks.filter((check) => check.bucket === 'fail' || check.bucket === 'cancel')
+            .map(({ name, link }) => ({ name, link }))
+        }
+      }] })
+    persistNow()
+  })
   window.agentswitch.chat.onEvent((event) => {
     if (eventsDuringLoad) eventsDuringLoad.push(event)
     else onEvent(event)

@@ -81,8 +81,12 @@ import { ChatTransport } from './chatTransport'
 import { ChatStore } from './chatStore'
 import { isAutoApprove } from './autoApprove'
 import { PullRequests } from './pullRequest'
+import { PrChecksPoller, readPullRequestChecks } from './prChecks'
+import { attachCiCheck } from './ciLog'
+import { readPullRequestReviews } from './prReviews'
+import { notifyDesktopCi } from './desktopNotify'
 import { GitHubError } from './githubCli'
-import type { PullRequestAction, PullRequestResult } from '@shared/types'
+import type { PullRequestAction, PullRequestChecks, PullRequestResult } from '@shared/types'
 import { writeCrashLog } from './crashLog'
 import { createCliUpdateHandler } from './cliUpdate'
 import type { ApiKeyConfig } from '@shared/types'
@@ -866,6 +870,50 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       }
     }
   }
+  const ciPrefs = readSettings().prChecks as {
+    pushed?: Record<string, number>; heads?: string[]; notices?: Record<string, PullRequestChecks>
+  } | undefined
+  const ciPushed = Object.assign(Object.create(null) as Record<string, number>, ciPrefs?.pushed)
+  const ciNotices = Object.assign(Object.create(null) as Record<string, PullRequestChecks>, ciPrefs?.notices)
+  const ciNotified = new Set(Array.isArray(ciPrefs?.heads) ? ciPrefs.heads.filter((head) => typeof head === 'string') : [])
+  const saveCi = () => writeSettings({ prChecks: { pushed: ciPushed, heads: [...ciNotified], notices: ciNotices } })
+  let activeCiChat: string | null = null
+  const ciPoller = new PrChecksPoller({
+    now: Date.now, pushed: ciPushed, notified: ciNotified,
+    read: async (id) => readPullRequestChecks(threadWorktreesRoot(), await pullRequestThread(id)),
+    save: saveCi,
+    publish: (update) => {
+      if (update.completed && update.snapshot) {
+        ciNotices[update.threadId] = update.snapshot
+        saveCi()
+      }
+      send(IPC.prChecksUpdate, update)
+      if (update.completed && update.snapshot &&
+          !(getWindow()?.isFocused() && activeCiChat === update.threadId)) {
+        const n = update.snapshot.number
+        const failures = update.snapshot.checks.filter((check) => check.bucket === 'fail' || check.bucket === 'cancel').length
+        void notifyDesktopCi(t('ci.notification', { n }), t(failures ? 'ci.failures' : 'ci.complete', { n: failures })).catch(() => {})
+      }
+    }
+  })
+  const ciTimer = setInterval(() => ciPoller.tick(), 1000)
+  ciTimer.unref()
+  app.once('will-quit', () => clearInterval(ciTimer))
+  ipcMain.handle(IPC.prChecksWatch, (_e, id: unknown) => {
+    activeCiChat = typeof id === 'string' && /^[\w-]{1,128}$/.test(id) ? id : null
+    if (activeCiChat && ciNotices[activeCiChat]) send(IPC.prChecksUpdate, {
+      threadId: activeCiChat, snapshot: ciNotices[activeCiChat], completed: true, noticeOnly: true
+    })
+    ciPoller.watch(activeCiChat)
+  })
+  ipcMain.handle(IPC.prCheckAttach, (_e, id: unknown, sha: unknown, index: unknown, name: unknown, link: unknown) => prResult(async () => {
+    if (typeof sha !== 'string' || !/^[a-f0-9]{40,64}$/i.test(sha) ||
+        typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 ||
+        typeof name !== 'string' || typeof link !== 'string') throw new GitHubError('invalid-context')
+    return attachCiCheck(threadWorktreesRoot(), app.getPath('userData'), await pullRequestThread(id), sha, index, name, link)
+  }))
+  ipcMain.handle(IPC.prReviews, (_e, id: unknown) => prResult(async () =>
+    readPullRequestReviews(threadWorktreesRoot(), await pullRequestThread(id))))
   ipcMain.handle(IPC.pullRequestPreview, (_e, id: unknown) => prResult(async () =>
     pullRequests.preview(await pullRequestThread(id))))
   ipcMain.handle(IPC.pullRequestLogin, (_e, id: unknown) => prResult(async () => {
@@ -902,6 +950,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     const thread = await pullRequestThread(id)
     const result = await pullRequests.action(thread, token, action)
     if (result.url) await shell.openExternal(result.url)
+    if (result.pushedHead) ciPoller.push(thread.id, result.pushedHead)
     return result
   }))
   ipcMain.handle(IPC.chatSend, async (_e, req: RunRequest) => {

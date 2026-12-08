@@ -180,8 +180,9 @@ export interface SystemMessage {
   role: 'system'
   id: string
   turnId: string
-  kind: 'compact' | 'pull-request'
+  kind: 'compact' | 'pull-request' | 'pr-checks'
   pullRequest?: PullRequest
+  ci?: { number: number; failures: { name: string; link: string }[] }
   /** Accounts whose native CLI sessions were unbound by this compaction (omitted = all). */
   profileIds?: ProfileId[]
   createdAt: number

@@ -57,6 +57,37 @@ export async function addReviewNote(threadId: string, note: Omit<ReviewNote, 'id
   return true
 }
 
+export async function attachReviewEvidence(threadId: string, note: ReviewNote): Promise<boolean> {
+  await loadReviewNotes(threadId)
+  if (deleted.has(threadId)) return false
+  // The same check of the same commit is attached once (its path carries the commit).
+  const same = getReviewNotes(threadId).notes.some((n) => n.source === note.source && n.path === note.path &&
+    n.ci?.name === note.ci?.name && n.ci?.link === note.ci?.link)
+  if (same) {
+    update(threadId, (state) => ({ ...state, attached: true }))
+    return true
+  }
+  if (getReviewNotes(threadId).notes.length >= REVIEW_NOTE_LIMITS.maxNotes) return false
+  update(threadId, (state) => ({ attached: true, notes: [...state.notes, note] }))
+  return true
+}
+
+/**
+ * Attach GitHub review threads as notes (one note per thread; a thread already pending is not
+ * added twice). Returns how many were added, or -1 when the chat's note limit was hit first.
+ */
+export async function attachGithubNotes(threadId: string, notes: ReviewNote[]): Promise<number> {
+  await loadReviewNotes(threadId)
+  if (deleted.has(threadId)) return 0
+  const current = getReviewNotes(threadId).notes
+  const have = new Set(current.map((n) => n.id))
+  const fresh = sanitizeReviewNotes(notes).filter((n) => n.source === 'github' && !have.has(n.id))
+  const room = REVIEW_NOTE_LIMITS.maxNotes - current.length
+  const added = fresh.slice(0, Math.max(0, room))
+  if (added.length || notes.length) update(threadId, (s) => ({ attached: true, notes: [...s.notes, ...added] }))
+  return added.length < fresh.length ? -1 : added.length
+}
+
 export function editReviewNote(threadId: string, id: string, body: string): void {
   update(threadId, (s) => ({ ...s, notes: s.notes.map((n) => (n.id === id ? { ...n, body } : n)) }))
 }

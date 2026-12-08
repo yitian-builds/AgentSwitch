@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ReviewNote } from '@shared/reviewNotes'
+import { githubThreadToNote } from '@shared/reviewNotes'
 import { readReviewNotes, removeReviewNotes, resolveReviewNotes, reviewNotesFile, reviewNotesPrompt, writeReviewNotes } from './reviewNotes'
 
 const note: ReviewNote = {
@@ -111,5 +112,17 @@ describe('review notes prompt inputs', () => {
     expect(await reviewNotesPrompt(cwd, [])).toBe('')
     expect(await reviewNotesPrompt(cwd, [{ ...note, path: '..' }])).toBe('')
     expect(await reviewNotesPrompt(null, [note])).toContain('下面是当时的内容')
+  })
+
+  it('combines local notes and GitHub review threads within one byte budget', async () => {
+    const github = githubThreadToNote({
+      id: 'PRRT_1', path: 'src/x.ts', startLine: 1, endLine: 1, lineText: ['x'], outdated: false,
+      comments: [{ author: 'alice', body: '长'.repeat(3000), createdAt: '', url: 'https://github.com/o/r/pull/1' }]
+    }, 1)
+    const prompt = await reviewNotesPrompt(null, [note, github, { ...github, id: 'gh-2' }, { ...github, id: 'gh-3' }])
+    expect(prompt).toContain('## 代码批注')
+    expect(prompt).toContain('以下是 PR 评审者的意见')
+    expect(prompt.indexOf('## 代码批注')).toBeLessThan(prompt.indexOf('## GitHub PR 评审意见'))
+    expect(Buffer.byteLength(prompt)).toBeLessThanOrEqual(16_000 + 2)
   })
 })
