@@ -354,6 +354,7 @@ const withDefaults = (p: ProfileConfig): ProfileConfig => {
       ? { agyTransport: p.agyTransport === 'acp' ? ('acp' as const) : ('print' as const) }
       : {}),
     ...(p.kind === 'codex' ? { codexTransport: p.codexTransport === 'app-server' ? ('app-server' as const) : ('exec' as const) } : {}),
+    ...(p.kind === 'claude' ? { claudeTransport: p.claudeTransport === 'stream' ? ('stream' as const) : ('print' as const) } : {}),
     extraEnv
   }
 }
@@ -588,6 +589,8 @@ export function updateProfile(id: ProfileId, patch: Partial<ProfileConfig>): Pro
   else if (rest.agyTransport !== undefined && rest.agyTransport !== 'acp') rest.agyTransport = 'print'
   if (cur.kind !== 'codex') delete rest.codexTransport
   else if (rest.codexTransport !== undefined && rest.codexTransport !== 'app-server') rest.codexTransport = 'exec'
+  if (cur.kind !== 'claude') delete rest.claudeTransport
+  else if (rest.claudeTransport !== undefined && rest.claudeTransport !== 'stream') rest.claudeTransport = 'print'
   delete rest.apiKey
   if (cur.kind === 'reasonix') {
     delete rest.loginCommand

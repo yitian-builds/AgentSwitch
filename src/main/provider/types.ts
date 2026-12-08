@@ -66,6 +66,8 @@ export interface StreamAdapter {
   finish?: (emit: Emit) => void | Promise<void>
   sessionId: () => string | null
   model: () => string | null
+  /** Cumulative session cost the CLI last reported (claude only). */
+  totalCost?: () => number | null
   /** Final result as reported by the CLI's own "done" event; null if it never arrived. */
   result: () => { ok: boolean; error: string | null } | null
 }
@@ -84,7 +86,7 @@ export const NO_CAPABILITIES: RuntimeCapabilities = Object.freeze({ steer: false
 
 /** One way of running a turn (a persistent ACP session, a one-shot print process, …). */
 export interface ProviderRuntime {
-  readonly id: 'acp' | 'app-server' | 'print'
+  readonly id: 'acp' | 'app-server' | 'stream' | 'print'
   /** Shown in the debug log (e.g. codex's print runtime is `exec`); defaults to id. */
   readonly label?: string
   readonly capabilities: RuntimeCapabilities

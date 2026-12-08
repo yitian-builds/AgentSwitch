@@ -123,6 +123,8 @@ export interface ProfileConfig {
   agyTransport?: 'print' | 'acp'
   /** Codex chat transport: one-shot `codex exec` per turn, or a persistent `codex app-server` (opt-in). */
   codexTransport?: 'exec' | 'app-server'
+  /** Claude chat transport: one-shot `claude -p` per turn, or a persistent stream-json process per session (opt-in). */
+  claudeTransport?: 'print' | 'stream'
   /** Set when the account connects with an API key instead of the CLI's sign-in; fixed at creation. */
   apiKey?: ApiKeyConfig
   createdAt: number

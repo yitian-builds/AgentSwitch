@@ -23,6 +23,7 @@ import type {
 import { runAgent, type RunHandle } from './agentRunner'
 import { agyAcpPool } from './acp/pool'
 import { codexAppServerPool } from './provider/codexAppServer/pool'
+import { claudeStreamPool } from './provider/claudeStream/pool'
 import { FileBaseline } from './fileBaseline'
 import { resolveRunModel } from './models'
 import { clearAccountRateLimitState, recordLimited, recordQuota, recordRun, refreshPostRunQuota } from './usage'
@@ -1540,7 +1541,8 @@ export class Orchestrator {
     const budget = contextBudgetFor(reportedContextWindow(transcript, cfg.id, model, cfg.kind) ?? defaultContextWindowFor(cfg.kind, model))
     // A warm app-server keeps the thread (and its history MCP server) loaded across turns, so the
     // history file must live at a stable path instead of a per-turn temp dir.
-    const codexWarm = cfg.kind === 'codex' && cfg.codexTransport === 'app-server' && !codexAppServerPool.disabled(cfg.id)
+    const codexWarm = (cfg.kind === 'codex' && cfg.codexTransport === 'app-server' && !codexAppServerPool.disabled(cfg.id))
+      || (cfg.kind === 'claude' && cfg.claudeTransport === 'stream' && !claudeStreamPool.disabled(cfg.id))
     let threadHistory: ThreadHistoryConfig | undefined
     if ((acp || codexWarm) && historySupported) {
       try {

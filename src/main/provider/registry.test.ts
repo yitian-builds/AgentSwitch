@@ -6,7 +6,11 @@ const stubs = vi.hoisted(() => {
   class AgyAcpStartupError extends Error {}
   class KiroAcpStartupError extends Error {}
   class CodexAppServerStartupError extends Error {}
+  class ClaudeStreamStartupError extends Error {}
   return {
+    ClaudeStreamStartupError,
+    runClaudeStream: vi.fn(),
+    claudeDisabled: vi.fn(() => false),
     AgyAcpStartupError,
     KiroAcpStartupError,
     CodexAppServerStartupError,
@@ -27,6 +31,8 @@ vi.mock('../acp/kiroSession', () => ({ KiroAcpStartupError: stubs.KiroAcpStartup
 vi.mock('../acp/pool', () => ({ agyAcpPool: { disabled: stubs.agyDisabled }, kiroAcpPool: { disabled: stubs.kiroDisabled } }))
 vi.mock('./codexAppServer/runtime', () => ({ CodexAppServerStartupError: stubs.CodexAppServerStartupError, runCodexAppServer: stubs.runCodexAppServer }))
 vi.mock('./codexAppServer/pool', () => ({ codexAppServerPool: { disabled: stubs.codexDisabled } }))
+vi.mock('./claudeStream/runtime', () => ({ ClaudeStreamStartupError: stubs.ClaudeStreamStartupError, runClaudeStream: stubs.runClaudeStream }))
+vi.mock('./claudeStream/pool', () => ({ claudeStreamPool: { disabled: stubs.claudeDisabled } }))
 vi.mock('./printRuntime', () => ({ runPrintAgent: stubs.runPrintAgent }))
 vi.mock('./kiro', () => ({ runKiroPrintAgent: stubs.runKiroPrintAgent }))
 vi.mock('./claude', () => ({ claudePrintDriver: { name: 'claude' } }))
@@ -47,10 +53,11 @@ describe('provider registry', () => {
     stubs.agyDisabled.mockReturnValue(false)
     stubs.kiroDisabled.mockReturnValue(false)
     stubs.codexDisabled.mockReturnValue(false)
+    stubs.claudeDisabled.mockReturnValue(false)
   })
 
   it('lists runtimes best first with print as the last resort', () => {
-    expect(providerFor('claude').runtimes.map((r) => r.id)).toEqual(['print'])
+    expect(providerFor('claude').runtimes.map((r) => r.id)).toEqual(['stream', 'print'])
     expect(providerFor('codex').runtimes.map((r) => r.id)).toEqual(['app-server', 'print'])
     expect(providerFor('reasonix').runtimes.map((r) => r.id)).toEqual(['print'])
     expect(providerFor('gemini').runtimes.map((r) => r.id)).toEqual(['acp', 'print'])
@@ -157,5 +164,30 @@ describe('provider registry', () => {
     expect(log).toHaveBeenCalledWith('[APP-SERVER startup] no thread\n')
     expect(emit).toHaveBeenCalledWith({ t: 'notice', message: 'main.runtimeFallback' })
     expect(log.mock.calls.map((c) => c[0]).join('')).toContain('runtime: codex · exec (fallback from app-server)')
+  })
+
+  it('keeps Claude on print unless stream is selected, healthy and not a probe', async () => {
+    stubs.runPrintAgent.mockReturnValue(handle(Promise.resolve(ok('print'))))
+    const printCfg = cfg('claude', { claudeTransport: 'print' })
+    await startProvider(spec(printCfg), printCfg, vi.fn(), vi.fn()).done
+    const streamCfg = cfg('claude', { claudeTransport: 'stream' })
+    await startProvider(spec(streamCfg, { ephemeralProbe: true }), streamCfg, vi.fn(), vi.fn()).done
+    stubs.claudeDisabled.mockReturnValue(true)
+    await startProvider(spec(streamCfg), streamCfg, vi.fn(), vi.fn()).done
+    expect(stubs.runClaudeStream).not.toHaveBeenCalled()
+    expect(stubs.runPrintAgent).toHaveBeenCalledTimes(3)
+  })
+
+  it('runs Claude on stream-json and falls back to print when it fails to start', async () => {
+    const c = cfg('claude', { claudeTransport: 'stream' })
+    stubs.runClaudeStream.mockReturnValueOnce(handle(Promise.resolve(ok('stream'))))
+    const log = vi.fn()
+    await expect(startProvider(spec(c), c, vi.fn(), log).done).resolves.toMatchObject({ text: 'stream' })
+    expect(log.mock.calls[0][0]).toContain('runtime: claude · stream-json')
+    stubs.runClaudeStream.mockReturnValueOnce(handle(Promise.reject(new stubs.ClaudeStreamStartupError('no init'))))
+    stubs.runPrintAgent.mockReturnValue(handle(Promise.resolve(ok('print'))))
+    const log2 = vi.fn()
+    await expect(startProvider(spec(c), c, vi.fn(), log2).done).resolves.toMatchObject({ text: 'print' })
+    expect(log2.mock.calls.map((x) => x[0]).join('')).toContain('runtime: claude · print (fallback from stream-json)')
   })
 })

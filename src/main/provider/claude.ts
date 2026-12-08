@@ -43,7 +43,12 @@ function claudeCliMode(cfg: ProfileConfig, cwd: string): string {
   return 'auto'
 }
 
-export function claudeAdapter(s: RunSpec, runStartedAt = Date.now()): StreamAdapter {
+export interface ClaudeAdapterOptions {
+  /** Known cumulative session cost before this turn (a warm stream-json process); skips reading it from the session log. */
+  costBefore?: number | null
+}
+
+export function claudeAdapter(s: RunSpec, runStartedAt = Date.now(), opts: ClaudeAdapterOptions = {}): StreamAdapter {
   let session: string | null = null
   let model: string | null = null
   let result: { ok: boolean; error: string | null } | null = null
@@ -53,7 +58,9 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now()): StreamAdap
   /** Context size of the latest API request (result.usage sums all requests of the turn). */
   let lastContext = 0
   // total_cost_usd is the resumed session's running total: remember where this run starts
-  let costBefore: number | null = null
+  let costBefore: number | null = opts.costBefore ?? null
+  /** The CLI's cumulative total from this run's `result`: the next warm turn's starting point. */
+  let lastTotalCost: number | null = null
   /** Per-message usage, reported instead when the run ends without its `result` (stopped / killed). */
   const streamed = new MessageUsage()
   let streamMsg: string | null = null
@@ -127,11 +134,12 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now()): StreamAdap
   return {
     args,
     stdin: prepareAdapterPrompt(s),
-    prepare: async () => {
+    prepare: opts.costBefore !== undefined ? undefined : async () => {
       costBefore = await claudeCostBeforeAsync(claudeConfigDir(s.cfg), s.resume)
     },
     sessionId: () => session,
     model: () => resolveRunModel(s.cfg, model, s.model),
+    totalCost: () => lastTotalCost,
     result: () => result,
     // no `result` (stopped, killed, crashed): what the streamed API messages reported; cost unknown
     finish: (emit) => {
@@ -328,6 +336,7 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now()): StreamAdap
             }
           })
           session = d.session_id ?? session
+          if (typeof d.total_cost_usd === 'number' && Number.isFinite(d.total_cost_usd)) lastTotalCost = d.total_cost_usd
           result = d.is_error || d.subtype !== 'success' ? { ok: false, error: String(d.result || d.api_error_status || d.subtype || 'error') } : { ok: true, error: null }
           if (result.ok) {
             for (const entry of reqMap.values()) flushClaudeReq(entry, emit)

@@ -6,6 +6,8 @@ import { agyAcpPool, kiroAcpPool } from '../acp/pool'
 import { agyPrintDriver } from './agy'
 import { claudePrintDriver } from './claude'
 import { codexPrintDriver } from './codex'
+import { ClaudeStreamStartupError, runClaudeStream } from './claudeStream/runtime'
+import { claudeStreamPool } from './claudeStream/pool'
 import { CodexAppServerStartupError, runCodexAppServer } from './codexAppServer/runtime'
 import { codexAppServerPool } from './codexAppServer/pool'
 import { runKiroPrintAgent } from './kiro'
@@ -25,7 +27,21 @@ const printRuntime = (driver: PrintDriver, label?: string): ProviderRuntime => (
 // may not be initialised yet while this module loads.
 let providers: Record<ProfileKind, Provider> | null = null
 const buildProviders = (): Record<ProfileKind, Provider> => ({
-  claude: { kind: 'claude', runtimes: [printRuntime(claudePrintDriver)] },
+  claude: {
+    kind: 'claude',
+    runtimes: [
+      {
+        id: 'stream',
+        label: 'stream-json',
+        capabilities: NO_CAPABILITIES,
+        // Opt-in per account; lightweight probes stay on one-shot print.
+        available: (spec, cfg) => cfg.claudeTransport === 'stream' && !spec.ephemeralProbe && !claudeStreamPool.disabled(cfg.id),
+        start: (spec, cfg, emit, onLog) => runClaudeStream({ ...spec, cfg }, emit, onLog),
+        isStartupError: (error): error is Error => error instanceof ClaudeStreamStartupError
+      },
+      printRuntime(claudePrintDriver)
+    ]
+  },
   codex: {
     kind: 'codex',
     runtimes: [

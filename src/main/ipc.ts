@@ -71,6 +71,7 @@ import { secrets } from './secrets'
 import { permissions } from './acp/permissions'
 import { agyAcpPool, kiroAcpPool } from './acp/pool'
 import { codexAppServerPool } from './provider/codexAppServer/pool'
+import { claudeStreamPool } from './provider/claudeStream/pool'
 import { ptyModeAllowed } from './apiKey'
 import { extractLatestPtyRunOutput, isKiroAlreadyLoggedInOutput } from './kiro'
 import { capChatProcessEvent, chatEventBatchKey, createIpcBatch, isChatDelta, mergeChatDelta, mergePtyData } from './ipcBatch'
@@ -313,6 +314,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     retireAgyAcpOnCliUpdate: () => agyAcpPool.retireOnCliUpdate(),
     retireKiroAcpOnCliUpdate: () => kiroAcpPool.retireOnCliUpdate(),
     retireCodexAppServerOnCliUpdate: () => codexAppServerPool.retireOnCliUpdate(),
+    retireClaudeStreamOnCliUpdate: () => claudeStreamPool.retireOnCliUpdate(),
     listProfiles: listConfigs,
     isProfileRunning: (id) => {
       const mode = ptys.sessionMode(id)
@@ -371,6 +373,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     clearProfileKeychainCache(resolveProfileDir(cfg))
     agyAcpPool.retire(id)
     codexAppServerPool.retire(id)
+    claudeStreamPool.retire(id)
     complete()
     void refreshAccountQuota(id).catch((err) => console.warn('[usage] refreshing account quota failed', err))
   }
@@ -459,6 +462,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     ptys.forget(`run:${pid}`)
     if (!reasonix) agyAcpPool.retire(pid, undefined, true)
     codexAppServerPool.retire(pid)
+    claudeStreamPool.retire(pid)
     if (getConfig(pid).kind === 'kiro') kiroAcpPool.retire(pid, undefined, true)
     forgetModels(pid)
     if (!reasonix) clearAccountUsageCache(pid)
@@ -542,6 +546,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       ptys.forget(`run:${id}`)
       agyAcpPool.retire(id, undefined, true)
       codexAppServerPool.retire(id)
+      claudeStreamPool.retire(id)
       if (cfg.kind === 'kiro') {
         kiroAcpPool.retire(id, undefined, true)
         if (forceRelogin) clearKiroIdentityCache(id)
