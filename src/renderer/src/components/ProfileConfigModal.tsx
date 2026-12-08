@@ -98,6 +98,8 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
 
   const defSpec = resolveSpec(form.defaultModel, profile.id)
   const acp = caps.supportsInteractiveTransport && form.agyTransport === 'acp'
+  const appServer = profile.kind === 'codex' && form.codexTransport === 'app-server'
+  const claudeStream = profile.kind === 'claude' && form.claudeTransport === 'stream'
   const set = <K extends keyof ProfileConfig>(k: K, v: ProfileConfig[K]) => setForm((f) => ({ ...f, [k]: v }))
 
   const save = async () => {
@@ -117,6 +119,8 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
         defaultModel: form.defaultModel ?? '',
         autoApprove: resolvePermissionMode(profile.kind, form.autoApprove),
         ...(caps.supportsInteractiveTransport ? { agyTransport: acp ? 'acp' : 'print' } : {}),
+        ...(profile.kind === 'codex' ? { codexTransport: appServer ? 'app-server' : 'exec' } : {}),
+        ...(profile.kind === 'claude' ? { claudeTransport: claudeStream ? 'stream' : 'print' } : {}),
         extraEnv: textToEnv(envText)
       })
       if (modelConfigChanged) refreshModels()
@@ -299,6 +303,40 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
               {t('cfg.acp')}
             </label>
             <p id="agy-transport-hint" className="mt-1.5 text-[12px] leading-relaxed text-ink-3">{t('cfg.acpHint')}</p>
+          </div>
+        )}
+
+        {profile.kind === 'codex' && (
+          <div>
+            <label className="flex w-fit items-center gap-2 text-[13px] font-medium text-ink">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={appServer}
+                aria-describedby="codex-transport-hint"
+                className="size-4 accent-accent"
+                onChange={(e) => set('codexTransport', e.target.checked ? 'app-server' : 'exec')}
+              />
+              {t('cfg.codexAppServer')}
+            </label>
+            <p id="codex-transport-hint" className="mt-1.5 text-[12px] leading-relaxed text-ink-3">{t('cfg.codexAppServerHint')}</p>
+          </div>
+        )}
+
+        {profile.kind === 'claude' && (
+          <div>
+            <label className="flex w-fit items-center gap-2 text-[13px] font-medium text-ink">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={claudeStream}
+                aria-describedby="claude-transport-hint"
+                className="size-4 accent-accent"
+                onChange={(e) => set('claudeTransport', e.target.checked ? 'stream' : 'print')}
+              />
+              {t('cfg.claudeStream')}
+            </label>
+            <p id="claude-transport-hint" className="mt-1.5 text-[12px] leading-relaxed text-ink-3">{t('cfg.claudeStreamHint')}</p>
           </div>
         )}
 

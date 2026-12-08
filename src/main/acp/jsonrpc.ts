@@ -1,6 +1,6 @@
 import type { Readable, Writable } from 'node:stream'
 
-export type RpcRequestHandler = (method: string, params: unknown) => unknown
+export type RpcRequestHandler = (method: string, params: unknown, id: string | number | null) => unknown
 export type RpcNotificationHandler = (method: string, params: unknown) => void
 
 export class JsonRpcError extends Error {
@@ -39,7 +39,11 @@ export class JsonRpc {
     stdout: Readable,
     private readonly onLog: (line: string) => void,
     private readonly onRequest?: RpcRequestHandler,
-    private readonly onNotification?: RpcNotificationHandler
+    private readonly onNotification?: RpcNotificationHandler,
+    /** Prefix of protocol log lines in the debug drawer. */
+    private readonly label = 'ACP',
+    /** codex app-server omits the `jsonrpc` member (JSON-RPC lite). */
+    private readonly lite = false
   ) {
     stdout.setEncoding('utf8')
     stdout.on('data', (chunk: string) => {
@@ -53,8 +57,8 @@ export class JsonRpc {
       this.buffer = ''
     })
     // The process owner closes RPC after collecting its exit status and stderr.
-    stdin.on('error', (error) => this.onLog(`[ACP stdin] ${error.message}\n`))
-    stdout.on('error', (error) => this.onLog(`[ACP stdout] ${error.message}\n`))
+    stdin.on('error', (error) => this.onLog(`[${this.label} stdin] ${error.message}\n`))
+    stdout.on('error', (error) => this.onLog(`[${this.label} stdout] ${error.message}\n`))
   }
 
   request<T = unknown>(method: string, params: unknown, timeoutMs?: number, onResponse?: () => void): Promise<T> {
@@ -93,14 +97,14 @@ export class JsonRpc {
 
   private write(fields: Record<string, unknown>): void {
     if (this.closed) throw this.closed
-    const line = JSON.stringify({ jsonrpc: '2.0', ...fields })
+    const line = JSON.stringify(this.lite ? fields : { jsonrpc: '2.0', ...fields })
     this.stdin.write(line + '\n')
-    this.onLog(`[ACP →] ${clipLogLine(line)}\n`)
+    this.onLog(`[${this.label} →] ${clipLogLine(line)}\n`)
   }
 
   private receive(raw: string): void {
     if (this.closed || !raw.trim()) return
-    this.onLog(`[ACP ←] ${clipLogLine(raw)}\n`)
+    this.onLog(`[${this.label} ←] ${clipLogLine(raw)}\n`)
     let value: unknown
     try {
       value = JSON.parse(raw)
@@ -116,7 +120,7 @@ export class JsonRpc {
         try {
           this.onNotification?.(method, params)
         } catch (e) {
-          this.onLog(`[ACP notification] ${asError(e).message}\n`)
+          this.onLog(`[${this.label} notification] ${asError(e).message}\n`)
         }
       }
       return
@@ -139,7 +143,7 @@ export class JsonRpc {
     let response: Record<string, unknown>
     try {
       if (!this.onRequest) throw new JsonRpcError(-32601, 'Method not found')
-      const handled = this.onRequest(method, params)
+      const handled = this.onRequest(method, params, id)
       // Synchronous handlers can answer permissions before another stop can intervene.
       const result = handled instanceof Promise ? await handled : handled
       response = { id, result: result ?? null }
@@ -151,7 +155,7 @@ export class JsonRpc {
     try {
       this.write(response)
     } catch (e) {
-      this.onLog(`[ACP response] ${asError(e).message}\n`)
+      this.onLog(`[${this.label} response] ${asError(e).message}\n`)
     }
   }
 }

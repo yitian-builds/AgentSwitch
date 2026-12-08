@@ -26,7 +26,13 @@ state.userDataDir = tempDir('agentswitch-quota-rl-userdata-')
 
 vi.mock('electron', () => ({
   app: { getPath: () => state.userDataDir },
-  net: { fetch: (...args: unknown[]) => fetchMock(...args) },
+  // Price-table downloads use net.fetch only without a proxy (CI) and curl with one: keep them out
+  // of fetchMock so the OAuth call counts below do not depend on the machine's proxy settings.
+  net: {
+    fetch: (...args: unknown[]) => /^https:\/\/(raw\.githubusercontent\.com\/BerriAI|models\.dev|openrouter\.ai)\//.test(String(args[0]))
+      ? Promise.reject(new Error('price download disabled in tests'))
+      : fetchMock(...args)
+  },
   safeStorage: {}
 }))
 

@@ -121,6 +121,10 @@ export interface ProfileConfig {
   autoApprove: AutoApprove
   /** Gemini chat transport. Existing accounts use print mode unless opted in. */
   agyTransport?: 'print' | 'acp'
+  /** Codex chat transport: one-shot `codex exec` per turn, or a persistent `codex app-server` (opt-in). */
+  codexTransport?: 'exec' | 'app-server'
+  /** Claude chat transport: one-shot `claude -p` per turn, or a persistent stream-json process per session (opt-in). */
+  claudeTransport?: 'print' | 'stream'
   /** Set when the account connects with an API key instead of the CLI's sign-in; fixed at creation. */
   apiKey?: ApiKeyConfig
   createdAt: number
@@ -196,6 +200,7 @@ export interface RunRequest {
   /** History before the current user message, in display order. */
   transcript: TranscriptEntry[]
   sessionScope?: string
+  planFirst?: boolean
   /** 'handoff': the driver only writes a handoff document (saved to .agentswitch/handoffs/). */
   mode?: 'chat' | 'handoff'
   /** Handoff target account (mode 'handoff'). */
@@ -542,10 +547,29 @@ export interface PermissionOption {
   warning?: string
 }
 
+export interface PermissionQuestion {
+  id: string
+  header?: string
+  question: string
+  multiSelect: boolean
+  allowOther: boolean
+  options: Array<{ id: string; label: string; description?: string }>
+}
+
+export type PermissionAnswer =
+  | { kind: 'answers'; answers: Record<string, { optionIds: string[]; other?: string }> }
+  | { kind: 'plan'; decision: 'approve' | 'revise'; feedback?: string }
+
+export type PermissionAnswerResult =
+  | { ok: true }
+  | { ok: false; code: 'invalid_answer' | 'decision_not_applicable' | 'already_resolved' | 'relay_full_access' }
+
 export interface PermissionEvent {
   t: 'permission'
   requestId: string
-  kind: 'approval' | 'question'
+  kind: 'approval' | 'question' | 'plan'
+  questions?: PermissionQuestion[]
+  plan?: { markdown: string; truncated?: true; requiresFullAccess?: true }
   activityId?: string
   title: string
   detail?: string
@@ -557,6 +581,8 @@ export interface PermissionResolution {
   outcome: 'selected' | 'cancelled' | 'timeout'
   optionId?: string
   label?: string
+  answers?: Array<{ questionId: string; labels: string[] }>
+  planDecision?: 'approve' | 'revise'
   by: 'user' | 'auto'
 }
 
@@ -705,6 +731,7 @@ export type ChatEvent =
   | { kind: 'turn-end'; threadId: string; turnId: string; status: 'done' | 'stopped' | 'error' }
 
 export interface ProfileState extends ProfileConfig {
+  supportsPlanFirst?: boolean
   status: ProfileStatus
   rateLimitedUntil?: number | null
   rateLimitReason?: string | null
@@ -960,7 +987,10 @@ export const IPC = {
   chatStopStep: 'chat:stopStep',
   chatActive: 'chat:active',
   chatPermissionReply: 'chat:permissionReply',
+  chatPermissionAnswer: 'chat:permissionAnswer',
   chatPendingPermissions: 'chat:pendingPermissions',
+  chatCanSteer: 'chat:canSteer',
+  chatSteer: 'chat:steer',
   chatResume: 'chat:resume',
   chatEvent: 'chat:event',
   chatExportHandoff: 'chat:exportHandoff',

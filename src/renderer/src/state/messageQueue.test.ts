@@ -10,6 +10,12 @@ const input: MessageInput = {
 }
 
 describe('message queue', () => {
+  it('keeps plan-first set on the queued message that requested it', () => {
+    const queue = enqueueMessage(undefined, 'plan', { ...input, planFirst: true })
+    expect(dequeueMessage(queue)?.message.planFirst).toBe(true)
+    expect(dequeueMessage(enqueueMessage(undefined, 'normal', input))?.message.planFirst).toBeUndefined()
+  })
+
   it('takes a snapshot of all send parameters and dequeues one entry at a time in order', () => {
     const first = enqueueMessage(undefined, '1', input)
     const second = enqueueMessage(first, '2', { ...input, text: 'second' })

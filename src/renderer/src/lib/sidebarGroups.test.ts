@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Thread } from '@shared/chat'
-import { getSidebarGroups, getTimeGroupedThreads, loadCollapsedProjects, saveCollapsedProjects } from './sidebarGroups'
+import { getSidebarGroups, getTimeGroupedThreads, isTimeGroupCollapsed, loadCollapsedProjects, loadTimeGroupState, saveCollapsedProjects, saveTimeGroupState } from './sidebarGroups'
 
 const projectDir = '/projects/AgentSwitch'
 const defaults = {
@@ -164,15 +164,45 @@ describe('sidebar time groups', () => {
   it('uses local midnight boundaries, including a day with a daylight-saving transition', () => {
     const fixture = [thread('today', midnight), thread('evening', midnight - 1),
       thread('yesterday', yesterday), thread('earlier', yesterday - 1)]
-    expect(getTimeGroupedThreads(fixture, '', now)).toEqual({
-      today: [fixture[0]], yesterday: [fixture[1], fixture[2]], earlier: [fixture[3]]
-    })
+    expect(getTimeGroupedThreads(fixture, '', now).map((g) => [g.key, g.threads])).toEqual([
+      ['today', [fixture[0]]], ['yesterday', [fixture[1], fixture[2]]], ['week', [fixture[3]]]
+    ])
+  })
+
+  it('buckets into 7 days, 30 days, then calendar months newest first', () => {
+    const fixture = [
+      thread('6 days', new Date(2026, 2, 3).getTime()),
+      thread('7 days', new Date(2026, 2, 2, 23).getTime()),
+      thread('29 days', new Date(2026, 1, 8).getTime()),
+      thread('30 days', new Date(2026, 1, 7, 23).getTime()),
+      thread('jan', new Date(2026, 0, 15).getTime()),
+      thread('last year', new Date(2025, 10, 2).getTime())
+    ]
+    const groups = getTimeGroupedThreads(fixture, '', now)
+    expect(groups.map((g) => [g.key, g.threads.map((x) => x.id)])).toEqual([
+      ['week', ['6 days']], ['month', ['7 days', '29 days']],
+      ['m:2026-02', ['30 days']], ['m:2026-01', ['jan']], ['m:2025-11', ['last year']]
+    ])
+    expect(groups[2]).toMatchObject({ period: 'calendar', monthStart: new Date(2026, 1, 1).getTime() })
+  })
+
+  it('folds month buckets by default and remembers overrides', () => {
+    expect(isTimeGroupCollapsed('today', {})).toBe(false)
+    expect(isTimeGroupCollapsed('m:2026-01', {})).toBe(true)
+    expect(isTimeGroupCollapsed('m:2026-01', { 'm:2026-01': false })).toBe(false)
+    const store = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => store.set(k, v) })
+    saveTimeGroupState({ today: true, 'm:2026-01': false })
+    expect(loadTimeGroupState()).toEqual({ today: true, 'm:2026-01': false })
+    store.set('agentswitch.sidebar.timeGroups.v1', '[1]')
+    expect(loadTimeGroupState()).toEqual({})
+    vi.unstubAllGlobals()
   })
 
   it('prioritizes pins within a period and only searches conversation titles', () => {
     const fixture = [thread('recent', now), thread('pinned', midnight, { pinned: true }),
       thread('archived', now, { archived: true }), thread('preview', now, { preview: true })]
-    expect(getTimeGroupedThreads(fixture, '  CHAT  ', now).today).toEqual([fixture[1], fixture[0]])
-    expect(getTimeGroupedThreads(fixture, 'AgentSwitch', now).today).toEqual([])
+    expect(getTimeGroupedThreads(fixture, '  CHAT  ', now)[0].threads).toEqual([fixture[1], fixture[0]])
+    expect(getTimeGroupedThreads(fixture, 'AgentSwitch', now)).toEqual([])
   })
 })

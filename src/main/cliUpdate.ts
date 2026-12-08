@@ -12,6 +12,8 @@ export interface CliUpdateDeps {
   probeCliVersion: (kind: ProfileKind) => Promise<string | null>
   retireAgyAcpOnCliUpdate: () => AcpRetireSummary
   retireKiroAcpOnCliUpdate?: () => AcpRetireSummary
+  retireCodexAppServerOnCliUpdate?: () => AcpRetireSummary
+  retireClaudeStreamOnCliUpdate?: () => AcpRetireSummary
   listProfiles: () => readonly { kind: ProfileKind; id: ProfileId }[]
   isProfileRunning: (id: ProfileId) => boolean
   forgetModelsByKind: (kind: ProfileKind) => ProfileId[]
@@ -48,7 +50,9 @@ export function createCliUpdateHandler(deps: CliUpdateDeps): (engineKind: Profil
     }))
 
     // Fence off old connections and caches while the version probe is still running.
-    const retire = kind === 'gemini' ? deps.retireAgyAcpOnCliUpdate : kind === 'kiro' ? deps.retireKiroAcpOnCliUpdate : undefined
+    const retire = kind === 'gemini' ? deps.retireAgyAcpOnCliUpdate : kind === 'kiro' ? deps.retireKiroAcpOnCliUpdate
+      : kind === 'codex' ? deps.retireCodexAppServerOnCliUpdate
+      : kind === 'claude' ? deps.retireClaudeStreamOnCliUpdate : undefined
     const retirement = retire && attempt('retire ACP pool', retire)
     const hasRunningTasks = (retirement?.deferred ?? 0) > 0 || (attempt('check running tasks', () =>
       deps.listProfiles().some((p) => p.kind === kind &&

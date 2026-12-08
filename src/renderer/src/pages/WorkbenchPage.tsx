@@ -939,7 +939,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const ref = (p: ProfileState, model: string | null): AgentRef => ({ profileId: p.id, name: p.name, kind: p.kind, model: effectiveModel(model, p) })
   const confirmExternalBusy = () => confirm({ title: t('wb.extBusyTitle'), message: t('wb.extBusyDesc'), confirmLabel: t('wb.extBusySend') })
 
-  const onSend = (text: string, attachments: Attachment[], quote: MessageQuote | null) => {
+  const onSend = (text: string, attachments: Attachment[], quote: MessageQuote | null, planFirst = false) => {
     if (!driverP) return
     const found = parseMentions(text, profiles, scanFileReferences(text, attachments))
     const seen = new Set<string>()
@@ -949,7 +949,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     if (!id) id = newThread({ ...ctx, participants: joined, driver: { profileId: driverP.id, model: driverModel } })
     else if (joined.length !== participants.length) updateThread(id, { participants: joined })
     engageAutoScroll()
-    return send(id, { text, attachments, quote, driver: ref(driverP, driverModel), mentions, participants: joined, projectDir: ctx.projectDir }, confirmExternalBusy)
+    return send(id, { text, attachments, quote, planFirst, driver: ref(driverP, driverModel), mentions, participants: joined, projectDir: ctx.projectDir }, confirmExternalBusy)
   }
 
   const onResumeInterrupted = () => {
@@ -2806,8 +2806,36 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
   )
 }
 
+/** Polls whether the running turn takes extra input (Codex app-server / Claude stream-json). */
+function useCanSteer(threadId: string, active: boolean): boolean {
+  const [can, setCan] = useState(false)
+  useEffect(() => {
+    if (!active) { setCan(false); return }
+    let live = true
+    const check = () => void window.agentswitch.chat.canSteer(threadId).then((v) => { if (live) setCan(v) }, () => { if (live) setCan(false) })
+    check()
+    const timer = setInterval(check, 1500)
+    return () => { live = false; clearInterval(timer) }
+  }, [threadId, active])
+  return can
+}
+
 function QueuedMessages({ thread, confirmBusy }: { thread: Thread; confirmBusy: () => Promise<boolean> }) {
   const [edit, setEdit] = useState<{ id: string; text: string } | null>(null)
+  const [steering, setSteering] = useState<string | null>(null)
+  const { toast } = useAppActions()
+  const canSteer = useCanSteer(thread.id, !!thread.activeTurn && !thread.pause)
+  const steer = async (id: string, text: string) => {
+    setSteering(id)
+    try {
+      if (await window.agentswitch.chat.steer(thread.id, text)) removeQueuedMessage(thread.id, id)
+      else toast({ kind: 'warn', title: t('wb.queueSteerFailed') })
+    } catch {
+      toast({ kind: 'warn', title: t('wb.queueSteerFailed') })
+    } finally {
+      setSteering(null)
+    }
+  }
   const action = 'rounded-md px-2 py-1 text-ink-2 hover:bg-fill hover:text-ink disabled:opacity-50'
   return (
     <section aria-label={t('wb.queueHeading')} className="mb-2 rounded-xl bg-surface px-3 py-2 text-[13px] text-ink ring-1 ring-[var(--ring)]">
@@ -2859,6 +2887,11 @@ function QueuedMessages({ thread, confirmBusy }: { thread: Thread; confirmBusy: 
               ) : (
                 <div className="flex min-w-0 items-center gap-1 py-0.5">
                   <span className="flex-1 truncate px-1" title={summary}>{summary}</span>
+                  {message.planFirst && <span className="shrink-0 px-1 text-ink-2">{t('permission.planFirst')}</span>}
+                  {canSteer && !message.planFirst && !message.attachments.length && message.text.trim() && (
+                    <button className={action + ' text-accent'} title={t('wb.queueSteerHint')} disabled={steering !== null}
+                      onClick={() => void steer(message.id, message.text)}>{t('wb.queueSteer')}</button>
+                  )}
                   <button className={action} onClick={() => setEdit({ id: message.id, text: message.text })}>{t('wb.queueEdit')}</button>
                   <button className={action} onClick={() => removeQueuedMessage(thread.id, message.id)}>{t('common.remove')}</button>
                 </div>
@@ -2987,7 +3020,7 @@ function Composer({
   onOpenEditorFile?: (path: string) => void
   onHeight: (h: number) => void
   /** Resolves false when the user declined to send (the draft comes back). */
-  onSend: (text: string, attachments: Attachment[], quote: MessageQuote | null) => Promise<boolean> | void
+  onSend: (text: string, attachments: Attachment[], quote: MessageQuote | null, planFirst?: boolean) => Promise<boolean> | void
   onStop: () => void
   canCompact: boolean
   compacting: boolean
@@ -3016,6 +3049,9 @@ function Composer({
   useModelsVersion()
   const accounts = useSortedAccounts()
   const draftKey = threadId ?? NEW_DRAFT
+  const planKey = driver?.kind === 'claude' && driver.claudeTransport === 'stream' ? `${draftKey}:${driver.id}` : null
+  const [planFor, setPlanFor] = useState<string | null>(null)
+  const planFirst = planKey !== null && planFor === planKey
   const [text, setText] = useState(() => composerDraft(draftKey)?.text ?? '')
   const [atts, setAtts] = useState<Attachment[]>(() => composerDraft(draftKey)?.atts ?? [])
   const [viewingId, setViewing] = useState<string | null>(null)
@@ -3623,7 +3659,8 @@ function Composer({
     const trimmed = text.trim()
     if (trimmed) pushInputHistory(trimmed)
     histRef.current = null
-    const r = onSend(trimmed, atts, quote)
+    const r = onSend(trimmed, atts, quote, planFirst)
+    setPlanFor(null)
     clearComposerDraft(draftKey)
     setText('')
     setFile(null)
@@ -3636,6 +3673,7 @@ function Composer({
         if (live.current.key === draftKey) changeExpansion('send')
         return
       }
+      if (planFirst && live.current.key === draftKey) setPlanFor((current) => current ?? planKey)
       if (live.current.key !== draftKey) {
         const draft = composerDraft(draftKey)
         saveComposerDraft(draftKey, draft?.text || sentText, draft?.atts.length ? draft.atts : sentAtts, draft?.quote ?? sentQuote)
@@ -3995,6 +4033,13 @@ function Composer({
               className={`absolute inset-0 block h-full w-full resize-none overflow-y-auto overscroll-contain bg-transparent scroll-py-3 text-transparent caret-ink outline-none selection:bg-accent/25 ${editorText} placeholder:text-ink-3`}
             />
           </div>
+
+          {planKey && (
+            <label className="mb-1 inline-flex items-center gap-1.5 px-2 text-[12px] text-ink-2" title={t('permission.planFirstHint')}>
+              <input type="checkbox" className="accent-accent" checked={planFirst} onChange={(e) => setPlanFor(e.target.checked ? planKey : null)} />
+              {t('permission.planFirst')}
+            </label>
+          )}
 
           <ComposerToolbar
             driverPicker={<DriverPicker driver={driver} onPick={(id) => onDriver(id, null)} />}

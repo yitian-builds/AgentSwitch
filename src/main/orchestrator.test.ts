@@ -344,6 +344,40 @@ describe('orchestrator history handoff', () => {
 
 })
 
+describe('orchestrator steering', () => {
+  it('steers the single running step and shows the added text in its reply', async () => {
+    const release = deferred<void>()
+    const steer = vi.fn(async () => true)
+    let steerable = true
+    runAgent.mockImplementation(() => ({
+      done: release.promise.then(() => ({ ok: true, stopped: false, text: '', sessionId: 's', model: null, error: null, rateLimited: false })),
+      kill: vi.fn(),
+      canSteer: () => steerable,
+      steer
+    }))
+    const events: ChatEvent[] = []
+    let orchestrator!: Orchestrator
+    const ended = new Promise<void>((resolve) => {
+      orchestrator = new Orchestrator((event) => {
+        events.push(event)
+        if (event.kind === 'turn-end') resolve()
+      }, vi.fn(), vi.fn())
+    })
+    expect(orchestrator.canSteer('fixture')).toBe(false)
+    orchestrator.start(request([]))
+    await vi.waitFor(() => expect(orchestrator.canSteer('fixture')).toBe(true))
+    await expect(orchestrator.steer('fixture', 'also handle errors')).resolves.toBe(true)
+    expect(steer).toHaveBeenCalledWith('also handle errors')
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'agent', event: { t: 'notice', message: expect.stringContaining('also handle errors') } }))
+    steerable = false
+    await expect(orchestrator.steer('fixture', 'late')).resolves.toBe(false)
+    expect(steer).toHaveBeenCalledTimes(1)
+    release.resolve()
+    await ended
+    expect(orchestrator.canSteer('fixture')).toBe(false)
+  })
+})
+
 describe('orchestrator checkpoints', () => {
   it('captures before running the model and publishes after it has finished', async () => {
     const repo = join(data, 'project')

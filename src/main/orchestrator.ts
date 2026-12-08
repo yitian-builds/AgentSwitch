@@ -22,6 +22,8 @@ import type {
 } from '@shared/types'
 import { runAgent, type RunHandle } from './agentRunner'
 import { agyAcpPool } from './acp/pool'
+import { codexAppServerPool } from './provider/codexAppServer/pool'
+import { claudeStreamPool } from './provider/claudeStream/pool'
 import { FileBaseline } from './fileBaseline'
 import { resolveRunModel } from './models'
 import { clearAccountRateLimitState, recordLimited, recordQuota, recordRun, refreshPostRunQuota } from './usage'
@@ -585,6 +587,14 @@ export class Orchestrator {
       void checkpoint.then(() => this.next(turn))
       return
     }
+    const driverConfig = getConfig(driver.profileId)
+    if (req.planFirst === true && driverConfig.kind === 'claude' && driverConfig.claudeTransport === 'stream') {
+      // A planning turn cannot dispatch other accounts ahead of the plan approval.
+      this.add(turn, { profileId: driver.profileId, model: driver.model, task: serializedText, kind: 'own', dispatchedBy: null, allowDispatch: false })
+      this.writeTask(turn)
+      void checkpoint.then(() => this.next(turn))
+      return
+    }
     const routed = { ...req, text: body }
     const tasks = mentionTasks(routed)
     const others = tasks.filter((t) => t.ref.profileId !== driver.profileId)
@@ -731,6 +741,29 @@ export class Orchestrator {
       return true
     }
     return false
+  }
+
+  /** The running step that can take extra user input right now (only when exactly one step runs). */
+  private steerTarget(threadId: string): { turn: Turn; stepId: string; handle: RunHandle } | null {
+    const turn = this.turns.get(threadId)
+    if (!turn || turn.ending || turn.stopped || turn.running.size !== 1) return null
+    const [[stepId, entry]] = [...turn.running]
+    if (turn.stoppedSteps.has(stepId) || !entry.handle?.canSteer?.() || !entry.handle.steer) return null
+    return { turn, stepId, handle: entry.handle }
+  }
+
+  canSteer(threadId: string): boolean {
+    return !!this.steerTarget(threadId)
+  }
+
+  /** Sends text into the running turn (Codex turn/steer, Claude stream-json). False: not accepted. */
+  async steer(threadId: string, text: string): Promise<boolean> {
+    const target = this.steerTarget(threadId)
+    if (!target || !text.trim()) return false
+    if (!await target.handle.steer!(text)) return false
+    const { turn, stepId } = target
+    this.emit({ kind: 'agent', threadId: turn.req.threadId, turnId: turn.req.turnId, stepId, event: { t: 'notice', message: t('chat.steered', { text: text.length > 500 ? `${text.slice(0, 500)}…` : text }) } })
+    return true
   }
 
   stop(threadId: string, force = false): void {
@@ -919,7 +952,9 @@ export class Orchestrator {
           : permStyle === 'reasonix'
           ? '当前授权：Reasonix acceptEdits 模式会自动允许文件编辑，其他操作仍受 Reasonix 权限规则约束。无交互模式下遇到权限拒绝时，请说明原因。'
           : permStyle === 'workspace-sandbox'
-          ? '当前授权：沙箱模式（workspace-write）。可以正常执行命令和读写项目内文件；沙箱内不能写项目以外的位置，也不能联网。'
+          ? (cfg.kind === 'codex' && cfg.codexTransport === 'app-server'
+            ? '当前授权：沙箱模式（workspace-write）。可以正常执行命令和读写项目内文件；需要联网或写项目以外的位置时，可以申请提升权限，用户会在对话里允许或拒绝；被拒绝时说明原因，不要反复重试。'
+            : '当前授权：沙箱模式（workspace-write）。可以正常执行命令和读写项目内文件；沙箱内不能写项目以外的位置，也不能联网。')
           : interactiveAcp
           ? '当前授权：项目内的文件读写会自动允许；执行 shell 命令或修改项目以外的文件时，会在对话里请求用户确认。需要时可以直接调用命令工具，用户会在界面上允许或拒绝；被拒绝时说明原因，不要反复重试。'
           : '当前授权：只能读写项目内的文件，执行 shell 命令会被自动拒绝。请直接用文件读取 / 查看 / 编辑工具完成任务（图片可以直接用读取工具查看）；确实需要执行命令时，说明需要执行什么，让用户决定。'
@@ -1537,8 +1572,12 @@ export class Orchestrator {
     const acp = caps.supportsInteractiveTransport && cfg.agyTransport === 'acp' && !agyAcpPool.disabled(cfg.id)
     const historySupported = supportsThreadHistory(cfg.kind, acp ? 'acp' : undefined)
     const budget = contextBudgetFor(reportedContextWindow(transcript, cfg.id, model, cfg.kind) ?? defaultContextWindowFor(cfg.kind, model))
+    // A warm app-server keeps the thread (and its history MCP server) loaded across turns, so the
+    // history file must live at a stable path instead of a per-turn temp dir.
+    const codexWarm = (cfg.kind === 'codex' && cfg.codexTransport === 'app-server' && !codexAppServerPool.disabled(cfg.id))
+      || (cfg.kind === 'claude' && cfg.claudeTransport === 'stream' && !claudeStreamPool.disabled(cfg.id))
     let threadHistory: ThreadHistoryConfig | undefined
-    if (acp && historySupported) {
+    if ((acp || codexWarm) && historySupported) {
       try {
         threadHistory = await upsertPersistentThreadHistory(cfg.id, threadId, transcript)
       } catch (error) {
@@ -1547,7 +1586,7 @@ export class Orchestrator {
     }
     let recap = budgetedHandoff(entries, budget, !resume, acp ? !!threadHistory : historySupported)
     let history: Awaited<ReturnType<typeof createThreadHistory>> | undefined
-    if (!acp && recap.readable) {
+    if (!acp && !threadHistory && recap.readable) {
       try {
         history = await createThreadHistory(threadId, transcript)
         threadHistory = history.config
@@ -1711,6 +1750,7 @@ export class Orchestrator {
         resume,
         outDir: turn.outDir,
         threadHistory,
+        planFirst: turn.req.planFirst === true && turn.req.mode !== 'handoff' && step.kind === 'own' && step.profileId === turn.req.driver.profileId,
         readOnly
       },
       emit,

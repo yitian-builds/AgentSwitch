@@ -15,6 +15,8 @@ import { applyWindowMaterial, initTheme, themeState, windowBackgroundColor } fro
 import { initI18n, t } from './i18n'
 import { buildMenu } from './menu'
 import { agyAcpPool, kiroAcpPool } from './acp/pool'
+import { codexAppServerPool } from './provider/codexAppServer/pool'
+import { claudeStreamPool } from './provider/claudeStream/pool'
 import { permissions } from './acp/permissions'
 import { cleanupAllPersistentThreadHistory } from './threadHistoryConfig'
 import { pruneStaleDispatchWorktrees } from './dispatchWorktree'
@@ -182,6 +184,8 @@ function requestChatFlush(win: BrowserWindow | null, reason: ShutdownReason): Pr
 async function closeAgentPools(): Promise<void> {
   agyAcpPool.terminateAll()
   kiroAcpPool.terminateAll()
+  codexAppServerPool.shutdownAll()
+    claudeStreamPool.shutdownAll()
   await processRegistry?.drain()
 }
 
@@ -375,6 +379,8 @@ app.whenReady().then(async () => {
     clearInterval(memoryMonitor)
     agyAcpPool.shutdownAll()
     kiroAcpPool.shutdownAll()
+    codexAppServerPool.shutdownAll()
+    claudeStreamPool.shutdownAll()
     try {
       cleanupAllPersistentThreadHistory()
     } catch (error) {

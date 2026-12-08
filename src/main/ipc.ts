@@ -70,6 +70,8 @@ import { cancelExtensionTranslation, startExtensionTranslation } from './extensi
 import { secrets } from './secrets'
 import { permissions } from './acp/permissions'
 import { agyAcpPool, kiroAcpPool } from './acp/pool'
+import { codexAppServerPool } from './provider/codexAppServer/pool'
+import { claudeStreamPool } from './provider/claudeStream/pool'
 import { ptyModeAllowed } from './apiKey'
 import { extractLatestPtyRunOutput, isKiroAlreadyLoggedInOutput } from './kiro'
 import { capChatProcessEvent, chatEventBatchKey, createIpcBatch, isChatDelta, mergeChatDelta, mergePtyData } from './ipcBatch'
@@ -311,6 +313,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     probeCliVersion: (kind) => cliVersion(kind, true),
     retireAgyAcpOnCliUpdate: () => agyAcpPool.retireOnCliUpdate(),
     retireKiroAcpOnCliUpdate: () => kiroAcpPool.retireOnCliUpdate(),
+    retireCodexAppServerOnCliUpdate: () => codexAppServerPool.retireOnCliUpdate(),
+    retireClaudeStreamOnCliUpdate: () => claudeStreamPool.retireOnCliUpdate(),
     listProfiles: listConfigs,
     isProfileRunning: (id) => {
       const mode = ptys.sessionMode(id)
@@ -368,6 +372,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     if ((!watch.verified && !exitedSuccessfully) || !loginChanged(id, watch.before)) return
     clearProfileKeychainCache(resolveProfileDir(cfg))
     agyAcpPool.retire(id)
+    codexAppServerPool.retire(id)
+    claudeStreamPool.retire(id)
     complete()
     void refreshAccountQuota(id).catch((err) => console.warn('[usage] refreshing account quota failed', err))
   }
@@ -455,6 +461,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     ptys.forget(pid, reasonix ? undefined : 'SIGKILL')
     ptys.forget(`run:${pid}`)
     if (!reasonix) agyAcpPool.retire(pid, undefined, true)
+    codexAppServerPool.retire(pid)
+    claudeStreamPool.retire(pid)
     if (getConfig(pid).kind === 'kiro') kiroAcpPool.retire(pid, undefined, true)
     forgetModels(pid)
     if (!reasonix) clearAccountUsageCache(pid)
@@ -537,6 +545,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       ptys.forget(id, 'SIGKILL')
       ptys.forget(`run:${id}`)
       agyAcpPool.retire(id, undefined, true)
+      codexAppServerPool.retire(id)
+      claudeStreamPool.retire(id)
       if (cfg.kind === 'kiro') {
         kiroAcpPool.retire(id, undefined, true)
         if (forceRelogin) clearKiroIdentityCache(id)
@@ -845,6 +855,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       participants: (Array.isArray(req.participants) ? req.participants : []).filter((p) => hasProfile(p)),
       transcript: Array.isArray(req.transcript) ? req.transcript.filter(isTranscriptEntry) : [],
       sessionScope: typeof req.sessionScope === 'string' ? req.sessionScope : undefined,
+      planFirst: req.planFirst === true,
       mode: req.mode === 'handoff' ? 'handoff' : 'chat',
       handoffTo: hasProfile(req.handoffTo) ? req.handoffTo : undefined,
       handoffDoc: typeof req.handoffDoc === 'string' && isAbsolute(req.handoffDoc) ? req.handoffDoc : null,
@@ -1018,7 +1029,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   ipcMain.handle(IPC.chatActive, () => orchestrator.active())
   ipcMain.handle(IPC.chatPermissionReply, (_e, requestId: unknown, optionId: unknown) =>
     typeof requestId === 'string' && (typeof optionId === 'string' || optionId === null) && permissions.reply(requestId, optionId, 'user'))
+  ipcMain.handle(IPC.chatPermissionAnswer, (_e, requestId: unknown, answer: unknown) =>
+    typeof requestId === 'string' ? permissions.answer(requestId, answer, 'user') : { ok: false, code: 'invalid_answer' })
   ipcMain.handle(IPC.chatPendingPermissions, () => permissions.pending())
+  ipcMain.handle(IPC.chatCanSteer, (_e, threadId: unknown) => typeof threadId === 'string' && orchestrator.canSteer(threadId))
+  ipcMain.handle(IPC.chatSteer, (_e, threadId: unknown, text: unknown) =>
+    typeof threadId === 'string' && typeof text === 'string' && text.length <= 100_000 ? orchestrator.steer(threadId, text) : false)
   ipcMain.handle(IPC.chatStop, (_e, threadId: unknown) => typeof threadId === 'string' && orchestrator.stop(threadId))
   ipcMain.handle(IPC.chatStopStep, (_e, threadId: unknown, stepId: unknown) =>
     typeof threadId === 'string' && typeof stepId === 'string' ? orchestrator.stopStep(threadId, stepId) : false)
