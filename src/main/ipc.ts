@@ -79,6 +79,7 @@ import { limitConcurrency } from './ioLimit'
 import { storedThread } from '@shared/chat'
 import { ChatTransport } from './chatTransport'
 import { ChatStore } from './chatStore'
+import { isAutoApprove } from './autoApprove'
 import { writeCrashLog } from './crashLog'
 import { createCliUpdateHandler } from './cliUpdate'
 import type { ApiKeyConfig } from '@shared/types'
@@ -861,6 +862,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       handoffDoc: typeof req.handoffDoc === 'string' && isAbsolute(req.handoffDoc) ? req.handoffDoc : null,
       allowMissingProject: req.allowMissingProject === true,
       wantTitle: req.wantTitle === true,
+      autoApprove: isAutoApprove(req.autoApprove) ? req.autoApprove : undefined,
       quote:
         req.quote &&
         typeof req.quote === 'object' &&

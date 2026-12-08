@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { ChatEvent, ChatFlushRequest, HistoryEntry, HistoryMessage, HistoryStat, HistoryThread, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, RunAttachment } from '@shared/types'
+import type { AutoApprove, ChatEvent, ChatFlushRequest, HistoryEntry, HistoryMessage, HistoryStat, HistoryThread, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, RunAttachment } from '@shared/types'
 import { isProfileRateLimited } from '@shared/rateLimit'
 import { CHAT_CLOSE_EVENT, type ChatCloseDecision } from '@shared/chat'
 import type { Activity, AgentRef, AssistantMessage, Attachment, ChatSaveResult, ChatState, Message, MessageInput, MessageQuote, QueuedMessage, SystemMessage, Thinking, Thread, UserMessage } from '@shared/chat'
@@ -537,6 +537,11 @@ export function chatMarkdown(t: Thread): string {
   }
   return out.join('\n').trim() + '\n'
 }
+/** Saved with the chat; the next turn sends it to the main process. `null` follows the account setting. */
+export function setThreadAutoApprove(id: string, mode: AutoApprove | null): void {
+  patchThread(id, (t) => (t.autoApprove === (mode ?? undefined) ? t : { ...t, autoApprove: mode ?? undefined }))
+}
+
 export const patchThreadState = (id: string, patch: Partial<Thread>) => patchThread(id, (t) => ({ ...t, ...patch }))
 export function dismissInterruptedTurn(threadId: string, turnId: string): void {
   if (!threadId || !turnId) return
@@ -804,6 +809,7 @@ function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[]
         participants: input.participants,
         transcript,
         sessionScope: thread.sessionScope,
+        autoApprove: thread.autoApprove,
         planFirst: input.planFirst === true,
         mode,
         handoffTo: input.handoffTo?.profileId,
@@ -1451,6 +1457,8 @@ export function applyThreadImport(
       id,
       sourceProjectDir: src.sourceProjectDir ?? item.sourceProjectDir,
       sourceProjectName: src.sourceProjectName ?? item.projectName,
+      // An imported archive cannot grant permissions. Keep any existing local setting on replace.
+      autoApprove: existingIdx !== undefined && !makeCopy ? threads[existingIdx].autoApprove : undefined,
       driver: { profileId: mappedDriverId, model: src.driver?.model ?? null },
       participants: mappedParticipants,
       activeTurn: null,

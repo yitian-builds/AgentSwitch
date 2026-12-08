@@ -1,4 +1,4 @@
-import type { ActivityDetail, ActivityType, DispatchAccess, DispatchBatchMergeReport, DispatchMode, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, Usage } from './types'
+import type { ActivityDetail, ActivityType, AutoApprove, DispatchAccess, DispatchBatchMergeReport, DispatchMode, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, Usage } from './types'
 
 export const CHAT_CLOSE_EVENT = 'agentswitch:close-chats'
 export type ChatCloseDecision = 'saved' | 'cancelled' | 'discarded'
@@ -195,6 +195,8 @@ export interface Thread {
   queueHold?: 'manual' | 'external'
   /** Keeps a portable import separate from any native sessions previously bound to this ID. */
   sessionScope?: string
+  /** Optional permission mode applied to each account in this chat on the next turn. */
+  autoApprove?: AutoApprove
   /** History copied when starting a fresh native session in a new chat. */
   carriedMessageCount?: number
   /** Running turn, if any. */

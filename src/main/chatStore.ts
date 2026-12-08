@@ -4,6 +4,7 @@ import { lstat, mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promi
 import { ChatSearchIndex } from './chatSearchIndex'
 import { chatMetadata } from './chatSummary'
 import { limitConcurrency } from './ioLimit'
+import { isAutoApprove } from './autoApprove'
 import { join } from 'node:path'
 import { storedThread, type ChatChanges, type ChatIndex, type ChatSaveResult, type ChatSearchHit, type ChatSearchRequest, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread } from '@shared/chat'
 
@@ -121,6 +122,7 @@ export function parseThread(value: unknown): StoredThread {
       queuedMessages: Array.isArray(t.queuedMessages) ? t.queuedMessages.filter(isQueuedMessage) : []
     }),
     ...(t.queueHold === undefined || t.queueHold === 'manual' || t.queueHold === 'external' ? {} : { queueHold: undefined }),
+    ...(t.autoApprove === undefined || isAutoApprove(t.autoApprove) ? {} : { autoApprove: undefined }),
     projectDir: typeof t.projectDir === 'string' ? t.projectDir : null,
     ...(typeof sourceProjectDir === 'string' || sourceProjectDir === null ? { sourceProjectDir } : {}),
     ...(typeof sourceProjectName === 'string' || sourceProjectName === null ? { sourceProjectName } : {}),

@@ -100,6 +100,16 @@ describe('ChatStore', () => {
     expect((await reopened.load()).threads).toEqual([])
   })
 
+  it('restores a chat permission override and drops an unknown mode', async () => {
+    const { session } = (await store.open(null, false, true))
+    const kept = { ...thread('kept'), autoApprove: 'edits' as const }
+    const bad = { ...thread('bad'), autoApprove: 'root' } as unknown as ReturnType<typeof thread>
+    expect(await store.save(session, 1, { upserts: [kept, bad], deletes: [] })).toBe(true)
+    const loaded = (await new ChatStore(userData).open(null, false, true)).threads
+    expect(loaded.find((t) => t.id === 'kept')?.autoApprove).toBe('edits')
+    expect(loaded.find((t) => t.id === 'bad')?.autoApprove).toBeUndefined()
+  })
+
   it('restores valid portable metadata while ignoring malformed optional fields', async () => {
     const image: OutputFileRef = {
       path: '/original/project/figure.svg', name: 'figure.svg', source: 'workspace-file', relativePath: 'figure.svg',

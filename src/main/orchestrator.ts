@@ -21,6 +21,7 @@ import type {
   StepStatus
 } from '@shared/types'
 import { runAgent, type RunHandle } from './agentRunner'
+import { resolveAutoApprove } from './autoApprove'
 import { agyAcpPool } from './acp/pool'
 import { codexAppServerPool } from './provider/codexAppServer/pool'
 import { claudeStreamPool } from './provider/claudeStream/pool'
@@ -930,8 +931,7 @@ export class Orchestrator {
    */
   private sentSystem = new Map<string, { fixed: string; turns: number }>()
 
-  private prompt(turn: Turn, step: Step, recap: string, resuming: boolean, handoffPreview: string, effectiveCwd = turn.cwd): StepPrompt {
-    const cfg = getConfig(step.profileId)
+  private prompt(turn: Turn, step: Step, recap: string, resuming: boolean, handoffPreview: string, effectiveCwd: string, cfg: ProfileConfig, readOnly: boolean): StepPrompt {
     const caps = getProviderCapabilities(cfg.kind)
     const useAbsoluteSharedDirs = effectiveCwd !== turn.cwd
     const rel = (p: string): string => (useAbsoluteSharedDirs ? p : (relative(turn.cwd, p) || '.'))
@@ -941,7 +941,9 @@ export class Orchestrator {
       `你在 AgentSwitch 中工作：一个把多个 AI 模型放进同一对话协作的桌面应用。你的身份：${cfg.name}（${KIND_LABEL[cfg.kind]} · ${modelText(cfg, step.model)}）。`,
       `项目目录（当前工作目录）：${turn.cwd}`,
       '每轮的交接目录、产出目录和回复语言见用户消息末尾的「本轮环境」。',
-      cfg.autoApprove === 'full'
+      readOnly
+        ? '当前授权：只读。只可查看项目，不得修改文件或执行会改变状态的命令。'
+        : cfg.autoApprove === 'full'
         ? (permStyle === 'reasonix'
           ? '当前授权：Reasonix 跳过权限审批，命令仍遵循 Reasonix 自身的沙箱设置。'
           : '当前授权：完全放行，可以执行命令。')
@@ -1540,7 +1542,8 @@ export class Orchestrator {
     rateLimited: boolean
   }> {
     const { stepCwd, isolateSession, readOnly, worktreeIsolated } = options
-    const cfg = getConfig(step.profileId)
+    const profile = getConfig(step.profileId)
+    const cfg = { ...profile, autoApprove: resolveAutoApprove(turn.req, profile, { readOnly }) }
     const ids = { threadId: turn.req.threadId, turnId: turn.req.turnId, stepId: step.id }
     const allowDirs = [turn.outDir]
     let outputFilter = createOutputFilter(stepCwd, { allowDirs })
@@ -1610,7 +1613,7 @@ export class Orchestrator {
     this.emit({ kind: 'step-start', ...ids, ...(worktreeIsolated ? { worktreeIsolated: true } : {}) })
     this.busy.set(cfg.id, (this.busy.get(cfg.id) ?? 0) + 1)
     this.onState()
-    const { prompt, system: fixed } = this.prompt(turn, step, recap.text, !!resume, handoffPreview, stepCwd)
+    const { prompt, system: fixed } = this.prompt(turn, step, recap.text, !!resume, handoffPreview, stepCwd, cfg, readOnly)
     const inline = usesInlineSystemPrompt(cfg.kind, cfg.agyTransport)
     const sent = inline && resume ? this.sentSystem.get(resume) : undefined
     const compact = !!sent && sent.fixed === fixed && sent.turns < SYSTEM_RESEND_TURNS
@@ -1735,12 +1738,12 @@ export class Orchestrator {
         prompt,
         promptWithoutThreadHistory: acp && recap.readable ? () => {
           const fallback = budgetedHandoff(entries, budget, !resume, false)
-          return this.prompt(turn, step, fallback.text, !!resume, handoffPreview, stepCwd).prompt
+          return this.prompt(turn, step, fallback.text, !!resume, handoffPreview, stepCwd, cfg, readOnly).prompt
         } : undefined,
         freshPrompt: resume && (acp || cfg.kind === 'kiro') ? (hasHistory = !!threadHistory) => {
           const freshEntries = unseenTranscript(numberedTranscript, cfg.id, false)
           const freshRecap = budgetedHandoff(freshEntries, budget, true, hasHistory && !!threadHistory)
-          return this.prompt(turn, step, freshRecap.text, false, handoffPreview, stepCwd).prompt
+          return this.prompt(turn, step, freshRecap.text, false, handoffPreview, stepCwd, cfg, readOnly).prompt
         } : undefined,
         system,
         freshSystem: cfg.kind === 'kiro' ? fixed ?? undefined : undefined,
@@ -1754,7 +1757,8 @@ export class Orchestrator {
         readOnly
       },
       emit,
-      (text) => { if (turn.abortedProfile !== cfg.id) this.log(cfg.id, text) }
+      (text) => { if (turn.abortedProfile !== cfg.id) this.log(cfg.id, text) },
+      cfg.autoApprove
     )
 
     const runningEntry = turn.running.get(step.id)
