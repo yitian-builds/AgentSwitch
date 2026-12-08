@@ -11,14 +11,14 @@ import { handleTitleBarDoubleClick } from '../lib/titleBarZoom'
 import { useEscape } from '../lib/escStack'
 import { clampMenuPosition } from '../lib/floatingPosition'
 import { formatFullLocalTime, formatListTime } from '../lib/listTime'
-import { getSidebarGroups, getTimeGroupedThreads, loadCollapsedProjects, saveCollapsedProjects } from '../lib/sidebarGroups'
+import { getSidebarGroups, getTimeGroupedThreads, isTimeGroupCollapsed, loadCollapsedProjects, loadTimeGroupState, saveCollapsedProjects, saveTimeGroupState, type TimeGroup } from '../lib/sidebarGroups'
 import { useStartThread } from '../state/threads'
 import { isReady, isSignedIn, menuItemCls, menuSepCls, menuSurface, underlineTab } from '../lib/ui'
 import { BrandMark, KindAvatar } from './common'
 import { IconArchive, IconArrowUp, IconCheck, IconChevronDown, IconEngine, IconGauge, IconGear, IconPin, IconPlus, IconRefresh, IconSearch, IconSidebar, IconTerminal, IconX, Spinner } from './icons'
 import { EditorResizeHandle } from './EditorResizeHandle'
 import { FolderIcon } from './FileTypeIcon'
-import { t } from '../state/i18n'
+import { currentLocale, t } from '../state/i18n'
 import { getThreadMenuDisclosure } from '../lib/uiMode'
 import { useSettings } from '../state/settings'
 import { useDraft, pickDriver } from '../state/draft'
@@ -198,6 +198,12 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
     () => (developer ? null : getTimeGroupedThreads(chat.threads, q, Date.now(), bodyMatches, searchHitsById)),
     [developer, chat.threads, q, bodyMatches, searchHitsById]
   )
+  const [timeGroupState, setTimeGroupState] = useState(loadTimeGroupState)
+  const toggleTimeGroup = (key: string) => {
+    const next = { ...timeGroupState, [key]: !isTimeGroupCollapsed(key, timeGroupState) }
+    setTimeGroupState(next)
+    saveTimeGroupState(next)
+  }
   const showArchived = archivedOpen || (!!q && archivedThreads.length > 0) || !!current?.archived
 
   const setProjectCollapsed = (dir: string, collapsed: boolean) => {
@@ -372,15 +378,30 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
         <HistoryList query={q} onSearchBusyChange={setSearchBusy} />
       ) : (
       <div className="no-drag min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-        {(timeGroups ? Object.values(timeGroups).every((threads) => threads.length === 0) : groups.length === 0) && archivedThreads.length === 0 && (
+        {(timeGroups ? timeGroups.length === 0 : groups.length === 0) && archivedThreads.length === 0 && (
           <div className="px-3 pt-6 text-center text-[13px] leading-relaxed text-ink-3">
             {q ? (searchBusy ? t('nav.searching') : t('nav.noMatchThreads')) : t('nav.noThreads')}
           </div>
         )}
-        {timeGroups ? (['today', 'yesterday', 'earlier'] as const).flatMap((period) => timeGroups[period].length ? [
-          <h2 key={`period-${period}`} className="mt-3 mb-1 px-2.5 text-[11px] font-medium text-ink-3 first:mt-1">{t(`nav.period.${period}`)}</h2>,
-          ...timeGroups[period].map(renderThread)
-        ] : []) : groups.map(({ dir, collapsed, expanded, extraThreadCount, visibleThreads }) => (
+        {timeGroups ? timeGroups.map((group) => {
+          const collapsed = !q && isTimeGroupCollapsed(group.key, timeGroupState)
+          return (
+            <div key={group.key} className="mb-1.5">
+              <button
+                type="button"
+                aria-expanded={!collapsed}
+                disabled={!!q}
+                onClick={() => toggleTimeGroup(group.key)}
+                className="flex h-8 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[13px] transition-colors enabled:hover:bg-black/[0.04] dark:enabled:hover:bg-white/[0.05]"
+              >
+                <IconChevronDown size={13} aria-hidden="true" className={`shrink-0 text-ink-3 transition-transform duration-150 motion-reduce:transition-none ${collapsed ? '-rotate-90' : ''}`} />
+                <span className="min-w-0 truncate font-semibold text-ink-2">{timeGroupLabel(group)}</span>
+                <span className="shrink-0 text-[12px] text-ink-3 tabular-nums">{group.threads.length}</span>
+              </button>
+              {!collapsed && group.threads.map(renderThread)}
+            </div>
+          )
+        }) : groups.map(({ dir, collapsed, expanded, extraThreadCount, visibleThreads }) => (
           <div key={dir} className="mb-3.5">
             <div className="group flex h-8 items-center gap-1 pr-1">
               <button
@@ -1303,4 +1324,11 @@ function UsageSummary() {
       {t('usage.today', { n: fmtTokens(today) })}
     </span>
   )
+}
+
+function timeGroupLabel(group: TimeGroup<unknown>): string {
+  if (group.period !== 'calendar') return t(`nav.period.${group.period}`)
+  const start = group.monthStart ?? 0
+  const sameYear = new Date(start).getFullYear() === new Date().getFullYear()
+  return new Intl.DateTimeFormat(currentLocale(), sameYear ? { month: 'long' } : { year: 'numeric', month: 'long' }).format(start)
 }

@@ -94,20 +94,46 @@ export function getSidebarGroups<T extends SidebarThread>(
   return { groups, archivedThreads }
 }
 
+export type TimeGroupPeriod = 'today' | 'yesterday' | 'week' | 'month'
+
+export interface TimeGroup<T> {
+  /** Stable id used to remember the collapsed state: a period name or `m:YYYY-MM`. */
+  key: string
+  /** `calendar` groups are older than 30 days and bucketed by month. */
+  period: TimeGroupPeriod | 'calendar'
+  /** Local timestamp of the first day of the month, for `calendar` groups. */
+  monthStart?: number
+  threads: T[]
+}
+
+const TIME_GROUPS_KEY = 'agentswitch.sidebar.timeGroups.v1'
+
+/** Recent periods start open; month buckets start folded so long histories stay compact. */
+export function isTimeGroupCollapsed(key: string, overrides: Readonly<Record<string, boolean>>): boolean {
+  return overrides[key] ?? key.startsWith('m:')
+}
+
 export function getTimeGroupedThreads<T extends Omit<SidebarThread, 'projectDir'>>(
   threads: readonly T[],
   query: string,
   now: number,
   bodyMatches?: ReadonlySet<string>,
   searchHits?: ReadonlyMap<string, ChatSearchHit>
-) {
+): TimeGroup<T>[] {
   const q = query.trim().toLowerCase()
   const terms = tokenizeQuery(q)
-  const today = new Date(now)
-  today.setHours(0, 0, 0, 0)
-  const yesterday = new Date(today)
-  yesterday.setDate(yesterday.getDate() - 1)
-  const groups: Record<'today' | 'yesterday' | 'earlier', T[]> = { today: [], yesterday: [], earlier: [] }
+  const dayStart = (daysAgo: number) => {
+    const d = new Date(now)
+    d.setHours(0, 0, 0, 0)
+    d.setDate(d.getDate() - daysAgo)
+    return d.getTime()
+  }
+  const recent: Array<{ period: TimeGroupPeriod; since: number }> = [
+    { period: 'today', since: dayStart(0) },
+    { period: 'yesterday', since: dayStart(1) },
+    { period: 'week', since: dayStart(6) },
+    { period: 'month', since: dayStart(29) }
+  ]
   const matching = threads.filter(
     (thread) =>
       !thread.archived &&
@@ -115,12 +141,47 @@ export function getTimeGroupedThreads<T extends Omit<SidebarThread, 'projectDir'
       (matchesTitleOrDir(thread.title, '', terms) || bodyMatches?.has(thread.id))
   )
   matching.sort((a, b) => compareThreadsWithSearch(a, b, terms, searchHits))
+
+  const groups = new Map<string, TimeGroup<T>>()
   for (const thread of matching) {
-    const group = thread.updatedAt >= today.getTime() ? 'today'
-      : thread.updatedAt >= yesterday.getTime() ? 'yesterday' : 'earlier'
-    groups[group].push(thread)
+    const bucket = recent.find(({ since }) => thread.updatedAt >= since)
+    let key: string
+    let group: TimeGroup<T>
+    if (bucket) {
+      key = bucket.period
+      group = { key, period: bucket.period, threads: [] }
+    } else {
+      const d = new Date(thread.updatedAt)
+      key = `m:${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+      group = { key, period: 'calendar', monthStart: new Date(d.getFullYear(), d.getMonth(), 1).getTime(), threads: [] }
+    }
+    const existing = groups.get(key)
+    if (existing) existing.threads.push(thread)
+    else groups.set(key, { ...group, threads: [thread] })
   }
-  return groups
+  const order = (g: TimeGroup<T>) =>
+    g.period === 'calendar' ? -(g.monthStart ?? 0) : recent.findIndex((r) => r.period === g.period) - 1e15
+  return [...groups.values()].sort((a, b) => order(a) - order(b))
+}
+
+export function loadTimeGroupState(): Record<string, boolean> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(TIME_GROUPS_KEY) ?? '{}')
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      return Object.fromEntries(Object.entries(saved).filter((e): e is [string, boolean] => typeof e[1] === 'boolean'))
+    }
+  } catch {
+    // Fall back to the defaults if storage is unavailable or invalid.
+  }
+  return {}
+}
+
+export function saveTimeGroupState(state: Readonly<Record<string, boolean>>): void {
+  try {
+    localStorage.setItem(TIME_GROUPS_KEY, JSON.stringify(state))
+  } catch {
+    // Keep the current sidebar usable when storage is unavailable.
+  }
 }
 
 export function loadCollapsedProjects(): Set<string> {
