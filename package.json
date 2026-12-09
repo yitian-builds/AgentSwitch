@@ -24,7 +24,7 @@
     "postinstall": "node scripts/postinstall.mjs",
     "prepare:runtime": "node scripts/prepare-runtime.mjs",
     "dist": "node scripts/prepare-runtime.mjs --arch arm64 && electron-vite build && electron-builder --mac --arm64",
-    "dist:app": "node scripts/prepare-runtime.mjs --arch arm64 && electron-vite build && electron-builder --mac dir --arm64"
+    "dist:app": "node scripts/prepare-runtime.mjs --arch arm64 && electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir --arm64 -c.npmRebuild=false -c.mac.identity=null && codesign --sign - --force dist/mac-arm64/AgentSwitch.app"
   },
   "dependencies": {
     "@vscode/ripgrep": "^1.18.0",
