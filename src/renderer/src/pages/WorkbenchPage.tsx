@@ -1,8 +1,11 @@
+import { PrChecksBadge } from '../components/PrChecksBadge'
 import { isPermissionModeSupported, resolvePermissionMode } from '@shared/providerCapabilities'
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type SetStateAction } from 'react'
 import { readCodeEditorSelection } from '../lib/editorSelectionBridge'
 import type { CheckpointStatus, RewindPlan } from '@shared/checkpoints'
 import type { OutputFileRef } from '@shared/chat'
+import { noteRangeLabel, type ReviewNote } from '@shared/reviewNotes'
+import { restoreReviewNotes, setReviewNotesAttached, takeAttachedReviewNotes, useReviewNotes } from '../state/reviewNotes'
 import { deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile, isPreviewableImagePath, joinPosixRelative, outputRefsForMessage, prepareOutputFilePills, resolveOutputFileCandidates } from '@shared/fileResolve'
 import { defaultContextWindowFor, getProviderCapabilities } from '@shared/providerCapabilities'
 import type { AutoApprove, ModelOption, ProfileId, ProfileState, RepoBranches, ThreadWorktree, ThreadWorktreeLost, ThreadWorktreeMergeMode, ThreadWorktreeMergeResult, ThreadWorktreeStatus } from '@shared/types'
@@ -49,6 +52,7 @@ const CodeEditorPanel = lazy(() => import('../components/CodeEditorPanel').then(
 import { gitConflictLabel } from '../components/GitConflicts'
 import { ProjectBar } from '../components/ProjectBar'
 import { GitBranchMenu, GitSyncBar } from '../components/GitBranchMenu'
+import { PullRequestDialog, PullRequestLogin, PullRequestMenu, type PullRequestModalState } from '../components/PullRequestMenu'
 import { useProjectGit } from '../state/useProjectGit'
 import { CheckpointUndo, useCheckpoints } from '../components/CheckpointUndo'
 import { CollapsibleBody } from '../components/CollapsibleBody'
@@ -90,7 +94,7 @@ import { CacheColdBanner } from '../components/CacheColdBanner'
 import { InterruptedBanner, buildInterruptedResumePrompt, deriveInterruptedTurn } from '../components/InterruptedBanner'
 import { Markdown, MarkdownBase, OutputImage } from '../components/Markdown'
 import { TurnNavigator } from '../components/TurnNavigator'
-import { IconAlert, IconArchive, IconBranch, IconArrowRight, IconArrowUp, IconAt, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconDiff, IconEdit, IconFile, IconFolder, IconFolderTree, IconLock, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconSparkle, IconStop, IconTerminal, IconUndo, IconX, Spinner } from '../components/icons'
+import { IconAlert, IconArchive, IconBranch, IconArrowRight, IconArrowUp, IconAt, IconChat, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconDiff, IconEdit, IconFile, IconFolder, IconFolderTree, IconLock, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconSparkle, IconStop, IconTerminal, IconUndo, IconX, Spinner } from '../components/icons'
 import { findModel, getModelList, loadModels, useModels, useModelsVersion } from '../state/models'
 import { computeExpandedWindowForMessage } from '../lib/chatSearchUi'
 import {
@@ -941,11 +945,13 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     loading: boolean
     error: string | null
   } | null>(null)
+  const [pullRequestModal, setPullRequestModal] = useState<PullRequestModalState | null>(null)
+  const [pullRequestLogin, setPullRequestLogin] = useState<string | null>(null)
 
   const ref = (p: ProfileState, model: string | null): AgentRef => ({ profileId: p.id, name: p.name, kind: p.kind, model: effectiveModel(model, p) })
   const confirmExternalBusy = () => confirm({ title: t('wb.extBusyTitle'), message: t('wb.extBusyDesc'), confirmLabel: t('wb.extBusySend') })
 
-  const onSend = (text: string, attachments: Attachment[], quote: MessageQuote | null, planFirst = false) => {
+  const onSend = (text: string, attachments: Attachment[], quote: MessageQuote | null, planFirst = false, withReviewNotes = false) => {
     if (!driverP) return
     const found = parseMentions(text, profiles, scanFileReferences(text, attachments))
     const seen = new Set<string>()
@@ -959,7 +965,15 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     }
     else if (joined.length !== participants.length) updateThread(id, { participants: joined })
     engageAutoScroll()
-    return send(id, { text, attachments, quote, planFirst, driver: ref(driverP, driverModel), mentions, participants: joined, projectDir: ctx.projectDir }, confirmExternalBusy)
+    const reviewNotes = withReviewNotes ? takeAttachedReviewNotes(id) : []
+    const body = text || (reviewNotes.length ? t('review.defaultPrompt') : text)
+    const sent = send(id, { text: body, attachments, quote, planFirst, driver: ref(driverP, driverModel), mentions, participants: joined, projectDir: ctx.projectDir,
+      ...(reviewNotes.length ? { reviewNotes } : {}) }, confirmExternalBusy)
+    if (!reviewNotes.length) return sent
+    return sent.catch(() => false).then((ok) => {
+      if (!ok) restoreReviewNotes(id, reviewNotes)
+      return ok
+    })
   }
 
   const onResumeInterrupted = () => {
@@ -1139,7 +1153,10 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             className="flex shrink-0 items-center gap-0.5 whitespace-nowrap sm:min-w-0 sm:gap-1.5"
           >
             {visibility.gitStatus && git.status && <GitSyncBar key={workDir} status={git.status} disabled={git.disabled}
-              pending={git.pending} run={git.run} compact />}
+              pending={git.pending} run={git.run} compact pullRequestMenu={thread && !thread.preview && !activeWorktree && git.status.branch
+                ? (close) => <PullRequestMenu threadId={thread.id} branch={git.status!.branch!} busy={git.disabled || isThreadBusy(thread)}
+                    onClose={close} onDialog={setPullRequestModal} onLogin={setPullRequestLogin} />
+                : undefined} />}
             {developer && !changesOpen && conflictLabel && <button type="button" onClick={() => setChangesVisible(true)}
               className="as-no-drag no-drag flex shrink-0 items-center gap-1 rounded-md px-1 py-1 text-[12px] font-medium whitespace-nowrap text-danger hover:bg-danger-soft"
               title={conflictLabel}><IconAlert size={14} className="shrink-0" /><span className="hidden sm:inline">{conflictLabel}</span></button>}
@@ -1150,8 +1167,10 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                 onViewChanges={() => setChangesVisible(true)}
                 refreshKey={`${thread?.activeTurn ?? ''}:${nChanged}`}
                 title={thread?.title ?? ''} busy={isThreadBusy(thread)}
+                pullRequest={thread?.pullRequest} onPullRequest={setPullRequestModal} onPullRequestLogin={setPullRequestLogin}
                 onAsk={(text) => void onSend(text, [], null)} />
             )}
+            {thread && !thread.preview && thread.pullRequest && <PrChecksBadge key={`pr-checks:${thread.id}`} threadId={thread.id} pr={thread.pullRequest} />}
             {thread && !thread.preview && driverP && (
               <ThreadPermissionButton key={thread.id} threadId={thread.id} override={thread.autoApprove}
                 driver={driverP} running={isThreadBusy(thread)} />
@@ -1426,7 +1445,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           onRebindProject={onRebindProject}
           onOpenEditorFile={openDocument}
           onHeight={setComposerH}
-          onSend={onSend}
+          onSend={(text, attachments, quote, planFirst) => onSend(text, attachments, quote, planFirst, true)}
           onStop={() => thread && stop(thread.id)}
           canCompact={canCompact}
           compacting={compacting}
@@ -1635,11 +1654,17 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
 
   return (
     <div ref={layoutRef} className={`relative flex h-full min-h-0 min-w-0 ${editorOnBottom ? 'flex-col' : ''}`}>
+      {pullRequestLogin && <PullRequestLogin sessionId={pullRequestLogin} onClose={() => setPullRequestLogin(null)} />}
+      {pullRequestModal && thread?.id === pullRequestModal.threadId && (
+        <PullRequestDialog key={pullRequestModal.preview.token} state={pullRequestModal} activeTurn={thread.activeTurn}
+          canAsk={!!driverP && isReady(driverP)} onAsk={(prompt) => onSend(prompt, [], null)}
+          onClose={() => setPullRequestModal(null)} />
+      )}
       <div className={`relative min-h-0 flex-1 ${effectiveEditorOnSide ? 'min-w-[380px]' : 'min-w-0'} ${editorMaximized ? 'hidden' : 'flex'} ${editorOnLeft ? 'order-1' : ''}`}>
         {chatPanel}
         {changesOpen && !editorMaximized && (
           <ChangesPanel key={workDir} changes={fc.changes} loading={fc.loading} readFailed={fc.readFailed} dir={workDir}
-            overlay={changesOverlay}
+            overlay={changesOverlay} threadId={thread && !thread.preview ? thread.id : null} prUrl={thread && !thread.preview ? thread.pullRequest?.url ?? null : null}
             onRefresh={showGitTools ? git.refreshAll : fc.refresh} onClose={toggleChanges} onViewHistory={openHistory}
             onEditFile={(p) => codeEditor.openFile(p)} gitRevision={git.revision} gitTools={gitTools
               ? { ...gitTools, disabled: gitTools.disabled || fc.loading }
@@ -1832,7 +1857,7 @@ const threadPermissionLabels = {
   full: 'chat.permissionFull'
 } as const
 
-function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started, onRequest, onViewChanges, refreshKey, title: chatTitle, busy, onAsk }: {
+function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started, onRequest, onViewChanges, refreshKey, title: chatTitle, busy, onAsk, pullRequest, onPullRequest, onPullRequestLogin }: {
   threadId: string | null
   projectDir: string
   worktree: ThreadWorktree | null
@@ -1847,6 +1872,9 @@ function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started
   busy: boolean
   /** Sends a message in this chat (used to hand conflicts to the agent). */
   onAsk: (text: string) => void
+  pullRequest: Thread['pullRequest']
+  onPullRequest: (state: PullRequestModalState) => void
+  onPullRequestLogin: (sessionId: string) => void
 }) {
   const { toast, confirm } = useAppActions()
   const [merging, setMerging] = useState<{ mode: ThreadWorktreeMergeMode; message: string } | null>(null)
@@ -1967,6 +1995,55 @@ function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started
   const label = worktree ? shortBranch : t('wt.button')
   const title = worktree ? `${t('wt.title')} · ${worktree.branch}` : request ? t('wt.toggle') : t('wt.off')
 
+  const mergeEntry = worktree && (status && status.conflicts.length > 0 ? (
+    <>
+      <button type="button" disabled={busy || working} className={menuItemCls()} onClick={() => askResolve(status.conflicts)}>
+        <IconSparkle size={14} className="shrink-0 text-accent" />
+        <span className="min-w-0 flex-1 truncate">{t('wt.askResolve')}</span>
+      </button>
+      <button type="button" disabled={busy || working} className={menuItemCls()}
+        onClick={() => void act(() => window.agentswitch.chat.worktreeAbortMerge(threadId!, projectDir))}>
+        <IconUndo size={14} className="shrink-0 text-ink-2" />
+        <span className="min-w-0 flex-1 truncate">{t('wt.abortMerge')}</span>
+      </button>
+    </>
+  ) : merging ? (
+    <div className="flex flex-col gap-2 px-1.5 pt-1 pb-1.5">
+      <div className="px-1 text-[12px] font-medium text-ink">{t('wt.merge', { base: worktree.baseRef })}</div>
+      {pullRequest?.state === 'open' && <p className="px-1 text-[12px] text-warn tabular-nums">{t('pr.localMerge', { n: pullRequest.number })}</p>}
+      <div role="radiogroup" aria-label={t('wt.merge', { base: worktree.baseRef })} className="grid grid-cols-2 gap-0.5 rounded-[8px] bg-fill p-0.5">
+        {(['squash', 'merge'] as const).map((mode) => (
+          <button key={mode} type="button" role="radio" aria-checked={merging.mode === mode}
+            onClick={() => setMerging({ ...merging, mode })}
+            className={`h-7 min-w-0 truncate rounded-[6px] px-2 text-[12px] whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent ${merging.mode === mode
+              ? 'bg-elevated font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.12)]' : 'text-ink-2 hover:text-ink'}`}>
+            {t(mode === 'squash' ? 'wt.modeSquash' : 'wt.modeMerge')}
+          </button>
+        ))}
+      </div>
+      <textarea aria-label={t('wt.message')} placeholder={t('wt.message')} rows={3}
+        className="block w-full resize-none rounded-[8px] bg-fill px-2.5 py-1.5 text-[12.5px] leading-relaxed text-ink outline-none placeholder:text-ink-3 focus:bg-surface focus:ring-2 focus:ring-accent/40"
+        value={merging.message} onChange={(e) => setMerging({ ...merging, message: e.target.value })} />
+      <div className="flex justify-end gap-1.5">
+        <button type="button" className="h-7 rounded-[6px] px-2.5 text-[12.5px] whitespace-nowrap text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink"
+          onClick={() => setMerging(null)}>{t('wt.cancel')}</button>
+        <button type="button" disabled={busy || working || !merging.message.trim()}
+          className="inline-flex h-7 min-w-[64px] items-center justify-center rounded-[6px] bg-accent-solid px-3 text-[12.5px] font-medium whitespace-nowrap text-white disabled:opacity-50"
+          onClick={() => void merge()}>{working ? <Spinner size={12} /> : t('wt.mergeConfirm')}</button>
+      </div>
+    </div>
+  ) : (
+    <button type="button" disabled={busy || working} className={menuItemCls()}
+      onClick={() => setMerging({ mode: 'squash', message: chatTitle })}>
+      <IconBranch size={14} className="shrink-0 text-accent" />
+      <span className="min-w-0 flex-1 truncate">{t('wt.merge', { base: worktree.baseRef })}</span>
+    </button>
+  ))
+  const prMenu = worktree && threadId && !merging && status && !status.merging && status.conflicts.length === 0 && (
+    <PullRequestMenu threadId={threadId} branch={worktree.branch} busy={busy || working} onDialog={onPullRequest}
+      onClose={() => setOpen(false)} onLogin={onPullRequestLogin} />
+  )
+
   return (
     <div className="as-no-drag no-drag shrink-0">
       <button ref={trigger} type="button" aria-expanded={open} aria-label={title} title={title}
@@ -2015,50 +2092,11 @@ function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started
                   </ul>
                 </div>
               )}
+              {/* PR 已合并时，清理入口排在本地合并前面，避免误点合并；PullRequestMenu 自带顶部分隔线 */}
+              {pullRequest?.state === 'merged' && prMenu}
               <div className={menuSepCls} />
-              {status && status.conflicts.length > 0 ? (
-                <>
-                  <button type="button" disabled={busy || working} className={menuItemCls()} onClick={() => askResolve(status.conflicts)}>
-                    <IconSparkle size={14} className="shrink-0 text-accent" />
-                    <span className="min-w-0 flex-1 truncate">{t('wt.askResolve')}</span>
-                  </button>
-                  <button type="button" disabled={busy || working} className={menuItemCls()}
-                    onClick={() => void act(() => window.agentswitch.chat.worktreeAbortMerge(threadId!, projectDir))}>
-                    <IconUndo size={14} className="shrink-0 text-ink-2" />
-                    <span className="min-w-0 flex-1 truncate">{t('wt.abortMerge')}</span>
-                  </button>
-                </>
-              ) : merging ? (
-                <div className="flex flex-col gap-2 px-1.5 pt-1 pb-1.5">
-                  <div className="px-1 text-[12px] font-medium text-ink">{t('wt.merge', { base: worktree.baseRef })}</div>
-                  <div role="radiogroup" aria-label={t('wt.merge', { base: worktree.baseRef })} className="grid grid-cols-2 gap-0.5 rounded-[8px] bg-fill p-0.5">
-                    {(['squash', 'merge'] as const).map((mode) => (
-                      <button key={mode} type="button" role="radio" aria-checked={merging.mode === mode}
-                        onClick={() => setMerging({ ...merging, mode })}
-                        className={`h-7 min-w-0 truncate rounded-[6px] px-2 text-[12px] whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-accent ${merging.mode === mode
-                          ? 'bg-elevated font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.12)]' : 'text-ink-2 hover:text-ink'}`}>
-                        {t(mode === 'squash' ? 'wt.modeSquash' : 'wt.modeMerge')}
-                      </button>
-                    ))}
-                  </div>
-                  <textarea aria-label={t('wt.message')} placeholder={t('wt.message')} rows={3}
-                    className="block w-full resize-none rounded-[8px] bg-fill px-2.5 py-1.5 text-[12.5px] leading-relaxed text-ink outline-none placeholder:text-ink-3 focus:bg-surface focus:ring-2 focus:ring-accent/40"
-                    value={merging.message} onChange={(e) => setMerging({ ...merging, message: e.target.value })} />
-                  <div className="flex justify-end gap-1.5">
-                    <button type="button" className="h-7 rounded-[6px] px-2.5 text-[12.5px] whitespace-nowrap text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink"
-                      onClick={() => setMerging(null)}>{t('wt.cancel')}</button>
-                    <button type="button" disabled={busy || working || !merging.message.trim()}
-                      className="inline-flex h-7 min-w-[64px] items-center justify-center rounded-[6px] bg-accent-solid px-3 text-[12.5px] font-medium whitespace-nowrap text-white disabled:opacity-50"
-                      onClick={() => void merge()}>{working ? <Spinner size={12} /> : t('wt.mergeConfirm')}</button>
-                  </div>
-                </div>
-              ) : (
-                <button type="button" disabled={busy || working} className={menuItemCls()}
-                  onClick={() => setMerging({ mode: 'squash', message: chatTitle })}>
-                  <IconBranch size={14} className="shrink-0 text-accent" />
-                  <span className="min-w-0 flex-1 truncate">{t('wt.merge', { base: worktree.baseRef })}</span>
-                </button>
-              )}
+              {mergeEntry}
+              {pullRequest?.state !== 'merged' && prMenu}
               <button type="button" className={menuItemCls()} onClick={() => { setOpen(false); onViewChanges() }}>
                 <IconDiff size={14} className="shrink-0 text-ink-2" />
                 <span className="min-w-0 flex-1 truncate">{t('wt.viewChanges')}</span>
@@ -2079,10 +2117,10 @@ function ThreadWorktreeButton({ threadId, projectDir, worktree, request, started
                 <IconArchive size={14} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{t('wt.discard')}</span>
               </button>
-              <button type="button" disabled={busy || working} className={menuItemCls(true)} onClick={() => void discard(true)}>
+              {pullRequest?.state !== 'merged' && <button type="button" disabled={busy || working} className={menuItemCls(true)} onClick={() => void discard(true)}>
                 <IconX size={14} className="shrink-0" />
                 <span className="min-w-0 flex-1 truncate">{t('wt.discardDelete')}</span>
-              </button>
+              </button>}
               <div className={menuSepCls} />
               <WorktreeSetupField projectDir={projectDir} />
             </>
@@ -2307,6 +2345,31 @@ function MentionChip({ a }: { a: AgentRef }) {
   )
 }
 
+/** Diff comments that went out with a message: folded to one line, expand to read them. */
+function SentReviewNotes({ notes }: { notes: ReviewNote[] }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="mx-4 mt-2.5 min-w-0 border-l-2 border-(--as-border-strong) pl-2.5 text-[12px] leading-[1.5] text-ink-2">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+        className="inline-flex max-w-full items-center gap-1 font-medium text-ink tabular-nums hover:text-accent">
+        <IconChat size={12} className="shrink-0" aria-hidden="true" />
+        <span className="truncate">{t('review.sentWith', { n: notes.length })}</span>
+        <IconChevronDown size={11} className={`shrink-0 transition-transform ${open ? '' : '-rotate-90'}`} />
+      </button>
+      {open && (
+        <ul className="mt-1 space-y-1.5">
+          {notes.map((n) => (
+            <li key={n.id} className="min-w-0">
+              <div className="truncate font-mono text-[11px] text-ink-3 tabular-nums" title={n.path}>{n.ci?.name ?? n.path} {n.ci ? null : noteRangeLabel(n.startLine, n.endLine)}</div>
+              <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text">{n.body}</div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 /** Long user messages start folded (≈6 lines); short ones never show the toggle. */
 const FOLD_PX = 140
 
@@ -2320,6 +2383,7 @@ const UserText = memo(function UserText({ msg, onOpen }: { msg: UserMessage; onO
           <div className="mt-0.5 line-clamp-3 whitespace-pre-wrap">{msg.quote.excerpt}</div>
         </div>
       )}
+      {!!msg.reviewNotes?.length && <SentReviewNotes notes={msg.reviewNotes} />}
       <CollapsibleBody threshold={FOLD_PX + 40} collapsedHeight={FOLD_PX} tone="bubble" className="min-w-0 overflow-clip rounded-[inherit]">
         <div className="min-w-0 px-4 py-2.5">
           <Markdown variant="user" text={prepared.text} userTokens={{
@@ -2364,6 +2428,27 @@ function CopyText({ text }: { text: string }) {
 }
 
 const SystemDivider = memo(function SystemDivider({ msg }: { msg: SystemMessage }) {
+  if (msg.kind === 'pr-checks') {
+    const ci = msg.ci
+    return ci ? <div className="flex flex-wrap items-center justify-center gap-x-2 py-1 text-[12px] text-ink-2 tabular-nums" role="status">
+      <span>{t('ci.notification', { n: ci.number })} · {ci.failures.length ? t('ci.failures', { n: ci.failures.length }) : t('ci.complete')}</span>
+      {ci.failures.map((check, index) => check.link
+        ? <button key={index} type="button" className="max-w-[180px] truncate text-accent hover:underline" title={check.name}
+            onClick={() => void window.agentswitch.sys.openExternal(check.link)}>{check.name}</button>
+        : <span key={index} className="max-w-[180px] truncate" title={check.name}>{check.name}</span>)}
+    </div> : null
+  }
+  if (msg.kind === 'pull-request') {
+    const pr = msg.pullRequest
+    return pr ? (
+      <div className="flex items-center justify-center gap-2 py-1 text-[12px] tabular-nums" role="status">
+        <button type="button" className="max-w-full truncate rounded px-2 py-1 text-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+          title={pr.url} onClick={() => void window.agentswitch.sys.openExternal(pr.url)}>
+          {t('pr.created', { n: pr.number })}
+        </button>
+      </div>
+    ) : null
+  }
   return (
     <div className="flex items-center gap-3 py-1 select-none" role="status">
       <div className="h-px flex-1 bg-hairline" />
@@ -4062,7 +4147,15 @@ function Composer({
     })
   }
 
-  const canSend = !!driver && (text.trim().length > 0 || atts.length > 0)
+  const reviewNotes = useReviewNotes(threadId)
+  const notesAttached = reviewNotes.attached && reviewNotes.notes.length > 0
+  const wasAttached = useRef(notesAttached)
+  useEffect(() => {
+    // "Attach to message" in the Changes panel: bring the composer forward
+    if (notesAttached && !wasAttached.current) ta.current?.focus({ preventScroll: true })
+    wasAttached.current = notesAttached
+  }, [notesAttached])
+  const canSend = !!driver && (text.trim().length > 0 || atts.length > 0 || notesAttached)
   const doSend = () => {
     if (isCompactCommand(text)) {
       setSlash(null)
@@ -4072,7 +4165,7 @@ function Composer({
       return
     }
     if (!driver) return toast({ kind: 'warn', title: t('wb.noModel'), action: { label: t('wb.addAccount'), run: () => navigate('engines') } })
-    if (!text.trim() && !atts.length) return
+    if (!text.trim() && !atts.length && !notesAttached) return
     if (!isSignedIn(driver))
       return toast({
         kind: 'warn',
@@ -4346,7 +4439,7 @@ function Composer({
           }}
         >
           {quote && (
-            <div className="mx-3.5 mt-3 flex shrink-0 items-start gap-2.5 rounded-xl border border-hairline bg-fill/75 px-3 py-2 text-[12px] text-ink-2">
+            <div className="mx-3.5 mt-3 flex shrink-0 items-start gap-2.5 border-b border-hairline px-2 py-2 text-[12px] text-ink-2">
               <IconQuote size={13} className="mt-0.5 shrink-0 text-accent" />
               <div className="min-w-0 flex-1">
                 <div className="font-medium text-ink">{t('quote.replyingTo', { name: quote.author })}</div>
@@ -4358,6 +4451,27 @@ function Composer({
                 className="shrink-0 rounded-full p-1 text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
                 title={t('quote.remove')}
                 aria-label={t('quote.remove')}
+              >
+                <IconX size={12} />
+              </button>
+            </div>
+          )}
+          {notesAttached && threadId && (
+            <div className="mx-3.5 mt-3 flex shrink-0 items-start gap-2.5 rounded-xl border border-hairline bg-fill/75 px-3 py-2 text-[12px] text-ink-2">
+              <IconChat size={13} className="mt-0.5 shrink-0 text-accent" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-ink tabular-nums">{t('review.chipTitle', { n: reviewNotes.notes.length })}</div>
+                <div className="mt-0.5 truncate text-ink-3 tabular-nums">
+                  {reviewNotes.notes.slice(0, 3).map((n) => n.ci?.name ?? `${n.path.slice(n.path.lastIndexOf('/') + 1)} ${noteRangeLabel(n.startLine, n.endLine)}`).join(' · ')}
+                  {reviewNotes.notes.length > 3 ? ' …' : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReviewNotesAttached(threadId, false)}
+                className="shrink-0 rounded-full p-1 text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
+                title={t('review.detach')}
+                aria-label={t('review.detach')}
               >
                 <IconX size={12} />
               </button>

@@ -1,6 +1,7 @@
 import type { Locale } from './i18n'
 import type { TranscriptEntry } from './transcript'
 import type { ReplyMarks } from './markers'
+import type { ReviewNote } from './reviewNotes'
 export type {
   CliInstallAction,
   CliInstallErrorCode,
@@ -288,6 +289,8 @@ export interface RunRequest {
   worktreeSetup?: WorktreeSetupResult
   /** Optional quoted message snippet attached to this user turn. */
   quote?: { author: string; role: 'user' | 'assistant'; excerpt: string } | null
+  /** Diff line comments sent with this message (renderer → main; the code is re-read from disk). */
+  reviewNotes?: ReviewNote[]
 }
 
 export type ActivityType = 'read' | 'write' | 'run' | 'search' | 'tool'
@@ -927,6 +930,75 @@ export interface ActiveProcEntry {
   commandHint: string
 }
 
+export interface PullRequest {
+  host: string
+  owner: string
+  repo: string
+  number: number
+  url: string
+  headBranch: string
+  baseBranch: string
+  state: 'open' | 'merged' | 'closed'
+  isDraft: boolean
+}
+
+export type PullRequestCheckBucket = 'pass' | 'fail' | 'pending' | 'skipping' | 'cancel'
+export interface PullRequestCheck {
+  name: string
+  workflow: string
+  bucket: PullRequestCheckBucket
+  link: string
+  startedAt: string
+  completedAt: string
+  actions: boolean
+}
+export interface PullRequestChecks {
+  number: number
+  url: string
+  headSha: string
+  checks: PullRequestCheck[]
+}
+export interface PullRequestChecksUpdate {
+  threadId: string
+  snapshot: PullRequestChecks | null
+  completed?: boolean
+  noticeOnly?: boolean
+}
+
+export interface PullRequestPreview {
+  token: string
+  account: string
+  remoteUrl: string
+  branch: string
+  base: string
+  title: string
+  body: string
+  commits: string[]
+  pullRequest: PullRequest | null
+  linked: boolean
+  canCreate: boolean
+  canDeleteBranch: boolean
+  dirty: boolean
+  worktree: boolean
+}
+
+export type PullRequestAction =
+  | { kind: 'create'; title: string; base: string; body: string; draft: boolean }
+  | { kind: 'cleanup'; deleteBranch: boolean }
+  | { kind: 'associate' | 'push' | 'open' | 'draft-start' | 'draft-read' }
+
+export interface PullRequestActionValue {
+  pullRequest?: PullRequest
+  associated?: boolean
+  created?: boolean
+  cleaned?: boolean
+  draft?: string
+  url?: string
+  pushedHead?: string
+}
+
+export type PullRequestResult<T> = { ok: true; value: T } | { ok: false; code: string; message: string; host?: string }
+
 export const IPC = {
   themeGetSync: 'theme:getSync',
   themeSet: 'theme:set',
@@ -996,6 +1068,7 @@ export const IPC = {
   gitMutate: 'git:mutate',
   gitOpenWindow: 'git:open-window',
   gitRepoChanged: 'git:repo-changed',
+  gitWatchRepo: 'git:watch-repo',
   gitWindowNavigate: 'git:window-navigate',
   ptyData: 'pty:data',
   ptyExit: 'pty:exit',
@@ -1073,6 +1146,13 @@ export const IPC = {
   chatCheckpoints: 'chat:checkpoints',
   worktreeBranches: 'worktree:branches',
   worktreeStatus: 'worktree:status',
+  pullRequestPreview: 'pullRequest:preview',
+  prChecksWatch: 'pullRequest:checksWatch',
+  prChecksUpdate: 'pullRequest:checksUpdate',
+  prCheckAttach: 'pullRequest:checkAttach',
+  prReviews: 'pullRequest:reviews',
+  pullRequestAction: 'pullRequest:action',
+  pullRequestLogin: 'pullRequest:login',
   worktreeMerge: 'worktree:merge',
   worktreeAbortMerge: 'worktree:abortMerge',
   worktreeDiscard: 'worktree:discard',
@@ -1080,6 +1160,8 @@ export const IPC = {
   worktreeNameBranch: 'worktree:nameBranch',
   worktreeSetupGet: 'worktree:setupGet',
   worktreeSetupSet: 'worktree:setupSet',
+  reviewNotesGet: 'reviewNotes:get',
+  reviewNotesSet: 'reviewNotes:set',
   chatCheckpointAction: 'chat:checkpointAction',
   chatRewindPlan: 'chat:rewindPlan',
   chatRewind: 'chat:rewind',

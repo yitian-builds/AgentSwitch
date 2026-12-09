@@ -30,7 +30,8 @@ import { FileBaseline } from './fileBaseline'
 import { resolveRunModel } from './models'
 import { clearAccountRateLimitState, recordLimited, recordQuota, recordRun, refreshPostRunQuota } from './usage'
 import { mapStatusCode, recordRequestLog, resolveProviderLabel } from './requestLog'
-import { allowRoot } from './fileProtocol'
+import { allowRoot, isAllowedEditorWorkspace } from './fileProtocol'
+import { reviewNotesPrompt } from './reviewNotes'
 import { KIND_LABEL, getConfig, hasProfile } from './profiles'
 import { t } from './i18n'
 import { readMarks, splitReplyText, stripMarks } from '@shared/markers'
@@ -132,6 +133,7 @@ interface RunningStepEntry {
 }
 
 interface Turn {
+  reviewNotesPrompt?: string
   taskWrite: Promise<void>
   req: RunRequest
   cwd: string
@@ -531,6 +533,8 @@ export class Orchestrator {
       if (!isAbsolute(req.projectDir) || !existsSync(req.projectDir) || !statSync(req.projectDir).isDirectory()) throw new Error(t('main.noProject', { dir: req.projectDir }))
     const cwd = threadCwd(req.threadId, req.projectDir)
     if (this.checkpoints.isRestoring(cwd)) throw new Error(t('checkpoint.restoring'))
+    const canReadReviewCode = !!req.reviewNotes?.length && !!req.projectDir && existsSync(cwd) &&
+      isAllowedEditorWorkspace(realpathSync(cwd))
     allowRoot(cwd)
     const base = join(cwd, '.agentswitch')
     mkdirSync(base, { recursive: true })
@@ -573,6 +577,9 @@ export class Orchestrator {
     let resolved: Awaited<ReturnType<Orchestrator['resolveAttachments']>>
     try {
       resolved = await this.resolveAttachments(req, cwd, runDir)
+      if (!turn.stopped && req.reviewNotes?.length) {
+        turn.reviewNotesPrompt = await reviewNotesPrompt(canReadReviewCode ? cwd : null, req.reviewNotes, app.getPath('userData'), req.threadId)
+      }
     } catch (error) {
       this.end(turn, turn.stopped ? 'stopped' : 'error')
       if (!turn.stopped) throw error
@@ -1059,6 +1066,7 @@ export class Orchestrator {
         .join('\n')
       parts.push(`## 引用的消息（来自 ${turn.req.quote.author}）`, quoted, '')
     }
+    if (turn.reviewNotesPrompt) parts.push(turn.reviewNotesPrompt, '')
     if (step.kind === 'own') {
       parts.push('## 用户消息', turn.serializedText)
       if (step.allowDispatch && turn.named.length)

@@ -80,6 +80,13 @@ import { storedThread } from '@shared/chat'
 import { ChatTransport } from './chatTransport'
 import { ChatStore } from './chatStore'
 import { isAutoApprove } from './autoApprove'
+import { PullRequests } from './pullRequest'
+import { PrChecksPoller, readPullRequestChecks } from './prChecks'
+import { attachCiCheck } from './ciLog'
+import { readPullRequestReviews } from './prReviews'
+import { notifyDesktopCi } from './desktopNotify'
+import { GitHubError } from './githubCli'
+import type { PullRequestAction, PullRequestChecks, PullRequestResult } from '@shared/types'
 import { writeCrashLog } from './crashLog'
 import { createCliUpdateHandler } from './cliUpdate'
 import type { ApiKeyConfig } from '@shared/types'
@@ -115,14 +122,17 @@ function keyError(e: unknown): Error {
 import { PtyManager } from './ptyManager'
 import { Orchestrator, importSession, threadCwd, threadWorktreesRoot } from './orchestrator'
 import { getSetupCommand, runSetupCommand, setSetupCommand } from './worktreeSetup'
+import { readReviewNotes, writeReviewNotes } from './reviewNotes'
+import { sanitizeReviewNotes } from '@shared/reviewNotes'
 import { abortThreadWorktreeMerge, createThreadWorktree, discardThreadWorktree, mergeThreadWorktree, nameThreadWorktreeBranch, pruneOrphanThreadWorktrees, repoBranches, resolveThreadWorktree, restoreThreadWorktree, threadWorktreeLost, threadWorktreeStatus, ThreadWorktreeError } from './threadWorktree'
 import { cwdExists, historyStat, listHistory, openHistory, searchHistory, writeHandoff } from './history'
-import { deleteThreadData, trashHistorySession } from './threadDelete'
+import { deleteThreadData, reviewNotesRoot, trashHistorySession } from './threadDelete'
 import { clearAccountRateLimitState, clearAccountUsageCache, getAccountQuotaRateLimit, nextQuotaRateLimitExpiry, onQuotaReconcile, onUsageChange, pruneExpiredQuotaErrors, pauseAccountQuota, refreshAccountQuota, refreshUsage, setCustomPrice, syncPrices, snapshot as usageSnapshot, startUsage } from './usage'
 import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from './requestLog'
 import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind, setKiroModelsListener } from './models'
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
-import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags } from './gitOps'
+import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags, invalidateGitStatus, redactGitSecrets } from './gitOps'
+import { GitMetaWatcher } from './gitMetaWatcher'
 import { broadcastGitRepoChanged, gitWindowManager } from './gitWindowManager'
 import { windowZoomController } from './windowZoom'
 import { invalidateFileIndex, searchProjectFiles, setFileSearchCacheStore } from './fileSearch'
@@ -722,7 +732,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     workspaceSearcher.cancel()
   })
   ipcMain.handle(IPC.gitChanges, (_e, dir: unknown, split: unknown) => gitChanges(dir, split === true))
-  ipcMain.handle(IPC.gitStatus, (_e, dir: unknown) => gitStatus(dir, true))
+  ipcMain.handle(IPC.gitStatus, (_e, dir: unknown, fresh: unknown) => gitStatus(dir, fresh !== true))
   ipcMain.handle(IPC.gitLog, (_e, dir: unknown, limit?: unknown) => gitLog(dir, limit))
   ipcMain.handle(IPC.gitGraph, (_e, dir: unknown, options?: unknown) => gitGraph(dir, options))
   ipcMain.handle(IPC.gitCommitDetail, (_e, dir: unknown, hash: unknown, metadataOnly: unknown) => gitCommitDetail(dir, hash, metadataOnly === true))
@@ -735,16 +745,36 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   ipcMain.handle(IPC.gitCommandLog, (_e, dir?: unknown) => gitCommandLog(dir))
   ipcMain.handle(IPC.gitCommandLogClear, () => clearGitCommandLog())
   ipcMain.handle(IPC.gitOpenWindow, (_e, req: unknown) => gitWindowManager.openWindow(req))
+  // Git operations done outside the app (terminal, IDE) only show up through metadata watching.
+  const gitMetaWatcher = new GitMetaWatcher((root) => {
+    invalidateGitStatus(root)
+    invalidateFileIndex(root)
+    broadcastGitRepoChanged(root)
+  })
+  const notifyInternalGitWrite = (root: string) => {
+    gitMetaWatcher.noteInternalWrite(root)
+    invalidateFileIndex(root)
+    broadcastGitRepoChanged(root)
+  }
+  const gitMetaOwners = new Set<number>()
+  ipcMain.handle(IPC.gitWatchRepo, (e, dir: unknown) => {
+    const owner = e.sender.id
+    if (!gitMetaOwners.has(owner)) {
+      gitMetaOwners.add(owner)
+      e.sender.once('destroyed', () => {
+        gitMetaOwners.delete(owner)
+        gitMetaWatcher.unwatch(owner)
+      })
+    }
+    return gitMetaWatcher.watch(owner, typeof dir === 'string' && dir ? dir : null)
+  })
   ipcMain.handle(IPC.gitMutate, async (_e, dir: unknown, op: unknown) => {
     let repoRoot: string | undefined
     const result = await gitMutate(dir, op, (root) => {
       repoRoot = root
       return orchestrator.checkpoints.isRestoring(root)
     }, t('git.checkpointBusy'))
-    if (repoRoot) {
-      invalidateFileIndex(repoRoot)
-      broadcastGitRepoChanged(repoRoot)
-    }
+    if (repoRoot) notifyInternalGitWrite(repoRoot)
     return result
   })
   /** Closes a drawer tab: kills the process (if any) and drops its scrollback. */
@@ -843,9 +873,111 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   ipcMain.on(IPC.chatStoreFlush, (e, session: unknown, revision: unknown, changes: unknown) => {
     e.returnValue = chatStore.flushDetailed(session, revision, changes)
   })
+  const pullRequests = new PullRequests(threadWorktreesRoot(), (id) => orchestrator.hasActiveTurn(id) || setupRuns.has(id))
+  const pullRequestThread = async (id: unknown) => {
+    if (typeof id !== 'string' || !/^[\w-]{1,128}$/.test(id)) throw new GitHubError('invalid-context')
+    const thread = await chatStore.loadThread(id)
+    if (!thread?.projectDir || thread.preview || !isAbsolute(thread.projectDir) ||
+        !isAllowedPath(thread.projectDir)) throw new GitHubError('invalid-context')
+    return { ...thread, projectDir: thread.projectDir }
+  }
+  const prResult = async <T>(run: () => Promise<T>): Promise<PullRequestResult<T>> => {
+    try { return { ok: true, value: await run() } }
+    catch (error) {
+      return {
+        ok: false, code: error instanceof GitHubError ? error.code : 'github',
+        message: redactGitSecrets(error instanceof Error ? error.message : String(error)).slice(0, 2000),
+        ...(error instanceof GitHubError && error.host ? { host: error.host } : {})
+      }
+    }
+  }
+  const ciPrefs = readSettings().prChecks as {
+    pushed?: Record<string, number>; heads?: string[]; notices?: Record<string, PullRequestChecks>
+  } | undefined
+  const ciPushed = Object.assign(Object.create(null) as Record<string, number>, ciPrefs?.pushed)
+  const ciNotices = Object.assign(Object.create(null) as Record<string, PullRequestChecks>, ciPrefs?.notices)
+  const ciNotified = new Set(Array.isArray(ciPrefs?.heads) ? ciPrefs.heads.filter((head) => typeof head === 'string') : [])
+  const saveCi = () => writeSettings({ prChecks: { pushed: ciPushed, heads: [...ciNotified], notices: ciNotices } })
+  let activeCiChat: string | null = null
+  const ciPoller = new PrChecksPoller({
+    now: Date.now, pushed: ciPushed, notified: ciNotified,
+    read: async (id) => readPullRequestChecks(threadWorktreesRoot(), await pullRequestThread(id)),
+    save: saveCi,
+    publish: (update) => {
+      if (update.completed && update.snapshot) {
+        ciNotices[update.threadId] = update.snapshot
+        saveCi()
+      }
+      send(IPC.prChecksUpdate, update)
+      if (update.completed && update.snapshot &&
+          !(getWindow()?.isFocused() && activeCiChat === update.threadId)) {
+        const n = update.snapshot.number
+        const failures = update.snapshot.checks.filter((check) => check.bucket === 'fail' || check.bucket === 'cancel').length
+        void notifyDesktopCi(t('ci.notification', { n }), t(failures ? 'ci.failures' : 'ci.complete', { n: failures })).catch(() => {})
+      }
+    }
+  })
+  const ciTimer = setInterval(() => ciPoller.tick(), 1000)
+  ciTimer.unref()
+  app.once('will-quit', () => clearInterval(ciTimer))
+  ipcMain.handle(IPC.prChecksWatch, (_e, id: unknown) => {
+    activeCiChat = typeof id === 'string' && /^[\w-]{1,128}$/.test(id) ? id : null
+    if (activeCiChat && ciNotices[activeCiChat]) send(IPC.prChecksUpdate, {
+      threadId: activeCiChat, snapshot: ciNotices[activeCiChat], completed: true, noticeOnly: true
+    })
+    ciPoller.watch(activeCiChat)
+  })
+  ipcMain.handle(IPC.prCheckAttach, (_e, id: unknown, sha: unknown, index: unknown, name: unknown, link: unknown) => prResult(async () => {
+    if (typeof sha !== 'string' || !/^[a-f0-9]{40,64}$/i.test(sha) ||
+        typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 ||
+        typeof name !== 'string' || typeof link !== 'string') throw new GitHubError('invalid-context')
+    return attachCiCheck(threadWorktreesRoot(), app.getPath('userData'), await pullRequestThread(id), sha, index, name, link)
+  }))
+  ipcMain.handle(IPC.prReviews, (_e, id: unknown) => prResult(async () =>
+    readPullRequestReviews(threadWorktreesRoot(), await pullRequestThread(id))))
+  ipcMain.handle(IPC.pullRequestPreview, (_e, id: unknown) => prResult(async () =>
+    pullRequests.preview(await pullRequestThread(id))))
+  ipcMain.handle(IPC.pullRequestLogin, (_e, id: unknown) => prResult(async () => {
+    const host = await pullRequests.loginHost(await pullRequestThread(id))
+    const bin = findOnPath('gh')
+    if (!bin) throw new GitHubError('missing-cli')
+    const sessionId = `term:${++termSeq}`
+    const env = { ...getBaseEnv(), TERM: 'xterm-256color', GH_NO_UPDATE_NOTIFIER: '1' }
+    delete (env as NodeJS.ProcessEnv).GH_PROMPT_DISABLED
+    ptys.start(sessionId, 'shell', {
+      shell: bin, args: ['auth', 'login', '--hostname', host, '--web'], cwd: realHome, env, injected: {}
+    }, 80, 20)
+    return sessionId
+  }))
+  ipcMain.handle(IPC.pullRequestAction, (_e, id: unknown, token: unknown, raw: unknown) => prResult(async () => {
+    if (typeof token !== 'string' || !/^[a-f0-9-]{36}$/.test(token) || !raw || typeof raw !== 'object')
+      throw new GitHubError('invalid-context')
+    const input = raw as Record<string, unknown>
+    let action: PullRequestAction
+    switch (input.kind) {
+      case 'create':
+        if (typeof input.title !== 'string' || typeof input.base !== 'string' || typeof input.body !== 'string' || typeof input.draft !== 'boolean')
+          throw new GitHubError('invalid-context')
+        action = { kind: 'create', title: input.title, base: input.base, body: input.body, draft: input.draft }
+        break
+      case 'cleanup':
+        action = { kind: 'cleanup', deleteBranch: input.deleteBranch === true }
+        break
+      case 'associate': case 'push': case 'open': case 'draft-start': case 'draft-read':
+        action = { kind: input.kind }
+        break
+      default: throw new GitHubError('invalid-context')
+    }
+    const thread = await pullRequestThread(id)
+    const result = await pullRequests.action(thread, token, action)
+    if (result.url) await shell.openExternal(result.url)
+    if (result.pushedHead) ciPoller.push(thread.id, result.pushedHead)
+    return result
+  }))
   ipcMain.handle(IPC.chatSend, async (_e, req: RunRequest) => {
     if (shutdown.sendsPaused()) throw new Error(t('main.busy'))
     if (!req || typeof req.threadId !== 'string' || typeof req.turnId !== 'string' || typeof req.text !== 'string') throw new Error('bad request')
+    if (pullRequests.busy(req.threadId)) throw new Error(t('main.busy'))
     const attachments = Array.isArray(req.attachments) ? req.attachments.flatMap((a) => {
       if (typeof a?.path !== 'string' || !isAbsolute(a.path) || a.path.includes('\0')) return []
       return [{
@@ -886,6 +1018,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     }
     if (worktreeSetup?.stopped) throw new Error(t('main.worktreeSetupStopped'))
 
+    if (pullRequests.busy(req.threadId)) throw new Error(t('main.busy'))
     return orchestrator.start({
       threadId: req.threadId,
       turnId: req.turnId,
@@ -917,6 +1050,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
               excerpt: req.quote.excerpt.trim().slice(0, 1200)
             }
           : null,
+      ...(sanitizedMode === 'chat' && req.reviewNotes !== undefined && { reviewNotes: sanitizeReviewNotes(req.reviewNotes) }),
       ...(worktreeSetup && { worktreeSetup })
     })
   })
@@ -931,7 +1065,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   const worktreeArgs = (threadId: unknown, projectDir: unknown): { threadId: string; projectDir: string } => {
     if (typeof threadId !== 'string' || typeof projectDir !== 'string' || !isAbsolute(projectDir)) throw new Error('bad request')
     // Never move files under a running agent (or a running setup command).
-    if (orchestrator.hasActiveTurn(threadId) || setupRuns.has(threadId)) throw new Error(t('main.busy'))
+    if (orchestrator.hasActiveTurn(threadId) || setupRuns.has(threadId) || pullRequests.busy(threadId)) throw new Error(t('main.busy'))
     return { threadId, projectDir }
   }
   ipcMain.handle(IPC.worktreeMerge, async (_e, threadId: unknown, projectDir: unknown, options: unknown) => {
@@ -968,6 +1102,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     if (typeof title !== 'string') throw new Error('bad request')
     return nameThreadWorktreeBranch(threadWorktreesRoot(), args.threadId, args.projectDir, title.slice(0, 200))
   })
+  ipcMain.handle(IPC.reviewNotesGet, (_e, threadId: unknown) => readReviewNotes(reviewNotesRoot(), threadId))
+  ipcMain.handle(IPC.reviewNotesSet, (_e, threadId: unknown, state: unknown) => writeReviewNotes(reviewNotesRoot(), threadId, state))
   ipcMain.handle(IPC.worktreeSetupGet, (_e, projectDir: unknown) =>
     typeof projectDir === 'string' ? getSetupCommand(setupIO, projectDir) : '')
   ipcMain.handle(IPC.worktreeSetupSet, (_e, projectDir: unknown, command: unknown) => {

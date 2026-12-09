@@ -7,6 +7,8 @@ import { limitConcurrency } from './ioLimit'
 import { isAutoApprove } from './autoApprove'
 import { isAbsolute, join } from 'node:path'
 import { storedThread, type ChatChanges, type ChatIndex, type ChatSaveResult, type ChatSearchHit, type ChatSearchRequest, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread, type ThreadWorktree } from '@shared/chat'
+import { sanitizeReviewNotes } from '@shared/reviewNotes'
+import { parseStoredPullRequest } from './pullRequestParse'
 
 const INDEX = 'index.json'
 const BACKUP = 'legacy-localstorage-backup.json'
@@ -78,7 +80,8 @@ function parseMessage(message: Message | null): Message {
     return {
       ...message,
       attachments: Array.isArray(message.attachments) ? message.attachments : [],
-      mentions: Array.isArray(message.mentions) ? message.mentions : []
+      mentions: Array.isArray(message.mentions) ? message.mentions : [],
+      ...(message.reviewNotes === undefined ? {} : { reviewNotes: sanitizeReviewNotes(message.reviewNotes) })
     }
   }
   if (message?.role === 'assistant' && typeof message.content === 'string' && message.agent) {
@@ -99,6 +102,25 @@ function parseMessage(message: Message | null): Message {
       kind: 'compact',
       ...(Array.isArray(message.profileIds) ? { profileIds: message.profileIds.filter((id): id is string => typeof id === 'string') } : {}),
       createdAt: Number.isFinite(message.createdAt) ? message.createdAt : 0
+    }
+  }
+  if (message?.role === 'system' && message.kind === 'pull-request' && typeof message.id === 'string') {
+    return {
+      role: 'system', id: message.id, turnId: '', kind: 'pull-request',
+      pullRequest: parseStoredPullRequest(message.pullRequest),
+      createdAt: Number.isFinite(message.createdAt) ? message.createdAt : 0
+    }
+  }
+  if (message?.role === 'system' && message.kind === 'pr-checks' && typeof message.id === 'string') {
+    const ci = message.ci
+    return {
+      role: 'system', kind: 'pr-checks', id: message.id, turnId: '',
+      createdAt: Number.isFinite(message.createdAt) ? message.createdAt : 0,
+      ...(ci && Number.isSafeInteger(ci.number) && Array.isArray(ci.failures) && { ci: {
+        number: ci.number,
+        failures: ci.failures.filter((item) => typeof item?.name === 'string' && typeof item?.link === 'string')
+          .map((item) => ({ name: item.name.slice(0, 250), link: /^https:\/\//i.test(item.link) ? item.link.slice(0, 2048) : '' }))
+      } })
     }
   }
   throw new Error('Invalid chat message')
@@ -125,13 +147,15 @@ export function parseThreadWorktree(value: unknown): ThreadWorktree | undefined 
 
 export function parseThread(value: unknown): StoredThread {
   if (!hasChatFields(value)) throw new Error('Invalid chat')
-  const { sourceProjectDir, sourceProjectName, worktree: rawWorktree, ...t } = value as StoredThread
+  const { sourceProjectDir, sourceProjectName, worktree: rawWorktree, pullRequest: rawPullRequest, ...t } = value as StoredThread
   const worktree = parseThreadWorktree(rawWorktree)
+  const pullRequest = parseStoredPullRequest(rawPullRequest)
   return storedThread({
     ...t,
     messages: t.messages.map(parseMessage),
     ...(t.queuedMessages === undefined ? {} : {
-      queuedMessages: Array.isArray(t.queuedMessages) ? t.queuedMessages.filter(isQueuedMessage) : []
+      queuedMessages: Array.isArray(t.queuedMessages) ? t.queuedMessages.filter(isQueuedMessage).map((message) =>
+        message.reviewNotes === undefined ? message : { ...message, reviewNotes: sanitizeReviewNotes(message.reviewNotes) }) : []
     }),
     ...(t.queueHold === undefined || t.queueHold === 'manual' || t.queueHold === 'external' ? {} : { queueHold: undefined }),
     ...(t.autoApprove === undefined || isAutoApprove(t.autoApprove) ? {} : { autoApprove: undefined }),
@@ -140,6 +164,7 @@ export function parseThread(value: unknown): StoredThread {
     ...(typeof sourceProjectName === 'string' || sourceProjectName === null ? { sourceProjectName } : {}),
     workdir: typeof t.workdir === 'string' ? t.workdir : null,
     ...(worktree ? { worktree } : {}),
+    ...(pullRequest ? { pullRequest } : {}),
     ...(t.worktreeRequest && typeof t.worktreeRequest === 'object'
       ? { worktreeRequest: { baseRef: typeof t.worktreeRequest.baseRef === 'string' ? t.worktreeRequest.baseRef : null } }
       : { worktreeRequest: undefined }),
@@ -306,7 +331,7 @@ function summarize(thread: StoredThread, count = thread.messages.length): Thread
     messageCount: count,
     ...(queuedMessages?.length ? {
       queuedMessages: queuedMessages.map((message) => ({
-        ...message, text: '', quote: null,
+        ...message, text: '', quote: null, reviewNotes: undefined,
         attachments: message.attachments.map((attachment) => ({ ...attachment, thumb: null }))
       }))
     } : {})

@@ -1,6 +1,7 @@
 import type { AssistantMessage, Message, UserMessage } from './chat'
 import { attachmentRefLabel, serializePromptWithAttachments } from './fileReferences'
 import { splitSpec } from './modelSpec'
+import { noteRangeLabel } from './reviewNotes'
 import type { ProfileId, ProfileKind } from './types'
 
 export interface TranscriptEntry {
@@ -23,7 +24,10 @@ export function transcriptEntry(message: UserMessage | AssistantMessage): Transc
   if (message.role === 'user') {
     const quoteLine = message.quote?.excerpt ? `引用（${message.quote.author}）：${message.quote.excerpt}` : ''
     const attLine = message.attachments.length ? `附件：${message.attachments.map((a) => a.name).join('、')}` : ''
-    const details = [quoteLine, attLine].filter(Boolean).join('\n')
+    const notesLine = message.reviewNotes?.length
+      ? `代码批注：\n${message.reviewNotes.map((n) => `- ${n.path} ${noteRangeLabel(n.startLine, n.endLine)}：${n.body}`).join('\n')}`
+      : ''
+    const details = [quoteLine, attLine, notesLine].filter(Boolean).join('\n')
     const text = message.text.includes('#') ? serializePromptWithAttachments(message.text, message.attachments.flatMap((att) => {
       const absPath = att.path ?? att.fallbackPath
       const workspace = att.source === 'workspace-file' && !!att.relativePath

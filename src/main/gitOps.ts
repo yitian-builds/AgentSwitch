@@ -108,6 +108,11 @@ function recordGit(cwd: string, args: string[], started: number, exitCode: numbe
   nextCommand = (nextCommand + 1) % logCapacity
 }
 
+/** Share the Git drawer with related CLI operations without logging their environment. */
+export function recordGitHubCommand(cwd: string, args: string[], started: number, exitCode: number | null, ok: boolean, stdout: Buffer, stderr: Buffer) {
+  recordGit(cwd, ['gh', ...args], started, exitCode, ok, stdout, stderr)
+}
+
 const gitRepoKey = (path: string) => createHash('sha256').update(path).digest('hex')
 
 export async function gitCommandLog(dir?: unknown): Promise<GitCommandLogEntry[]> {
@@ -336,6 +341,13 @@ export async function gitStatus(dir: unknown, cached = false): Promise<GitResult
   } catch (error) {
     return gitFailure(error)
   }
+}
+
+/** Drops the short-lived status cache after Git metadata changed outside the app. */
+export function invalidateGitStatus(root: string): void {
+  if (writes.has(root)) return
+  statusCache.delete(root)
+  statusRequests.delete(root)
 }
 
 async function readRepositoryStatus(root: string): Promise<RepositoryStatus> {

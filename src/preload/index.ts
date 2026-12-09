@@ -5,6 +5,7 @@ import type { AppInstallRestriction, AppUpdateState } from '@shared/appUpdate'
 import type { CheckpointChoice, CheckpointResult, RewindCheckResult, RewindExecuteResult, TurnCheckpoint } from '@shared/checkpoints'
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
 import type { ChatBodyPage, ChatChanges, ChatSaveResult, ChatSearchHit, ChatSearchRequest, OpenChats, StoredThread } from '@shared/chat'
+import type { ReviewNotesState } from '@shared/reviewNotes'
 import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceCacheSnapshot, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
 import type { CommitImportRequest, CommitImportResult, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
@@ -190,6 +191,20 @@ const api = {
     worktreeStatus: (threadId: string, projectDir: string, branch?: string):
       Promise<import('@shared/types').ThreadWorktreeStatus | import('@shared/types').ThreadWorktreeLost | null> =>
       ipcRenderer.invoke(IPC.worktreeStatus, threadId, projectDir, branch),
+    pullRequestPreview: (threadId: string): Promise<import('@shared/types').PullRequestResult<import('@shared/types').PullRequestPreview>> =>
+      ipcRenderer.invoke(IPC.pullRequestPreview, threadId),
+    watchPrChecks: (id: string | null): Promise<void> => ipcRenderer.invoke(IPC.prChecksWatch, id),
+    onPrChecks: (cb: (update: import('@shared/types').PullRequestChecksUpdate) => void) => subscribe(IPC.prChecksUpdate, cb),
+    attachPrCheck: (id: string, head: string, index: number, name: string, link: string):
+      Promise<import('@shared/types').PullRequestResult<import('@shared/reviewNotes').ReviewNote>> =>
+      ipcRenderer.invoke(IPC.prCheckAttach, id, head, index, name, link),
+    prReviews: (id: string): Promise<import('@shared/types').PullRequestResult<import('@shared/reviewNotes').PrReviews>> =>
+      ipcRenderer.invoke(IPC.prReviews, id),
+    pullRequestLogin: (threadId: string): Promise<import('@shared/types').PullRequestResult<SessionId>> =>
+      ipcRenderer.invoke(IPC.pullRequestLogin, threadId),
+    pullRequestAction: (threadId: string, token: string, action: import('@shared/types').PullRequestAction):
+      Promise<import('@shared/types').PullRequestResult<import('@shared/types').PullRequestActionValue>> =>
+      ipcRenderer.invoke(IPC.pullRequestAction, threadId, token, action),
     /** Rebuilds a lost worktree folder from the chat's branch. */
     worktreeRestore: (threadId: string, projectDir: string, recorded: { branch: string; baseRef: string; baseCommit: string }):
       Promise<{ worktree: import('@shared/types').ThreadWorktree; setup: import('@shared/types').WorktreeSetupResult | null }> =>
@@ -199,6 +214,8 @@ const api = {
       ipcRenderer.invoke(IPC.worktreeNameBranch, threadId, projectDir, title),
     /** The project's worktree setup command ('' when none). */
     worktreeSetupGet: (projectDir: string): Promise<string> => ipcRenderer.invoke(IPC.worktreeSetupGet, projectDir),
+    reviewNotesGet: (threadId: string): Promise<ReviewNotesState> => ipcRenderer.invoke(IPC.reviewNotesGet, threadId),
+    reviewNotesSet: (threadId: string, state: ReviewNotesState): Promise<ReviewNotesState> => ipcRenderer.invoke(IPC.reviewNotesSet, threadId, state),
     worktreeSetupSet: (projectDir: string, command: string): Promise<string> => ipcRenderer.invoke(IPC.worktreeSetupSet, projectDir, command),
     worktreeMerge: (threadId: string, projectDir: string, options: { mode: import('@shared/types').ThreadWorktreeMergeMode; message: string }):
       Promise<import('@shared/types').ThreadWorktreeMergeResult> => ipcRenderer.invoke(IPC.worktreeMerge, threadId, projectDir, options),
@@ -333,7 +350,7 @@ const api = {
   git: {
     /** Changed files of a project folder (read-only git status / diff). */
     changes: (dir: string, split = false): Promise<FileChanges> => ipcRenderer.invoke(IPC.gitChanges, dir, split),
-    status: (dir: string): Promise<GitResult<GitStatus>> => ipcRenderer.invoke(IPC.gitStatus, dir),
+    status: (dir: string, fresh = false): Promise<GitResult<GitStatus>> => ipcRenderer.invoke(IPC.gitStatus, dir, fresh),
     log: (dir: string, limit?: number): Promise<GitResult<{ commits: GitCommit[] }>> => ipcRenderer.invoke(IPC.gitLog, dir, limit),
     graph: (dir: string, options?: number | GitGraphOptions): Promise<GitResult<GitGraphData>> => ipcRenderer.invoke(IPC.gitGraph, dir, options),
     commitDetail: (dir: string, hash: string, metadataOnly = false): Promise<GitResult<{ commit: GitCommitDetail }>> => ipcRenderer.invoke(IPC.gitCommitDetail, dir, hash, metadataOnly),
@@ -348,6 +365,8 @@ const api = {
     mutate: (dir: string, op: GitMutation, _threadId?: string | null): Promise<GitMutationResult> => ipcRenderer.invoke(IPC.gitMutate, dir, op),
     openWindow: (req: GitOpenWindowRequest | string, initialTab?: GitWindowInitialTab): Promise<GitOpenWindowResult> =>
       ipcRenderer.invoke(IPC.gitOpenWindow, typeof req === 'string' ? { repoPath: req, initialTab } : req),
+    /** Watches this window's open repo for Git changes made outside the app; null stops watching. */
+    watchRepo: (dir: string | null): Promise<void> => ipcRenderer.invoke(IPC.gitWatchRepo, dir),
     onRepoChanged: (cb: (event: GitRepoChangedEvent) => void) => subscribe(IPC.gitRepoChanged, cb),
     onWindowNavigate: (cb: (event: GitWindowNavigateEvent) => void) => subscribe(IPC.gitWindowNavigate, cb)
   },
