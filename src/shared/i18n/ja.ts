@@ -710,7 +710,6 @@ export const ja: Dict = {
   'permission.sending': "送信中…",
   'permission.handled': "処理済み、または期限切れです",
   'permission.replySent': "回答を送信しました",
-  'permission.planRelay': "Mac または直接接続でこの計画を承認してください。",
   'permission.replyFailed': '回答を送信できませんでした。もう一度お試しください。',
 
   'proc.thinkingNow': '深く考えています…',

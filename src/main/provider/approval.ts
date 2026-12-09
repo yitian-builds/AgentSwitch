@@ -6,7 +6,7 @@ import type { Emit, RunSpec } from './types'
 
 /**
  * In-chat approval for runtimes that are not ACP (Claude stream-json, Codex app-server): shows the
- * same approval card, goes through the same registry (so the phone sees it too), and resolves with
+ * same approval card, goes through the same registry, and resolves with
  * the option the user picked, or null when cancelled.
  */
 

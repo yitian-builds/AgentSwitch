@@ -33,7 +33,7 @@ const clampPct = (v: number): number => {
 
 /**
  * Single source of truth for Kiro effective available credits and health status across
- * Mac Usage cards, Mac composer QuotaDot, Mac remoteServer snapshots, and iOS.
+ * Usage cards and composer QuotaDot.
  *
  * Rules:
  * - `exhausted` ONLY when `baseRemaining <= 0 && bonusRemaining <= 0` (total available credits truly depleted).

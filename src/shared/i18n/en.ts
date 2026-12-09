@@ -710,7 +710,6 @@ export const en: Dict = {
   'permission.sending': "Sending…",
   'permission.handled': "Already handled or expired",
   'permission.replySent': "Reply sent",
-  'permission.planRelay': "Approve this plan on the Mac or over a direct connection.",
   'permission.replyFailed': 'Could not send your reply. Try again.',
 
   'proc.thinkingNow': 'Thinking…',

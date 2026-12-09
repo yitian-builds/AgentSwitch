@@ -640,7 +640,7 @@ export type PermissionAnswer =
 
 export type PermissionAnswerResult =
   | { ok: true }
-  | { ok: false; code: 'invalid_answer' | 'decision_not_applicable' | 'already_resolved' | 'relay_full_access' }
+  | { ok: false; code: 'invalid_answer' | 'decision_not_applicable' | 'already_resolved' }
 
 export interface PermissionEvent {
   t: 'permission'

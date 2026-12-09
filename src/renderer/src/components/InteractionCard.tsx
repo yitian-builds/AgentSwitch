@@ -73,7 +73,7 @@ export function InteractionCard({ permission, submit = desktopSubmit }: { permis
   const [otherIds, setOtherIds] = useState<Set<string>>(() => new Set())
   const [revise, setRevise] = useState(false)
   const [feedback, setFeedback] = useState('')
-  const [status, setStatus] = useState<'sending' | 'sent' | 'handled' | 'failed' | 'relay'>()
+  const [status, setStatus] = useState<'sending' | 'sent' | 'handled' | 'failed'>()
   const inFlight = useRef(false)
   const [elapsed, setElapsed] = useState(false)
   useEffect(() => {
@@ -94,7 +94,7 @@ export function InteractionCard({ permission, submit = desktopSubmit }: { permis
     setStatus('sending')
     try {
       const result = await submit(permission.requestId, answer)
-      setStatus(result.ok ? 'sent' : result.code === 'already_resolved' ? 'handled' : result.code === 'relay_full_access' ? 'relay' : 'failed')
+      setStatus(result.ok ? 'sent' : result.code === 'already_resolved' ? 'handled' : 'failed')
     } catch {
       setStatus('failed')
     } finally {
@@ -152,8 +152,8 @@ export function InteractionCard({ permission, submit = desktopSubmit }: { permis
         </fieldset>
       )}
       {status === 'sending' && <p role="status" className="text-[12px] text-ink-2">{t('permission.sending')}</p>}
-      {(status === 'failed' || status === 'relay') && (
-        <p role="alert" className="text-[12px] text-danger">{t(status === 'relay' ? 'permission.planRelay' : 'permission.replyFailed')}</p>
+      {status === 'failed' && (
+        <p role="alert" className="text-[12px] text-danger">{t('permission.replyFailed')}</p>
       )}
     </section>
   )

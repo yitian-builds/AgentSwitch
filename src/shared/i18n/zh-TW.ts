@@ -720,9 +720,8 @@ export const zhTW: Dict = {
   'permission.other': "其他",
   'permission.submit': "送出",
   'permission.sending': "正在送出…",
-  'permission.handled': "已在另一端處理或已逾期",
+  'permission.handled': "已處理或已逾期",
   'permission.replySent': "已送出回覆",
-  'permission.planRelay': "請在 Mac 上或透過直連確認此計畫。",
   'permission.replyFailed': '傳送失敗，請重試。',
 
   'proc.thinkingNow': '正在深度思考…',

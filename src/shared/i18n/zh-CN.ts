@@ -722,9 +722,8 @@ export const zhCN = {
   'permission.other': "其他",
   'permission.submit': "提交",
   'permission.sending': "正在提交…",
-  'permission.handled': "已在另一端处理或已过期",
+  'permission.handled': "已处理或已过期",
   'permission.replySent': "已提交回复",
-  'permission.planRelay': "请在 Mac 上或通过直连确认此计划。",
   'permission.replyFailed': '发送失败，请重试。',
 
   'proc.thinkingNow': '正在深度思考…',
