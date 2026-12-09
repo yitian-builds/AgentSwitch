@@ -17,11 +17,16 @@ import { KindAvatar, Modal, ModalBody, ModalFooter } from './common'
 import {
   applyVisibleSelection,
   buildExportProjectGroups,
+  defaultExportCollapsedGroups,
   defaultExportSelection,
   filterExportProjectGroups,
   groupCheckState,
+  isModifiedInLast7Days,
+  selectOnlyToday,
+  todayModifiedIds,
   toggleGroupSelection,
-  type CheckState
+  type CheckState,
+  type ExportTimeFilter
 } from './exportDialogHelpers'
 import { IconChat, IconChevronDown, IconChevronRight, IconFolder, IconSearch, IconX, Spinner } from './icons'
 
@@ -89,27 +94,48 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
   const chat = useChat()
   const close = () => { if (!busy) onClose() }
 
+  const [openedAt] = useState(() => Date.now())
   const threads = useMemo(
     () => chat.threads.filter((th) => !th.preview).sort((a, b) => b.updatedAt - a.updatedAt),
     [chat.threads]
   )
-  const [selected, setSelected] = useState<Set<string>>(() => defaultExportSelection(threads, chat.activeId))
+  const groups = useMemo(() => buildExportProjectGroups(threads), [threads])
+  const [selected, setSelected] = useState<Set<string>>(() =>
+    defaultExportSelection(threads, chat.activeId, openedAt)
+  )
+  const [timeFilter, setTimeFilter] = useState<ExportTimeFilter>('all')
   const [query, setQuery] = useState('')
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  const [collapsed, setCollapsed] = useState<Set<string>>(() =>
+    defaultExportCollapsedGroups(groups, openedAt)
+  )
   const [includeAttachments, setIncludeAttachments] = useState(true)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
   const noProjectLabel = t('nav.noProject')
-  const groups = useMemo(() => buildExportProjectGroups(threads), [threads])
+  const todayIds = useMemo(() => todayModifiedIds(threads, openedAt), [threads, openedAt])
+  const last7dCount = useMemo(
+    () => threads.filter((th) => isModifiedInLast7Days(th.updatedAt, openedAt)).length,
+    [threads, openedAt]
+  )
   const visibleGroups = useMemo(
-    () => filterExportProjectGroups(groups, query, noProjectLabel),
-    [groups, query, noProjectLabel]
+    () => filterExportProjectGroups(groups, query, noProjectLabel, timeFilter, openedAt),
+    [groups, query, noProjectLabel, timeFilter, openedAt]
   )
   const visibleIds = useMemo(
     () => visibleGroups.flatMap((g) => g.items.map((th) => th.id)),
     [visibleGroups]
   )
+  const visibleIdSet = useMemo(() => new Set(visibleIds), [visibleIds])
   const searching = query.trim().length > 0
+  const isFiltered = searching || timeFilter !== 'all'
+  const hiddenSelectedCount = useMemo(() => {
+    if (!isFiltered) return 0
+    let count = 0
+    for (const id of selected) {
+      if (!visibleIdSet.has(id)) count++
+    }
+    return count
+  }, [isFiltered, selected, visibleIdSet])
   const allCollapsed = visibleGroups.length > 0 && visibleGroups.every((g) => collapsed.has(g.key))
 
   const toggleOne = (id: string) =>
@@ -147,6 +173,23 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
     }
   }
 
+  const handleTimeFilterChange = (next: ExportTimeFilter) => {
+    setTimeFilter(next)
+    if (next !== 'all') {
+      setCollapsed(new Set())
+    }
+  }
+
+  const handleSelectTodayOnly = () => {
+    if (!todayIds.length) return
+    setSelected(selectOnlyToday(threads, openedAt))
+    if (timeFilter === 'all') {
+      setCollapsed(defaultExportCollapsedGroups(groups, openedAt))
+    } else {
+      setCollapsed(new Set())
+    }
+  }
+
   const clearSearch = () => {
     setQuery('')
     searchInputRef.current?.focus()
@@ -158,43 +201,85 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
     [...th.messages].reverse().find((m) => m.role === 'assistant')?.agent.kind ??
     null
 
+  const timeFilterOptions: { id: ExportTimeFilter; label: string }[] = [
+    { id: 'all', label: t('xfer.filterAll') },
+    { id: 'today', label: t('xfer.filterToday', { n: todayIds.length }) },
+    { id: '7d', label: t('xfer.filter7d', { n: last7dCount }) }
+  ]
+
   return (
     <Modal size="md" label={t('xfer.exportTitle')} onClose={close} showClose={!busy} escClose={!busy} closeOnCmdW={!busy} backdropClose={!busy}>
       <p className="shrink-0 px-5 pt-2.5 pb-2 text-[12px] text-ink-3">{t('xfer.exportDesc')}</p>
 
       <div className="shrink-0 space-y-2 border-y border-hairline bg-surface-2 px-5 py-2.5">
-        <div className="flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 focus-within:border-accent">
-          <IconSearch size={13} className="shrink-0 text-ink-3" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={query}
-            disabled={busy}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('xfer.searchPlaceholder')}
-            aria-label={t('xfer.searchPlaceholder')}
-            spellCheck={false}
-            className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-3 disabled:opacity-60"
-          />
-          {query && !busy && (
-            <button
-              type="button"
-              onClick={clearSearch}
-              title={t('xfer.searchClear')}
-              aria-label={t('xfer.searchClear')}
-              className="-mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ink-3 hover:bg-fill hover:text-ink"
-            >
-              <IconX size={11} />
-            </button>
-          )}
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="tablist"
+            aria-label={t('xfer.exportTitle')}
+            className="inline-flex shrink-0 items-center rounded-lg border border-hairline bg-surface p-0.5 text-[12px]"
+          >
+            {timeFilterOptions.map((opt) => {
+              const active = timeFilter === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  disabled={busy}
+                  onClick={() => handleTimeFilterChange(opt.id)}
+                  className={`rounded-md px-2.5 py-1 whitespace-nowrap transition-colors tabular-nums disabled:opacity-50 ${
+                    active ? 'bg-fill font-medium text-ink' : 'text-ink-3 hover:text-ink'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+
+          <div className="flex h-8 min-w-[160px] flex-1 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-2.5 focus-within:border-accent">
+            <IconSearch size={13} className="shrink-0 text-ink-3" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={query}
+              disabled={busy}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t('xfer.searchPlaceholder')}
+              aria-label={t('xfer.searchPlaceholder')}
+              spellCheck={false}
+              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-3 disabled:opacity-60"
+            />
+            {query && !busy && (
+              <button
+                type="button"
+                onClick={clearSearch}
+                title={t('xfer.searchClear')}
+                aria-label={t('xfer.searchClear')}
+                className="-mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ink-3 hover:bg-fill hover:text-ink"
+              >
+                <IconX size={11} />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5 text-[12px]">
+        <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+          <button
+            type="button"
+            disabled={busy || !todayIds.length}
+            onClick={handleSelectTodayOnly}
+            className="rounded-md px-2 py-0.5 font-medium text-accent transition-colors hover:bg-accent/10 disabled:cursor-not-allowed disabled:text-ink-3 disabled:opacity-45"
+          >
+            {t('xfer.selectTodayOnly')}
+          </button>
+          <span aria-hidden="true" className="mx-0.5 h-3 w-px shrink-0 bg-hairline" />
           <button
             type="button"
             disabled={busy || !visibleIds.length}
             onClick={() => setSelected((prev) => applyVisibleSelection(visibleIds, prev, true))}
-            className="rounded-md px-2 py-0.5 font-medium text-accent transition-colors hover:bg-accent/10 disabled:opacity-45"
+            className="rounded-md px-2 py-0.5 text-ink-2 transition-colors hover:bg-fill hover:text-ink disabled:opacity-45"
           >
             {t('xfer.selectAll')}
           </button>
@@ -222,6 +307,11 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
           <span className="min-w-2 flex-1" />
           <span className="shrink-0 whitespace-nowrap text-ink-3 tabular-nums">
             {t('xfer.selectedCount', { n: selected.size, total: threads.length })}
+            {hiddenSelectedCount > 0 && (
+              <span className="ml-1 text-ink-3">
+                · {t('xfer.selectedOutsideFilter', { n: hiddenSelectedCount })}
+              </span>
+            )}
           </span>
         </div>
       </div>
@@ -232,13 +322,19 @@ export function ExportThreadsDialog({ onClose, onExport, busy }: {
         )}
         {threads.length > 0 && !visibleGroups.length && (
           <div className="flex flex-col items-center py-12 text-center">
-            <div className="text-[13px] text-ink-3">{t('xfer.noMatch')}</div>
+            <div className="text-[13px] text-ink-3">
+              {searching
+                ? t('xfer.noMatch')
+                : timeFilter === 'today'
+                  ? t('xfer.noTodayChats')
+                  : t('xfer.noRecentChats')}
+            </div>
             <button
               type="button"
-              onClick={clearSearch}
+              onClick={searching ? clearSearch : () => handleTimeFilterChange('all')}
               className="mt-2.5 rounded-md bg-fill px-2.5 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-fill-hover"
             >
-              {t('xfer.searchClear')}
+              {searching ? t('xfer.searchClear') : t('xfer.showAllFilter')}
             </button>
           </div>
         )}
