@@ -4674,7 +4674,8 @@ function Composer({
                   }
                   setMention(null)
                   setFile(null)
-                  setSlash({ mode: 'picker', query: '', index: 0 })
+                  // Same card panel as `+ → Skills`; typing `/` keeps the lightweight inline menu.
+                  setSlash({ mode: 'picker', query: '', index: 0, category: 'skills' })
                 }}
               />
             }

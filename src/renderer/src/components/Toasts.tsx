@@ -1,3 +1,5 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useAppActions, useToasts } from '../state/AppContext'
 import { t } from '../state/i18n'
 import { IconAlert, IconCheck, IconX } from './icons'
@@ -25,14 +27,51 @@ const ICON = {
   )
 }
 
+/**
+ * Native modals (`showModal()`) live in the browser top layer, above any z-index, and make the
+ * rest of the page inert. To stay visible *and* clickable, the toast stack is a manual popover
+ * (top layer too) portaled into the most recently opened modal: a popover inside the modal is not
+ * inert, and as a top-layer element it isn't clipped by the dialog's overflow or transform.
+ */
+export function topmostModalHost(previous: readonly HTMLDialogElement[], open: readonly HTMLDialogElement[]): HTMLDialogElement[] {
+  const kept = previous.filter((dialog) => open.includes(dialog))
+  return [...kept, ...open.filter((dialog) => !kept.includes(dialog))]
+}
+
+function useModalHost(): HTMLElement {
+  const [stack, setStack] = useState<HTMLDialogElement[]>([])
+  useEffect(() => {
+    const sync = () => setStack((previous) => {
+      const next = topmostModalHost(previous, [...document.querySelectorAll<HTMLDialogElement>('dialog')].filter((d) => d.open && d.matches(':modal')))
+      return next.length === previous.length && next.every((d, i) => d === previous[i]) ? previous : next
+    })
+    sync()
+    const observer = new MutationObserver(sync)
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] })
+    return () => observer.disconnect()
+  }, [])
+  return stack.at(-1) ?? document.body
+}
+
 export function Toasts() {
   const toasts = useToasts()
   const { dismissToast } = useAppActions()
-  return (
+  const host = useModalHost()
+  const region = useRef<HTMLDivElement>(null)
+  // (Re)enter the top layer whenever the stack mounts in a new host, so it sits above that modal.
+  useLayoutEffect(() => {
+    const el = region.current
+    if (!el?.showPopover || el.matches(':popover-open')) return
+    el.showPopover()
+  }, [host])
+  return createPortal(
     <div
+      ref={region}
+      popover="manual"
       role="region"
       aria-live="polite"
-      className="pointer-events-none fixed top-[68px] right-5 z-[60] flex as-toast-stack flex-col gap-2.5"
+      style={{ inset: 'auto', top: 68, right: 20, margin: 0 }}
+      className="pointer-events-none fixed flex as-toast-stack flex-col gap-2.5 overflow-visible border-0 bg-transparent p-0 text-inherit"
     >
       {toasts.map((toast) => (
         <div
@@ -68,6 +107,7 @@ export function Toasts() {
           </button>
         </div>
       ))}
-    </div>
+    </div>,
+    host
   )
 }

@@ -173,3 +173,13 @@ describe('composer Skills picker', () => {
     expect(html).toContain(translate('en', 'cap.composer.skillsFooter', { n: 3 }))
   })
 })
+
+describe('toolbar quick-skills button', () => {
+  it('opens the same Skills card panel as `+ → Skills`', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { fileURLToPath } = await import('node:url')
+    const src = readFileSync(fileURLToPath(new URL('../pages/WorkbenchPage.tsx', import.meta.url)), 'utf8')
+    const button = src.slice(src.indexOf('<QuickSkillsButton'), src.indexOf('addMenu={'))
+    expect(button).toContain("category: 'skills'")
+  })
+})
