@@ -151,9 +151,9 @@ import { findOnPath, getBaseEnv, realHome, refreshRuntimePaths, shellEnvStatus }
 import { cliNodeRuntime } from './runtime'
 import { isTranscriptEntry } from '@shared/transcript'
 import type {
-  CommitImportRequest, CommitImportResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent, TransferType
+  CommitImportRequest, CommitImportResult, ExportThreadsOptions, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent, TransferType
 } from '@shared/transfer'
-import { describeTransferError, isThreadTransferring, runTransferExclusive, runTransferWorker } from './threadTransfer'
+import { buildThreadBundleFromStore, describeTransferError, isThreadTransferring, runTransferExclusive, runTransferWorker } from './threadTransfer'
 import { appUpdater } from './appUpdater'
 import type { TransferUpdate } from './threadTransferCore'
 
@@ -1539,8 +1539,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     }
   })
 
-  ipcMain.handle(IPC.exportThreadsFile, async (e, defaultName: unknown) => {
+  ipcMain.handle(IPC.exportThreadsFile, async (e, defaultName: unknown, rawOptions?: unknown) => {
     assertTransferIdle()
+    const options = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions)
+      ? (rawOptions as ExportThreadsOptions)
+      : null
+    const threadIds = Array.isArray(options?.threadIds)
+      ? [...new Set(options.threadIds.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024))]
+      : null
+    const includeAttachments = options?.includeAttachments !== false
     const w = getWindow()
     const name = typeof defaultName === 'string' && defaultName.trim()
       ? basename(defaultName.trim()).replace(/\.(?:json|zip)$/i, '') + '.zip'
@@ -1553,15 +1560,21 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     if (r.canceled || !r.filePath) return null
     const path = r.filePath
     return reportTransfer('export', async (id, update) => {
-      const input = await waitForTransferRenderer<ExportInput>(e.sender, (submit) => {
-        pendingExport = { id, sender: e.sender, submit }
-      }).finally(() => { pendingExport = null })
-      if ('error' in input) throw new Error(input.error)
-      const { bundle } = input
+      let bundle: ThreadBundle
+      if (threadIds !== null) {
+        const kindByProfileId = new Map(listConfigs().map((p) => [p.id, p.kind]))
+        bundle = await buildThreadBundleFromStore(chatStore, threadIds, kindByProfileId)
+      } else {
+        const input = await waitForTransferRenderer<ExportInput>(e.sender, (submit) => {
+          pendingExport = { id, sender: e.sender, submit }
+        }).finally(() => { pendingExport = null })
+        if ('error' in input) throw new Error(input.error)
+        bundle = input.bundle
+      }
       try {
         const manifest = await runTransferWorker({
           job: 'export', bundle, path, userData: app.getPath('userData'), stageDir, appVersion: app.getVersion(),
-          access: fileAccessSnapshot(), tempSuffix: id
+          access: fileAccessSnapshot(), tempSuffix: id, includeAttachments
         }, update)
         const result: TransferExportResult = { path, manifest, exportedCount: bundle.threads.length }
         return { value: result, result }

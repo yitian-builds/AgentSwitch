@@ -10,8 +10,9 @@ import type { AgentRef, AssistantMessage, Attachment, Message, Thread, UserMessa
 import { findMatchingOutputFile, resolveOutputFileCandidates } from '@shared/fileResolve'
 import { EXPORT_MAX_FILE_BYTES, LEGACY_BUNDLE_FORMAT, type ThreadBundle } from '@shared/transfer'
 import { allowRoot, attachmentsDir, handleFileProtocol, isAllowedPath } from './fileProtocol'
+import { ChatStore } from './chatStore'
 import {
-  commitThreadsImport, commitThreadsImportAsync, exportThreadsArchive, exportThreadsArchiveAsync,
+  buildThreadBundleFromStore, commitThreadsImport, commitThreadsImportAsync, exportThreadsArchive, exportThreadsArchiveAsync,
   getActiveTransferType, inspectThreadsImport, inspectThreadsImportAsync, isThreadTransferring, runTransferExclusive
 } from './threadTransfer'
 import type { TransferUpdate } from './threadTransferCore'
@@ -352,5 +353,115 @@ describe('asynchronous thread transfers', () => {
     })).rejects.toThrow()
     expect(readFileSync(join(path, 'existing.txt'), 'utf8')).toBe('keep')
     expect(readdirSync(root).sort()).toEqual(['existing.zip', 'sender'])
+  })
+})
+
+describe('disk-backed export, legacy messageCount backfill, and includeAttachments toggle', () => {
+  it('backfills missing messageCount in legacy chats/index.json and returns true counts for unloaded summaries', async () => {
+    const t1 = thread('hist-1', '/workspace/alpha', [user([]), assistant([], 'reply-1')])
+    const t2 = thread('hist-2', '/workspace/beta', [
+      user([]), assistant([], 'reply-2a'), user([]), assistant([], 'reply-2b')
+    ])
+    const chatsDir = join(appData, 'chats')
+    write(join(chatsDir, 'hist-1.json'), JSON.stringify(t1))
+    write(join(chatsDir, 'hist-2.json'), JSON.stringify(t2))
+
+    // Write a legacy index.json whose cached summaries omit `messageCount`.
+    const legacyIndex = {
+      activeId: 'hist-1',
+      order: ['hist-1', 'hist-2'],
+      summaries: [
+        { file: 'hist-1.json', bytes: 1, mtime: 1, summary: { ...t1, messages: [] } },
+        { file: 'hist-2.json', bytes: 1, mtime: 1, summary: { ...t2, messages: [] } }
+      ]
+    }
+    write(join(chatsDir, 'index.json'), JSON.stringify(legacyIndex))
+
+    const store = new ChatStore(appData)
+    const state = await store.listSummaries()
+    const byId = new Map(state.threads.map((item) => [item.id, item]))
+    expect(byId.get('hist-1')?.messages).toEqual([])
+    expect(byId.get('hist-1')?.messageCount).toBe(2)
+    expect(byId.get('hist-2')?.messages).toEqual([])
+    expect(byId.get('hist-2')?.messageCount).toBe(4)
+
+    // Verify index.json was persisted with backfilled numeric messageCount.
+    const persisted = JSON.parse(readFileSync(join(chatsDir, 'index.json'), 'utf8')) as {
+      summaries: Array<{ summary: { id: string; messageCount?: number } }>
+    }
+    const persistedMap = new Map(persisted.summaries.map((s) => [s.summary.id, s.summary.messageCount]))
+    expect(persistedMap.get('hist-1')).toBe(2)
+    expect(persistedMap.get('hist-2')).toBe(4)
+  })
+
+  it('reads unloaded historical threads directly from disk when building ZIP export and round-trips cleanly', async () => {
+    const t1 = thread('loaded-1', '/workspace/app', [user([]), assistant([], 'loaded reply')])
+    const t2 = thread('unloaded-2', '/workspace/app', [
+      user([]), assistant([], 'unloaded reply 1'), user([]), assistant([], 'unloaded reply 2')
+    ])
+    const t3 = thread('unloaded-3', null, [user([]), assistant([], 'general reply')])
+    const chatsDir = join(appData, 'chats')
+    write(join(chatsDir, 'loaded-1.json'), JSON.stringify(t1))
+    write(join(chatsDir, 'unloaded-2.json'), JSON.stringify(t2))
+    write(join(chatsDir, 'unloaded-3.json'), JSON.stringify(t3))
+    write(join(chatsDir, 'index.json'), JSON.stringify({ activeId: 'loaded-1', order: ['loaded-1', 'unloaded-2', 'unloaded-3'] }))
+
+    // Fresh store: only `loaded-1` is put in liveThreads; `unloaded-2` and `unloaded-3` stay on disk only.
+    const store = new ChatStore(appData)
+    await store.open(null, false)
+    expect(store.getLiveThread('unloaded-2')).toBeNull()
+    expect(store.getLiveThread('unloaded-3')).toBeNull()
+
+    const data = await buildThreadBundleFromStore(store, ['loaded-1', 'unloaded-2', 'unloaded-3'], new Map([['codex', 'codex']]), 100)
+    expect(data.threads).toHaveLength(3)
+    expect(data.threads.map((item) => item.thread.messages.length)).toEqual([2, 4, 2])
+
+    const zipPath = join(root, 'unloaded-export.zip')
+    await exportThreadsArchiveAsync(data, zipPath, { userData: appData, appVersion: 'test', includeAttachments: true })
+
+    // Unzip data.json directly and verify all historical messages are complete & non-empty.
+    const zip = readFileSync(zipPath)
+    const entries = readZipEntries(zip)
+    const dataEntry = entries.find((entry) => entry.name === 'data.json')!
+    const parsed = JSON.parse(extractZipEntry(zip, dataEntry).toString('utf8')) as ThreadBundle
+    expect(parsed.threads.map((item) => item.thread.id)).toEqual(['loaded-1', 'unloaded-2', 'unloaded-3'])
+    expect(parsed.threads.map((item) => item.thread.messages.length)).toEqual([2, 4, 2])
+    expect((parsed.threads[1].thread.messages[3] as AssistantMessage).content).toBe('unloaded reply 2')
+
+    // Verify full compatibility with existing import flow.
+    const preview = inspectThreadsImport(zipPath)
+    expect(preview.bundle.threads.map((item) => item.thread.messages.length)).toEqual([2, 4, 2])
+    const imported = commitThreadsImport(
+      { filePath: zipPath, selectedThreadIds: ['unloaded-2', 'unloaded-3'], projectMap: {} },
+      { userData: join(root, 'receiver') }
+    )
+    expect(imported.threads.map((item) => item.thread.messages.length)).toEqual([4, 2])
+  })
+
+  it('omits attachment files when includeAttachments is false and packs them when true', async () => {
+    const projectDir = join(root, 'proj')
+    const shot = write(join(appData, 'staging', 'shot.png'), png)
+    const output = write(join(projectDir, 'assets', 'diagram.svg'), svg)
+    const data = bundle(thread('with-att', projectDir, [
+      user([attachment(shot)]),
+      assistant([output], '![diagram](assets/diagram.svg)')
+    ]))
+
+    const withoutAttZip = join(root, 'no-attachments.zip')
+    const manifestWithout = await exportThreadsArchiveAsync(data, withoutAttZip, {
+      userData: appData, appVersion: 'test', includeAttachments: false
+    })
+    expect(manifestWithout.attachments.packedCount).toBe(0)
+    const entriesWithout = readZipEntries(readFileSync(withoutAttZip)).map((entry) => entry.name)
+    expect(entriesWithout.some((name) => name.startsWith('attachments/'))).toBe(false)
+    expect(inspectThreadsImport(withoutAttZip).bundle.threads[0].thread.messages).toHaveLength(2)
+
+    const withAttZip = join(root, 'with-attachments.zip')
+    const manifestWith = await exportThreadsArchiveAsync(data, withAttZip, {
+      userData: appData, appVersion: 'test', includeAttachments: true
+    })
+    expect(manifestWith.attachments.packedCount).toBe(2)
+    const entriesWith = readZipEntries(readFileSync(withAttZip)).map((entry) => entry.name)
+    expect(entriesWith.filter((name) => name.startsWith('attachments/'))).toHaveLength(2)
   })
 })

@@ -7,7 +7,7 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'ele
 import type { ChatBodyPage, ChatChanges, ChatSaveResult, ChatSearchHit, ChatSearchRequest, OpenChats, StoredThread } from '@shared/chat'
 import type { ReviewNotesState } from '@shared/reviewNotes'
 import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceCacheSnapshot, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
-import type { CommitImportRequest, CommitImportResult, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
+import type { CommitImportRequest, CommitImportResult, ExportThreadsOptions, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
 import {
   IPC,
@@ -400,8 +400,8 @@ const api = {
     showInFolder: (p: string): Promise<void> => ipcRenderer.invoke(IPC.showInFolder, p),
     /** Opens AgentSwitch's userData folder in Finder (outside the file allowlist on purpose). */
     showDataDir: (): Promise<void> => ipcRenderer.invoke(IPC.showDataDir),
-    exportThreadsFile: (defaultName: string): Promise<TransferExportResult | null> =>
-      ipcRenderer.invoke(IPC.exportThreadsFile, defaultName),
+    exportThreadsFile: (defaultName: string, options?: ExportThreadsOptions): Promise<TransferExportResult | null> =>
+      ipcRenderer.invoke(IPC.exportThreadsFile, defaultName, options),
     provideThreadExportBundle: (id: string, input: { bundle: ThreadBundle } | { error: string }): Promise<void> =>
       ipcRenderer.invoke(IPC.provideThreadExportBundle, id, input),
     importThreadsFile: (): Promise<ImportPreviewResult | null> =>

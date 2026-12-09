@@ -8,7 +8,7 @@ import {
 } from './threadTransferCore'
 import type { TransferJob, TransferJobs, TransferWorkerMessage } from './threadTransferWorker'
 
-export { exportThreadsArchive, exportThreadsArchiveAsync, inspectThreadsImport, inspectThreadsImportAsync } from './threadTransferCore'
+export { buildThreadBundleFromStore, exportThreadsArchive, exportThreadsArchiveAsync, inspectThreadsImport, inspectThreadsImportAsync } from './threadTransferCore'
 
 export function commitThreadsImport(request: CommitImportRequest, opts: { userData: string }) {
   return commitImport(request, { ...opts, allowRoot })

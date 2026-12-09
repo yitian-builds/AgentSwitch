@@ -10,6 +10,11 @@ export const EXPORT_MAX_FILE_BYTES = 20 * 1024 * 1024
 export type TransferType = 'export' | 'import'
 export type TransferPhase = 'preparing' | 'processing' | 'finalizing' | 'validating' | 'importing' | 'refreshing' | 'success' | 'error'
 
+export interface ExportThreadsOptions {
+  threadIds?: string[]
+  includeAttachments?: boolean
+}
+
 export interface TransferExportResult {
   path: string
   exportedCount: number

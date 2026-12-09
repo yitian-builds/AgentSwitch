@@ -13,7 +13,7 @@ interface FileAccess {
 
 export interface TransferJobs {
   export: {
-    input: { bundle: ThreadBundle; path: string; userData: string; stageDir: string; appVersion: string; access: FileAccess; tempSuffix: string }
+    input: { bundle: ThreadBundle; path: string; userData: string; stageDir: string; appVersion: string; access: FileAccess; tempSuffix: string; includeAttachments?: boolean }
     result: TransferManifest
   }
   preview: { input: { path: string }; result: ImportPreviewResult }
@@ -53,6 +53,7 @@ async function run(job: TransferJob, onProgress: (progress: TransferUpdate) => v
     }
     return exportThreadsArchiveAsync(job.bundle, job.path, {
       userData: job.userData, appVersion: job.appVersion, tempSuffix: job.tempSuffix,
+      includeAttachments: job.includeAttachments,
       canReadFile: canRead({ roots, files: job.access.files }), onProgress
     })
   }

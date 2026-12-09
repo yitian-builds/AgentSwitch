@@ -6,7 +6,8 @@ import { open, rename, rm, type FileHandle } from 'node:fs/promises'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import { homedir } from 'node:os'
 import { basename, extname, isAbsolute, join } from 'node:path'
-import type { AssistantMessage, Attachment, Message, OutputFileRef } from '@shared/chat'
+import type { AssistantMessage, Attachment, Message, OutputFileRef, Thread } from '@shared/chat'
+import type { ProfileKind } from '@shared/types'
 import {
   deriveRelativePath, extractMarkdownImageTargets, findMatchingOutputFile, isPreviewableImagePath,
   joinPosixRelative, mimeTypeForPath, resolveMarkdownImagePath, toPosixPath
@@ -16,7 +17,7 @@ import {
   type CommitImportRequest, type CommitImportResult, type ExportedThread, type ImportPreviewResult,
   type ThreadBundle, type TransferManifest, type TransferProgressEvent, type TransferProjectMeta, type TransferSkippedEntry
 } from '@shared/transfer'
-import { parseThread } from './chatStore'
+import { parseThread, type ChatStore } from './chatStore'
 import { attachmentStoragePath, ensureAttachmentStorage } from './attachmentStorage'
 import { createOutputFilter } from './outputFilter'
 import { assertSafeZipEntryPath, createZipBuffer, DEFAULT_ZIP_LIMITS, extractZipEntry, readZipEntries, safeJoinInside, zipArchiveChunks } from './zipArchive'
@@ -32,7 +33,62 @@ export interface ExportOptions {
   userData: string
   appVersion: string
   maxFileBytes?: number
+  includeAttachments?: boolean
   canReadFile?: (absolutePath: string) => boolean
+}
+
+const folderBase = (dir: string | null | undefined): string | null => {
+  if (!dir) return null
+  return toPosixPath(dir).split('/').filter(Boolean).pop() || null
+}
+
+export async function buildThreadBundleFromStore(
+  store: Pick<ChatStore, 'loadThread'>,
+  threadIds: readonly string[],
+  kindByProfileId: ReadonlyMap<string, ProfileKind>,
+  exportedAt = Date.now()
+): Promise<ThreadBundle> {
+  const threads: ExportedThread[] = []
+  const seen = new Set<string>()
+  for (const id of threadIds) {
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const th = await store.loadThread(id, true)
+    if (!th || th.preview) continue
+    let driverKind: ProfileKind | null = (th.driver.profileId ? kindByProfileId.get(th.driver.profileId) : undefined) ?? th.imported?.kind ?? null
+    for (let i = th.messages.length - 1; !driverKind && i >= 0; i--) {
+      const message = th.messages[i]
+      if (message.role === 'assistant') driverKind = message.agent.kind
+    }
+    const cleaned: Thread = {
+      id: th.id,
+      title: th.title,
+      projectDir: th.projectDir,
+      workdir: null,
+      sourceProjectDir: th.sourceProjectDir,
+      sourceProjectName: th.sourceProjectName,
+      participants: th.participants,
+      driver: th.driver,
+      messages: th.messages,
+      activeTurn: null,
+      pause: null,
+      createdAt: th.createdAt,
+      updatedAt: th.updatedAt,
+      ...(th.titleLocked ? { titleLocked: true } : {}),
+      ...(th.carriedMessageCount ? { carriedMessageCount: th.carriedMessageCount } : {}),
+      ...(th.suggestedInput ? { suggestedInput: th.suggestedInput } : {}),
+      ...(th.taskSummary ? { taskSummary: th.taskSummary } : {}),
+      ...(th.pinned ? { pinned: true } : {})
+    }
+    threads.push({
+      thread: cleaned,
+      projectName: folderBase(th.projectDir),
+      sourceProjectDir: th.projectDir,
+      sourceWorkdir: th.workdir ?? th.projectDir,
+      driverKind
+    })
+  }
+  return { format: LEGACY_BUNDLE_FORMAT, version: TRANSFER_SCHEMA_VERSION, exportedAt, threads }
 }
 
 export type TransferUpdate = Pick<TransferProgressEvent, 'phase' | 'current' | 'total' | 'percent' | 'message'>
@@ -194,6 +250,7 @@ function prepareExport(bundle: ThreadBundle, opts: ExportOptions) {
       !Array.isArray(bundle.threads)) throw new Error('Invalid thread bundle')
   const max = opts.maxFileBytes ?? EXPORT_MAX_FILE_BYTES
   if (!Number.isSafeInteger(max) || max < 0 || max > DEFAULT_ZIP_LIMITS.maxFileBytes) throw new Error('Invalid attachment size limit')
+  const includeAttachments = opts.includeAttachments !== false
   const packed = new Map<string, { data: Buffer; extension: string; refs: FileRef[] }>()
   const skipped: TransferSkippedEntry[] = []
   const projects = new Map<string, TransferProjectMeta>()
@@ -246,9 +303,10 @@ function prepareExport(bundle: ThreadBundle, opts: ExportOptions) {
           const ref = withoutAssetPaths({
             ...a, path, source: a.source === 'workspace-file' ? 'workspace-file' : 'chat-attachment',
             relativePath: validRelative(a.relativePath) ?? deriveRelativePath(path ?? '', project) ?? undefined,
-            mimeType: typeof a.mimeType === 'string' ? a.mimeType : mimeTypeForPath(a.name)
+            mimeType: typeof a.mimeType === 'string' ? a.mimeType : mimeTypeForPath(a.name),
+            skippedReason: undefined
           } satisfies Attachment)
-          pack(ref, [a.path, a.fallbackPath, runAttachmentPath(workdir, msg, a)], thread.id, msg.id)
+          if (includeAttachments) pack(ref, [a.path, a.fallbackPath, runAttachmentPath(workdir, msg, a)], thread.id, msg.id)
           return ref
         })
         return { ...msg, attachments }
@@ -260,8 +318,8 @@ function prepareExport(bundle: ThreadBundle, opts: ExportOptions) {
           ? joinPosixRelative(project, ref.relativePath) : null
         const filterPath = mapped ?? ref.path
         if (isInPaths(filterPath, [filterRoot]) && filter.shouldIgnoreFile(filterPath)) return []
-        const clean = withoutAssetPaths(ref)
-        if (ref.source === 'chat-attachment' || isPreviewableImagePath(ref.name) || isPreviewableImagePath(ref.path)) {
+        const clean = { ...withoutAssetPaths(ref), skippedReason: undefined }
+        if (includeAttachments && (ref.source === 'chat-attachment' || isPreviewableImagePath(ref.name) || isPreviewableImagePath(ref.path))) {
           pack(clean, [mapped ?? ref.path, ref.fallbackPath], thread.id, msg.id)
         }
         return [clean]

@@ -14,7 +14,7 @@ import { ExtensionsSettingsView } from './Extensions'
 import { ExportThreadsDialog, ImportThreadsDialog, todayStamp } from './ThreadTransferDialog'
 import { TransferProgressModal } from './TransferProgressModal'
 import { SheetCloseButton, WorkspaceSheetModal } from './WorkspaceSheetModal'
-import { applyThreadImport, buildThreadBundleAsync, persistThreadImport, useChatStatus, type ImportConflictMode } from '../state/chat'
+import { applyThreadImport, flushChatsForExport, persistThreadImport, useChatStatus, type ImportConflictMode } from '../state/chat'
 import { cancelAppUpdate, checkForAppUpdate, downloadAppUpdate, installAppUpdate, revealUpdateInstaller, useAppUpdate } from '../state/appUpdate'
 import { formatBytes, formatTransferSpeed, GITHUB_RELEASES_PAGE_URL, shouldAutoTriggerDownload } from '@shared/appUpdate'
 import type { CommitImportRequest, ImportPreviewResult, TransferImportResult, TransferProgressEvent, TransferType } from '@shared/transfer'
@@ -875,20 +875,14 @@ function SettingsTransfer({ children }: { children: ReactNode }) {
     }
   }
 
-  const runExport = (selected: Set<string>) => {
-    const active: TransferRequest = {
-      type: 'export',
-      onPreparing: async (id) => {
-        try {
-          const bundle = await buildThreadBundleAsync(selected, profiles)
-          await window.agentswitch.sys.provideThreadExportBundle(id, { bundle })
-        } catch (error) {
-          await window.agentswitch.sys.provideThreadExportBundle(id, { error: transferError(error) })
-        }
-      }
-    }
+  const runExport = (selected: Set<string>, includeAttachments: boolean) => {
+    const active: TransferRequest = { type: 'export' }
     return runTransfer(active, async () => {
-      const result = await window.agentswitch.sys.exportThreadsFile(`AgentSwitch-chats-${todayStamp()}.zip`)
+      await flushChatsForExport()
+      const result = await window.agentswitch.sys.exportThreadsFile(`AgentSwitch-chats-${todayStamp()}.zip`, {
+        threadIds: [...selected],
+        includeAttachments
+      })
       if (!result) return
       setExportOpen(false)
       setProgress({

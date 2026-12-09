@@ -464,7 +464,15 @@ export class ChatStore {
   }
 
   async listSummaries(): Promise<ChatState> {
-    return (await this.readChats(false)).state
+    const { state, index } = await this.readChats(false)
+    if (this.summaries.size && (index?.summaries?.length !== this.summaries.size ||
+        index.summaries.some((entry) => this.summaries.get(entry?.summary?.id) !== entry))) {
+      const selection: ChatIndex = index
+        ? { activeId: index.activeId, order: index.order }
+        : { activeId: state.activeId, order: state.threads.map((thread) => thread.id) }
+      await atomicWriteAsync(join(this.dir, INDEX), this.serializeIndex(selection)).catch(() => {})
+    }
+    return state
   }
 
   open(legacy: string | null, aliasOnly: boolean, full = false): Promise<OpenChats> {

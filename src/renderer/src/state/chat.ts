@@ -220,6 +220,21 @@ function flushPendingChats(): boolean {
   return false
 }
 
+/** Ensures any unflushed renderer updates (e.g. active thread) are persisted before main-process export reads disk. */
+export async function flushChatsForExport(): Promise<void> {
+  clearPersistTimer()
+  microPersistScheduled = false
+  immediatePersistPending = false
+  if (saving) await saving.catch(() => {})
+  if (session && writes.hasChanges) {
+    persist()
+    if (saving) await saving.catch(() => {})
+  }
+  if (session && writes.hasChanges) {
+    flushPendingChats()
+  }
+}
+
 async function handleFlushRequest(req: ChatFlushRequest): Promise<void> {
   let ok = true
   try {
@@ -376,6 +391,8 @@ export function useChat(): ChatState {
 export const activeThread = (s: ChatState): Thread | null => s.threads.find((t) => t.id === s.activeId) ?? null
 export const getThread = (id: string): Thread | null => state.threads.find((t) => t.id === id) ?? null
 export const isThreadBusy = (t: Thread | null) => !!t?.activeTurn
+export const threadMessageCount = (th: Pick<Thread, 'messages' | 'history' | 'messageCount'>): number =>
+  th.messageCount !== undefined ? th.messageCount : th.messages.length + (th.history?.length ?? 0)
 const msgAt = (m: Message): number => (m.role === 'assistant' ? (m.startedAt ?? 0) : m.createdAt)
 
 /**
