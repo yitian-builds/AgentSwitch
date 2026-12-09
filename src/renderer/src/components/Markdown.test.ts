@@ -116,3 +116,106 @@ describe('user message Markdown', () => {
     expect(readOnly).not.toContain('common.copy')
   })
 })
+
+describe('bare URL boundaries', () => {
+  beforeAll(async () => {
+    await preloadMarkdownEnhancers()
+  })
+  const assistant = (text: string) => renderToStaticMarkup(createElement(Markdown, { text }))
+  const both = (text: string) => [user(text), assistant(text)]
+  const link = (href: string, label = href) => `<a href="${href}" title="${href}">${label}</a>`
+
+  it('stops a glued URL at CJK text and full-width punctuation in user and assistant messages', () => {
+    for (const html of both('会话https://www.google.com/你好')) {
+      expect(html).toContain(`<p>会话${link('https://www.google.com/')}你好</p>`)
+    }
+    for (const html of both('请看https://example.com/path?a=1&b=2，谢谢')) {
+      expect(html).toContain(`请看${link('https://example.com/path?a=1&amp;b=2')}，谢谢`)
+    }
+    for (const html of both('（https://example.com/a）')) expect(html).toContain(`（${link('https://example.com/a')}）`)
+    for (const html of both('https://www.google.com你好')) expect(html).toContain(`${link('https://www.google.com')}你好`)
+    for (const html of both('https://example.com/x.你好')) expect(html).toContain(`${link('https://example.com/x')}.你好`)
+    for (const html of both('看 www.example.com/你好。')) {
+      expect(html).toContain(`看 ${link('http://www.example.com/', 'www.example.com/')}你好。`)
+    }
+  })
+
+  it('keeps encoded URLs, balanced parentheses, explicit links and non-CJK paths whole', () => {
+    for (const html of both('https://example.com/%E4%BD%A0%E5%A5%BD')) {
+      expect(html).toContain(link('https://example.com/%E4%BD%A0%E5%A5%BD'))
+    }
+    for (const html of both('(https://example.com/a_(b))')) expect(html).toContain(`(${link('https://example.com/a_(b)')})`)
+    for (const html of both('https://example.com/a_(b)).你好')) {
+      expect(html).toContain(`${link('https://example.com/a_(b)')}).你好`)
+    }
+    for (const html of both('[跳转](https://example.com/你好)')) {
+      expect(html).toContain(link('https://example.com/%E4%BD%A0%E5%A5%BD', '跳转'))
+    }
+    for (const html of both('<https://www.google.com/你好>')) {
+      expect(html).toContain(link('https://www.google.com/%E4%BD%A0%E5%A5%BD', 'https://www.google.com/你好'))
+    }
+    for (const text of ['[https://example.com/你好](https://example.com/你好)', 'h&#116;tps://example.com/你好']) {
+      for (const html of both(text)) {
+        expect(html).toContain(link('https://example.com/%E4%BD%A0%E5%A5%BD', 'https://example.com/你好'))
+      }
+    }
+    for (const html of both('https://fr.wikipedia.org/wiki/Café')) {
+      expect(html).toContain(link('https://fr.wikipedia.org/wiki/Caf%C3%A9', 'https://fr.wikipedia.org/wiki/Café'))
+    }
+    for (const html of both('访问 https://例子.测试/路径 吧')) {
+      expect(html).toContain('>https://例子.测试/路径</a> 吧')
+      expect(html).not.toContain('href="https://"')
+    }
+  })
+
+  it('leaves URLs in inline code and code blocks literal', () => {
+    for (const html of both('`https://www.google.com/你好`\n\n```text\nhttps://www.google.com/你好\n```')) {
+      expect(html).not.toContain('<a ')
+      expect(html).toContain('<code>https://www.google.com/你好</code>')
+      expect(html).toContain('https://www.google.com/你好\n</code>')
+    }
+  })
+
+  it('keeps GFM tables, task lists and strikethrough working around split links', () => {
+    for (const html of both('| a |\n| - |\n| 见https://x.com/你好 |\n\n- [x] 任务 https://x.com/任务\n\n~~删除https://x.com/删~~')) {
+      expect(html).toContain('class="md-table"')
+      expect(html).toContain(`<td>见${link('https://x.com/')}你好</td>`)
+      expect(html).toContain('<li class="task-list-item">')
+      expect(html).toContain(`${link('https://x.com/')}任务`)
+      expect(html).toContain(`<del>删除${link('https://x.com/')}删</del>`)
+    }
+  })
+
+  it('splits each link within the same paragraph and preserves emphasis and breaks', () => {
+    const text = '上一行\r\n**会话https://a.com/你好** 再https://b.com/谢谢<br>下一行'
+    const expected = `<strong>会话${link('https://a.com/')}你好</strong> 再${link('https://b.com/')}谢谢<br/>`
+    const [userHtml, assistantHtml] = both(text)
+    expect(userHtml).toMatch(/上一行<br\/>\n?<strong>/)
+    expect(assistantHtml).toMatch(/上一行\r?\n<strong>/)
+    for (const html of [userHtml, assistantHtml]) {
+      expect(html).toContain(expected)
+      expect(html).toContain('下一行')
+      expect(html.match(/<a /g)).toHaveLength(2)
+    }
+  })
+
+  it('splits links in assistant messages that also render math', () => {
+    const html = assistant('$x^2$，看https://a.com/你好')
+    expect(html).toContain('class="katex"')
+    expect(html).toContain(`看${link('https://a.com/')}你好`)
+  })
+
+  it('splits links that contain user mention tokens without leaking sentinels', () => {
+    const text = '看https://example.test/@Codex你好 和 @Codex'
+    const prepared = prepareUserMarkdown({ text, attachments: [], mentions: [agent] })
+    const render = vi.fn(() => createElement('span', { className: 'mention' }, '@Codex'))
+    const html = renderToStaticMarkup(createElement(Markdown, {
+      variant: 'user', text: prepared.text,
+      userTokens: { sentinel: prepared.sentinel, raw: prepared.tokens.map((token) => token.raw), render }
+    }))
+    expect(html).toContain(`看${link('https://example.test/@Codex')}你好 和 <span class="mention">@Codex</span>`)
+    expect(html).not.toContain(prepared.sentinel)
+    expect(render).toHaveBeenCalledTimes(1)
+    expect(assistant(text)).toContain(`看${link('https://example.test/@Codex')}你好 和 @Codex`)
+  })
+})

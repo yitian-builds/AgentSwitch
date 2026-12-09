@@ -7,6 +7,7 @@ import { deriveRelativePath, findMatchingOutputFile, joinPosixRelative, resolveM
 import { createPortal } from 'react-dom'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { remarkBareUrlBoundary } from '../lib/remarkBareUrlBoundary'
 import { baseName, fileUrl, localPath, upgradeFileUrl } from '../lib/fileUrl'
 import { getCachedHighlightPlugin, getCachedMathPlugins, hasCodeFence, hasMathDelimiter, loadHighlightPlugin, loadMathPlugins, type MarkdownPluginList } from '../lib/markdownPlugins'
 import { remarkSafeHtmlBreaks } from '../lib/markdownSafeBreaks'
@@ -433,7 +434,7 @@ export const Markdown = memo(function Markdown({ text, readOnly = false, variant
   }, [needsMath, mathPlugins])
 
   const userRemarkPlugins = useMemo<MarkdownPluginList>(
-    () => [remarkGfm, remarkSafeHtmlBreaks, remarkSoftBreaks, [remarkUserTokenAttributes, userTokens]],
+    () => [remarkGfm, remarkBareUrlBoundary, remarkSafeHtmlBreaks, remarkSoftBreaks, [remarkUserTokenAttributes, userTokens]],
     [userTokens]
   )
   const userRehypePlugins = useMemo<MarkdownPluginList>(
@@ -441,7 +442,7 @@ export const Markdown = memo(function Markdown({ text, readOnly = false, variant
     [userTokens, needsHighlight, highlightPlugin]
   )
   const assistantRemarkPlugins = useMemo<MarkdownPluginList>(
-    () => (needsMath && mathPlugins ? [remarkGfm, remarkSafeHtmlBreaks, [mathPlugins.remarkMath, mathOptions]] : [remarkGfm, remarkSafeHtmlBreaks]),
+    () => (needsMath && mathPlugins ? [remarkGfm, remarkBareUrlBoundary, remarkSafeHtmlBreaks, [mathPlugins.remarkMath, mathOptions]] : [remarkGfm, remarkBareUrlBoundary, remarkSafeHtmlBreaks]),
     [needsMath, mathPlugins]
   )
   const assistantRehypePlugins = useMemo<MarkdownPluginList>(() => {
