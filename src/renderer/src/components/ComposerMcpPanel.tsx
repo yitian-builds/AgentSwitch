@@ -1,32 +1,49 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { CapabilityItem } from '@shared/capabilities'
+import { mcpBrief, type CapabilityItem } from '@shared/capabilities'
 import { useEscape } from '../lib/escStack'
 import { matchesExtensionSearch } from '../lib/slashTrigger'
-import { EXT_CAPABILITY_TONE } from '../lib/ui'
 import { useAppActions } from '../state/AppContext'
 import { setCapabilityEnabled, setCapabilityPinned, useCapabilities } from '../state/capabilities'
 import { t } from '../state/i18n'
 import { Switch } from './common'
-import { IconPlus, IconSearch, IconStar } from './icons'
+import { IconPlus, IconSearch } from './icons'
+import { PinStar } from './PinStar'
 
 /**
- * Composer `+ → MCP` panel: every MCP connector of the global capability library with an
- * instant on/off switch and a pin star. Toggles apply to every engine and account from the
- * next turn; nothing is written into a CLI's own config.
+ * Composer `+ → MCP` panel: every MCP connector of the global capability library as a compact
+ * card grid (2 columns from 680px of panel width, 1 below). The switch toggles the connector for
+ * every engine and account from the next turn; clicking the card references it in the prompt.
+ * Nothing is written into a CLI's own config, and no raw launch path is shown here.
  */
 
-/** MCP rows for the panel: pinned first, then enabled, then by name; filtered by query. */
-export function composerMcpRows(items: readonly CapabilityItem[], query: string): CapabilityItem[] {
+export type McpPanelFilter = 'all' | 'enabled'
+
+/**
+ * MCP cards for the panel, filtered by query and status. Order is pinned first, then by name, so
+ * flipping a switch never moves the card under the pointer.
+ */
+export function composerMcpRows(items: readonly CapabilityItem[], query: string, filter: McpPanelFilter = 'all'): CapabilityItem[] {
   const q = query.trim()
   return items
-    .filter((item) => item.kind === 'mcp')
-    .filter((item) => !q || matchesExtensionSearch(q, item.name, item.displayName, item.description, item.translatedDescription, item.pack, item.mcp?.command, item.mcp?.url))
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name))
+    .filter((item) => item.kind === 'mcp' && (filter === 'all' || item.enabled))
+    .filter((item) => !q || matchesExtensionSearch(q, item.name, item.displayName, item.description, item.translatedDescription, item.pack, item.mcp?.url))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || a.name.localeCompare(b.name))
+}
+
+export function mcpPanelCounts(items: readonly CapabilityItem[]): { total: number; enabled: number } {
+  let total = 0
+  let enabled = 0
+  for (const item of items) {
+    if (item.kind !== 'mcp') continue
+    total++
+    if (item.enabled) enabled++
+  }
+  return { total, enabled }
 }
 
 export function ComposerMcpPanel({ projectDir, onInsert, onManage, onAdd, onCancel, onDismiss }: {
   projectDir: string | null
-  /** Reference the connector by name in the prompt. */
+  /** Reference the connector by name in the prompt (and close the panel). */
   onInsert: (item: CapabilityItem) => void
   onManage: () => void
   onAdd: () => void
@@ -36,15 +53,16 @@ export function ComposerMcpPanel({ projectDir, onInsert, onManage, onAdd, onCanc
   const { toast } = useAppActions()
   const { data, loading } = useCapabilities(projectDir, true)
   const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<McpPanelFilter>('all')
   const [active, setActive] = useState(0)
   const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
-  const rows = useMemo(() => composerMcpRows(data?.items ?? [], query), [data, query])
-  const total = useMemo(() => (data?.items ?? []).filter((item) => item.kind === 'mcp').length, [data])
-  const enabled = useMemo(() => (data?.items ?? []).filter((item) => item.kind === 'mcp' && item.enabled).length, [data])
+  const items = data?.items
+  const rows = useMemo(() => composerMcpRows(items ?? [], query, filter), [items, query, filter])
+  const { total, enabled } = useMemo(() => mcpPanelCounts(items ?? []), [items])
   const index = rows.length ? Math.min(active, rows.length - 1) : -1
 
-  useEffect(() => setActive(0), [query])
+  useEffect(() => setActive(0), [query, filter])
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`[data-mcp-index="${index}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [index])
@@ -78,67 +96,81 @@ export function ComposerMcpPanel({ projectDir, onInsert, onManage, onAdd, onCanc
           onInsert(rows[index])
         }
       }}
-      className="as-skills-panel flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]"
+      className="@container/mcp-panel as-skills-panel flex max-h-[min(420px,calc(100vh-220px))] min-h-0 w-full flex-1 flex-col overflow-hidden rounded-[12px] border border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]"
     >
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3">
+      <div className="flex h-[42px] shrink-0 items-center gap-2 border-b border-hairline pr-2 pl-3">
         <IconSearch size={14} className="shrink-0 text-ink-3" />
         <input
           autoFocus
           value={query}
           spellCheck={false}
           aria-label={t('cap.composer.mcpSearch')}
-          placeholder={t('cap.composer.mcpSearch')}
+          placeholder={t('cap.composer.mcpSearchPlaceholder')}
           onChange={(event) => setQuery(event.target.value)}
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3"
+          className="min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-ink-3 focus:ring-0"
         />
-        <span className="shrink-0 text-[11px] text-ink-3">{t('cap.composer.mcpHint')}</span>
+        <div role="radiogroup" aria-label={t('cap.composer.mcpFilter')} className="flex shrink-0 items-center gap-0.5">
+          {(['all', 'enabled'] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              role="radio"
+              aria-checked={filter === value}
+              data-mcp-filter={value}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setFilter(value)}
+              className={`h-6 rounded-md px-2 text-[11.5px] font-medium whitespace-nowrap tabular-nums transition-colors duration-[var(--motion-fast)] ${
+                filter === value ? 'bg-(--as-active-bg) text-ink' : 'text-ink-3 hover:bg-(--as-hover-bg) hover:text-ink-2'
+              }`}
+            >
+              {t(value === 'all' ? 'cap.composer.filterAll' : 'cap.composer.filterEnabled', { n: value === 'all' ? total : enabled })}
+            </button>
+          ))}
+        </div>
       </div>
 
-      <div ref={list} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 py-1.5">
-        {rows.map((item, i) => {
-          const highlighted = i === index
-          const target = item.mcp?.transport === 'stdio' ? item.mcp?.command : item.mcp?.url
-          return (
-            <div
-              key={item.id}
-              data-mcp-index={i}
-              data-active={highlighted ? 'true' : 'false'}
-              onMouseMove={() => { if (i !== index) setActive(i) }}
-              className={`group flex min-w-0 items-center gap-2 rounded-lg px-3 py-2 transition-colors duration-[var(--motion-fast)] ${highlighted ? 'bg-(--as-active-bg)' : ''}`}
-            >
-              <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${item.enabled ? 'bg-ok' : 'bg-ink-3/40'}`} />
-              <button
-                type="button"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => onInsert(item)}
-                className="flex min-w-0 flex-1 flex-col text-left"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <span className={`min-w-0 truncate text-[13px] font-medium ${item.enabled ? 'text-ink' : 'text-ink-2'}`}>{item.displayName || item.name}</span>
-                  <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10.5px] leading-none font-medium ${EXT_CAPABILITY_TONE.mcp.soft} ${EXT_CAPABILITY_TONE.mcp.text}`}>
-                    {item.mcp?.transport ?? 'stdio'}
-                  </span>
-                </span>
-                {(item.translatedDescription || item.description || target) && (
-                  <span className="mt-0.5 truncate text-[12px] text-ink-3">{item.translatedDescription || item.description || target}</span>
-                )}
-              </button>
-              <button
-                type="button"
-                aria-label={t(item.pinned ? 'ext.unpin' : 'ext.pin')}
-                aria-pressed={item.pinned}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => pin(item)}
-                className={`grid size-6 shrink-0 place-items-center rounded-md hover:bg-fill ${item.pinned ? 'text-warn' : 'text-ink-3 opacity-0 group-hover:opacity-100 focus-visible:opacity-100'} ${highlighted ? 'opacity-100' : ''}`}
-              >
-                <IconStar size={13} filled={item.pinned} />
-              </button>
-              <Switch size="sm" on={item.enabled} label={t(item.enabled ? 'cap.disable' : 'cap.enable')} onChange={(next) => toggle(item, next)} />
-            </div>
-          )
-        })}
+      <div ref={list} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+        {rows.length > 0 && (
+          <div data-mcp-grid className="grid grid-cols-1 gap-2 @min-[680px]/mcp-panel:grid-cols-2">
+            {rows.map((item, i) => {
+              const highlighted = i === index
+              const brief = mcpBrief(item)
+              return (
+                <div
+                  key={item.id}
+                  role="button"
+                  tabIndex={-1}
+                  data-mcp-index={i}
+                  data-mcp-card
+                  data-active={highlighted ? 'true' : 'false'}
+                  onMouseMove={() => { if (i !== index) setActive(i) }}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => onInsert(item)}
+                  className={`group/row flex min-w-0 cursor-default flex-col gap-1 rounded-[10px] border px-3 py-2.5 transition-[background-color,border-color,box-shadow,transform] duration-[var(--motion-fast)] ease-[var(--ease-desktop)] hover:-translate-y-px hover:shadow-[0_2px_8px_rgba(0,0,0,0.06)] motion-reduce:transform-none motion-reduce:transition-none ${
+                    highlighted ? 'border-(--as-border-strong) bg-(--as-active-bg)' : 'border-(--as-border-hairline) bg-surface-2'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span aria-hidden data-mcp-dot className={`size-1.5 shrink-0 rounded-full ${item.enabled ? 'bg-(--as-switch-on)' : 'bg-ink-3/45'}`} />
+                    <span className={`min-w-0 truncate text-[13px] leading-5 font-semibold ${item.enabled ? 'text-ink' : 'text-ink-2'}`}>{item.displayName || item.name}</span>
+                    <span className="shrink-0 rounded-[4px] bg-(--as-hover-bg) px-1.5 py-px text-[10.5px] leading-4 text-ink-3">
+                      {item.mcp?.transport ?? 'stdio'}
+                    </span>
+                    <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                      <PinStar pinned={item.pinned} visible={highlighted} onToggle={() => pin(item)} />
+                      <Switch size="sm" on={item.enabled} label={t(item.enabled ? 'cap.disable' : 'cap.enable')} onChange={(next) => toggle(item, next)} />
+                    </span>
+                  </div>
+                  <p data-mcp-brief title={brief} className="min-w-0 truncate pl-3.5 text-[12px] leading-[1.45] text-ink-3">
+                    {brief || ' '}
+                  </p>
+                </div>
+              )
+            })}
+          </div>
+        )}
         {!rows.length && (
-          <div className="flex flex-col items-start gap-2 px-3 py-3 text-[12px] text-ink-2">
+          <div className="flex flex-col items-start gap-2 px-2 py-2 text-[12px] text-ink-2">
             <span>{t(loading ? 'ext.quickLoading' : total ? 'ext.quickNoMatch' : 'cap.composer.mcpEmpty')}</span>
             {!loading && !total && (
               <button
@@ -154,13 +186,14 @@ export function ComposerMcpPanel({ projectDir, onInsert, onManage, onAdd, onCanc
         )}
       </div>
 
-      <div className="flex h-9 shrink-0 items-center justify-end border-t border-hairline bg-surface-2 px-3">
+      <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-t border-hairline px-3">
+        <span className="min-w-0 truncate text-[11.5px] text-ink-3 @max-[420px]/mcp-panel:hidden">{t('cap.composer.mcpHint')}</span>
         <button
           type="button"
           data-skill-manage
           onMouseDown={(event) => event.preventDefault()}
           onClick={onManage}
-          className="shrink-0 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-ink-2 tabular-nums transition-colors hover:bg-(--as-hover-bg) hover:text-ink"
+          className="ml-auto shrink-0 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-ink-2 tabular-nums transition-colors hover:bg-(--as-hover-bg) hover:text-ink"
         >
           {t('cap.composer.mcpFooter', { n: enabled })}
         </button>

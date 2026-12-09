@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { cpSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import {
-  capabilityId, isInsidePath, isValidMcpName, mcpFingerprint, normalizeCapabilityName, normalizeMcpConfig, parseMcpServersJson,
+  capabilityId, isHostPrivateMcp, isInsidePath, isValidMcpName, mcpFingerprint, normalizeCapabilityName, normalizeMcpConfig, parseMcpServersJson,
   THREAD_HISTORY_MCP_NAME,
   type CapabilityCatalog, type CapabilityDetail, type CapabilityItem, type CapabilityKind, type CapabilityMcpTestResult, type CapabilityMutation,
   type CapabilityOrigin, type CapabilityPackSummary, type CapabilityTransport, type CapabilitySource, type McpConfig, type McpDraft,
@@ -16,7 +16,7 @@ import { discoverLocal, resolveRawHookHandlers, resolveRawMcp, type CliHome, typ
 import {
   assertInsideLibrary, managedDir, readRegistry, removeLibraryPath, updateRegistry, writeLibraryFile, type ManagedMcp
 } from './registry'
-import { CURATED_ENTRIES, curatedProvider, parseStoreManifest, remoteRegistryProvider } from './storeCatalog'
+import { CURATED_ENTRIES, curatedProvider, knownMcpBrief, parseStoreManifest, remoteRegistryProvider } from './storeCatalog'
 
 /**
  * The global capability library: one list shared by every CLI and account.
@@ -199,9 +199,16 @@ function build(cwd: string | null, locale: Locale): Built {
       : seen.every((s) => s.project) ? 'project' : 'local-discovered'
     const description = own?.description || first?.description || ''
     const translatable = kind === 'skill' || kind === 'agent' || (kind === 'mcp' && !!description)
-    const localized: { description: string; translatedDescription?: string; translationSource?: CapabilityItem['translationSource'] } = translatable
-      ? localize.apply({ description, nativeDescriptions: (own?.nativeDescriptions ?? first?.nativeDescriptions) as never })
-      : { description }
+    // MCP servers rarely carry a description: fall back to the built-in brief of well-known ones.
+    const brief = kind === 'mcp' && !description ? knownMcpBrief(own?.name ?? first!.name, locale) : null
+    const localized: { description: string; translatedDescription?: string; translationSource?: CapabilityItem['translationSource'] } = brief
+      ? { description: brief.description, ...(brief.translated ? { translatedDescription: brief.translated, translationSource: 'builtin' as const } : {}) }
+      : translatable
+        ? localize.apply({ description, nativeDescriptions: (own?.nativeDescriptions ?? first?.nativeDescriptions) as never })
+        : { description }
+    // Private runtime of a host app (ChatGPT / Codex desktop): hidden and off unless the user opts in.
+    const hostPrivate = kind === 'mcp' && !own && seen.length > 0
+      && seen.every((s) => isHostPrivateMcp({ command: s.mcp?.command, paths: [s.path, s.source.path] }))
     const sources: CapabilitySource[] = []
     for (const s of seen) if (!sources.some((x) => x.path === s.source.path)) sources.push(s.source)
     if (own?.path) sources.unshift({ cli: 'agentswitch', path: own.path, display: tilde(own.path), scope: 'global' })
@@ -222,7 +229,7 @@ function build(cwd: string | null, locale: Locale): Built {
       readonlySource: !own,
       enabled: isUntrustedProjectExec(kind, seen, own)
         ? state.enabled === true && !!state.trusted && state.trusted === projectExecHash(kind, seen, cwd)
-        : state.enabled ?? (own ? true : seen.some((s) => s.defaultEnabled)),
+        : state.enabled ?? (own ? true : !hostPrivate && seen.some((s) => s.defaultEnabled)),
       pinned: state.pinned ?? false,
       ...(own && seen.length ? { overridden: true } : {}),
       ...(kind === 'mcp' ? {
@@ -237,9 +244,10 @@ function build(cwd: string | null, locale: Locale): Built {
       ...(kind === 'agent' ? { agent: own?.agent ?? first?.agent ?? { model: null, tools: null } } : {}),
       ...(kind === 'rule' ? { rule: { bytes: own?.rule?.bytes ?? first?.rule?.bytes ?? 0, scope: own ? 'managed' : first?.rule?.scope === 'project' ? 'project' : 'global' } } : {}),
       ...(own?.storeId ? { storeId: own.storeId } : {}),
+      ...(hostPrivate ? { hostPrivate: true } : {}),
       updatedAt: own?.updatedAt ?? 0
     }
-    ;(state.hidden ? hidden : items).push(item)
+    ;((state.hidden ?? hostPrivate) ? hidden : items).push(item)
   }
   const rank: Record<CapabilityKind, number> = { skill: 0, mcp: 1, agent: 2, rule: 3, hook: 4 }
   items.sort((a, b) => rank[a.kind] - rank[b.kind] || a.name.localeCompare(b.name))
@@ -347,9 +355,12 @@ export function mutate(mutation: CapabilityMutation, cwd: string | null = null):
     // Enabling a project-only MCP / hook is the user's approval of its current content.
     if (item && isUntrustedProjectExec(item.kind, seen, b.managed.get(mutation.id))) trustHash = mutation.enabled ? projectExecHash(item.kind, seen, b.cwd) : null
   }
+  // Items hidden by default (host-private MCP) have no registry entry yet: unhide them explicitly.
+  const hiddenIds = mutation.op === 'unhide-all' ? [...new Set([...cache.values()].flatMap((b) => b.hidden.map((x) => x.id)))] : []
   updateRegistry((state) => {
     if (mutation.op === 'unhide-all') {
       for (const item of Object.values(state.items)) delete item.hidden
+      for (const id of hiddenIds) if (!state.items[id]?.hidden) (state.items[id] ??= {}).hidden = false
       return
     }
     const item = (state.items[mutation.id] ??= {})

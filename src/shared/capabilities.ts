@@ -85,6 +85,8 @@ export interface CapabilityItem {
   rule?: { bytes: number; scope: 'global' | 'project' | 'managed' | 'plugin' }
   /** Store id this item was installed from. */
   storeId?: string
+  /** MCP private to a host app (ChatGPT / Codex desktop runtime): hidden and off by default. */
+  hostPrivate?: boolean
   updatedAt: number
 }
 
@@ -516,4 +518,74 @@ export function categoryOf(kind: CapabilityKind): Exclude<StoreCategory, 'all'> 
 
 export function inCategory(item: Pick<CapabilityItem, 'kind'>, category: StoreCategory): boolean {
   return category === 'all' || categoryOf(item.kind) === category
+}
+
+// ---- MCP display helpers ------------------------------------------------------------------------
+
+/**
+ * MCP servers that only work inside a specific host app: the ChatGPT / Codex desktop apps register
+ * their private runtime processes (`node_repl`, `cua_repl`, bundled `codex_app` tools) in the
+ * user's Codex config. They are not general connectors, so the library hides them by default.
+ */
+const HOST_PRIVATE_PATTERNS: readonly RegExp[] = [
+  /\/Applications\/(?:ChatGPT|Codex)\.app\//iu,
+  /[/\\]plugins[/\\]cache[/\\]openai-bundled[/\\]/iu
+]
+
+export function isHostPrivateMcp(input: { command?: string; paths?: readonly (string | undefined)[] }): boolean {
+  const haystacks = [input.command, ...(input.paths ?? [])].filter((x): x is string => !!x)
+  return haystacks.some((text) => HOST_PRIVATE_PATTERNS.some((re) => re.test(text)))
+}
+
+const LAUNCHERS = new Set(['npx', 'pnpx', 'bunx', 'uvx', 'uv', 'node', 'bun', 'deno', 'python', 'python3', 'pnpm', 'npm', 'yarn', 'docker', 'env', 'sh', 'bash', 'zsh', 'pipx', 'tsx', 'ts-node'])
+const LAUNCHER_WORDS = new Set(['run', 'exec', 'dlx', 'x', 'tool'])
+const VALUE_FLAGS = new Set(['--from', '--with', '-p', '--package', '-e', '--env', '-w', '--workdir'])
+const GENERIC_FILES = new Set(['index', 'main', 'server', 'cli', 'start', 'run', 'bin', 'dist', 'build', 'lib', 'src', 'out'])
+
+const baseName = (path: string): string => path.split(/[/\\]/u).filter(Boolean).pop() ?? path
+
+/** Program name of a stdio launch line (`npx -y chrome-devtools-mcp@latest` → `chrome-devtools-mcp`). */
+export function mcpProgramName(command: string): string {
+  const tokens = command.trim().split(/\s+/u).filter(Boolean)
+  if (!tokens.length) return ''
+  let i = 0
+  const first = baseName(tokens[0]).replace(/\.(?:exe|cmd)$/iu, '')
+  if (LAUNCHERS.has(first.toLowerCase())) {
+    i = 1
+    while (i < tokens.length && (tokens[i].startsWith('-') || LAUNCHER_WORDS.has(tokens[i]) || /^[A-Z_]+=/u.test(tokens[i]))) {
+      // Flags that take a value (`uvx --from git+…`, `npx -p pkg`) skip that value too.
+      i += VALUE_FLAGS.has(tokens[i]) ? 2 : 1
+    }
+    if (i >= tokens.length) return first
+  }
+  const target = tokens[i]
+  // npm package spec: keep the scope, drop the version.
+  const scoped = /^@[\w.-]+\/[\w.-]+(?:@[\w.^~<>=-]+)?$/u.test(target)
+  const bare = /^[\w.-]+(?:@[\w.^~<>=-]+)?$/u.test(target) && !/\.(?:m?js|cjs|ts|py|sh)$/iu.test(target)
+  if (scoped || bare) return target.replace(/(?<=.)@[^/]*$/u, '')
+  const parts = target.split(/[/\\]/u).filter(Boolean)
+  for (let p = parts.length - 1; p >= 0; p--) {
+    const name = parts[p].replace(/\.(?:m?js|cjs|ts|py|sh|exe)$/iu, '')
+    if (name && !GENERIC_FILES.has(name.toLowerCase()) && !/^\d[\w.-]*$/u.test(name)) return name
+  }
+  return baseName(target)
+}
+
+/** Short, path-free source of an MCP server: the host of an HTTP endpoint or the stdio program. */
+export function mcpSourceLabel(mcp: Pick<NonNullable<CapabilityItem['mcp']>, 'transport' | 'command' | 'url'> | undefined): string {
+  if (!mcp) return ''
+  if (mcp.url) {
+    try {
+      return new URL(mcp.url).host
+    } catch {
+      return mcp.url.replace(/^\w+:\/\//u, '').split('/')[0]
+    }
+  }
+  return mcp.command ? mcpProgramName(mcp.command) : ''
+}
+
+/** One-line MCP summary for compact lists: readable description first, never a raw path. */
+export function mcpBrief(item: Pick<CapabilityItem, 'description' | 'translatedDescription' | 'mcp'>, original = false): string {
+  const text = (original ? item.description || item.translatedDescription : item.translatedDescription || item.description)?.trim()
+  return text || mcpSourceLabel(item.mcp)
 }

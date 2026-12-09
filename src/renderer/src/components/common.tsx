@@ -279,6 +279,11 @@ export function BrandMark({ size = 32 }: { size?: number }) {
 }
 
 /** Compact on/off switch (capability toggles in the store, drawer and composer panels). */
+/**
+ * Desktop toggle shared by the capability store and the composer panels. `sm` is the macOS
+ * mini switch (28×16, 12px knob) for dense lists; `md` (34×20, 16px knob) for detail forms.
+ * The click never bubbles, so a switch inside a clickable card only toggles.
+ */
 export function Switch({ on, onChange, label, size = 'md', disabled = false }: {
   on: boolean
   onChange: (value: boolean) => void
@@ -295,19 +300,22 @@ export function Switch({ on, onChange, label, size = 'md', disabled = false }: {
       aria-checked={on}
       title={label}
       disabled={disabled}
+      data-switch={size}
       onMouseDown={(event) => event.preventDefault()}
       onClick={(event) => {
         event.stopPropagation()
         onChange(!on)
       }}
-      className={`relative shrink-0 rounded-full transition-colors duration-[var(--motion-fast)] ease-[var(--ease-desktop)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 ${
-        sm ? 'h-[18px] w-[30px]' : 'h-[22px] w-[38px]'
-      } ${on ? 'bg-accent' : 'bg-black/[0.14] dark:bg-white/[0.18]'}`}
+      onKeyDown={(event) => event.stopPropagation()}
+      className={`relative shrink-0 rounded-full transition-colors duration-[var(--motion-fast)] ease-[var(--ease-desktop)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 motion-reduce:transition-none ${
+        sm ? 'h-4 w-7' : 'h-5 w-[34px]'
+      } ${on ? 'bg-(--as-switch-on)' : 'bg-(--as-switch-off)'}`}
     >
       <span
-        className={`absolute top-[2px] left-[2px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.25)] transition-transform duration-[var(--motion-fast)] ease-[var(--ease-desktop)] motion-reduce:transition-none ${
-          sm ? 'size-[14px]' : 'size-[18px]'
-        } ${on ? (sm ? 'translate-x-3' : 'translate-x-4') : ''}`}
+        aria-hidden
+        className={`absolute top-1/2 left-[2px] -translate-y-1/2 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.22)] transition-transform duration-[var(--motion-fast)] ease-[var(--ease-desktop)] motion-reduce:transition-none ${
+          sm ? 'size-3' : 'size-4'
+        } ${on ? (sm ? 'translate-x-3' : 'translate-x-[14px]') : 'translate-x-0'}`}
       />
     </button>
   )

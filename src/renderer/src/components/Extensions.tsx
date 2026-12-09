@@ -6,11 +6,13 @@ import {
   capabilityLabel, extensionPack, extensionPackLabel, extensionPinKey, isEverydayCapability,
   type CommandMenuGroupId, type CommandMenuView, type QuickCapabilityItem
 } from '../lib/slashTrigger'
+import { mcpSourceLabel } from '@shared/capabilities'
 import type { Locale, MsgKey } from '@shared/i18n'
 import type { ExtSource, ProfileKind, RuleScope } from '@shared/types'
 import { displayExtDescription, togglePin, useShowOriginalDesc } from '../state/extensions'
 import { t, useI18n } from '../state/i18n'
-import { IconChevronDown, IconSearch, IconSlash, IconStar } from './icons'
+import { IconChevronDown, IconSearch, IconSlash } from './icons'
+import { PinStar } from './PinStar'
 
 const SOURCE_KEY = { project: 'ext.src.project', global: 'ext.src.global', plugin: 'ext.src.plugin', builtin: 'ext.src.builtin' } as const
 export const sourceLabel = (s: ExtSource): string => t(SOURCE_KEY[s])
@@ -34,38 +36,10 @@ export function QuickSkillsButton({ open, onToggle, uiMode = 'developer' }: { op
   )
 }
 
-function CapabilityPin({ kind, pinKey, pinned, onToggle, onSet, className = '' }: {
-  kind?: ProfileKind
-  pinKey: string
-  pinned: boolean
-  onToggle?: () => void
-  /** Global pin handler (capability library); replaces the per-CLI pin store when given. */
-  onSet?: (pinKey: string, pinned: boolean) => void
-  className?: string
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={t(pinned ? 'ext.unpin' : 'ext.pin')}
-      aria-pressed={pinned}
-      disabled={pinKey.length >= 240}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => {
-        onToggle?.()
-        if (onSet) onSet(pinKey, !pinned)
-        else if (kind) togglePin(kind, pinKey)
-      }}
-      className={`shrink-0 rounded-md p-1 hover:bg-fill disabled:opacity-40 ${pinned ? 'text-warn' : 'text-ink-2'} ${className}`}
-    >
-      <IconStar size={14} filled={pinned} />
-    </button>
-  )
-}
-
 function capabilitySubtitle(entry: QuickCapabilityItem, original: boolean): string {
   const { type, item } = entry
   if (type === 'skills' || type === 'agents' || type === 'plugins') return displayExtDescription(item, original)
-  if (type === 'mcp') return item.command || item.url || item.transport
+  if (type === 'mcp') return mcpSourceLabel(item) || item.transport
   if (type === 'rules') return t(SCOPE_KEY[item.scope])
   return item.summary
 }
@@ -183,6 +157,7 @@ export function QuickSkillsPopover({
     const badge = capabilitySourceBadge(entry, locale)
     const typeLabel = entry.type !== 'skills' ? t(TYPE_BADGE_KEY[entry.type]) : null
     const showSourceBadge = !simple && !!badge && badge !== typeLabel
+    const pinnable = !!(kind || onSetPin) && pinKey.length < 240
     return (
       <div
         key={`${pinKey}:${index}`}
@@ -191,64 +166,66 @@ export function QuickSkillsPopover({
         onMouseMove={() => {
           if (index !== activeIndex) onHover(index)
         }}
-        className={`group flex min-w-0 items-start gap-2 rounded-lg px-3 py-2 transition-colors ${
+        className={`group/row flex min-w-0 flex-col rounded-lg px-3 py-2 transition-colors duration-[var(--motion-fast)] ${
           highlighted ? 'bg-(--as-active-bg)' : ''
         }`}
       >
-        <button
-          type="button"
-          aria-pressed={highlighted}
-          onFocus={() => {
-            if (index !== activeIndex) onHover(index)
-          }}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => onPick(entry)}
-          className="flex min-w-0 flex-1 flex-col text-left"
-        >
-          <div className="flex w-full min-w-0 items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-2">
-              <CapabilityTypeDot type={entry.type} />
-              <span className={`min-w-0 truncate text-[13px] leading-[1.35] font-medium text-ink ${entry.type === 'skills' || entry.type === 'rules' ? 'font-mono' : ''}`}>
-                {label}
+        <div className="flex w-full min-w-0 items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={highlighted}
+            onFocus={() => {
+              if (index !== activeIndex) onHover(index)
+            }}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onPick(entry)}
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          >
+            <CapabilityTypeDot type={entry.type} />
+            <span className={`min-w-0 truncate text-[13px] leading-[1.35] font-medium text-ink ${entry.type === 'skills' || entry.type === 'rules' ? 'font-mono' : ''}`}>
+              {label}
+            </span>
+            {!simple && typeLabel && (
+              <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10.5px] leading-none font-medium ${EXT_CAPABILITY_TONE[entry.type].soft} ${EXT_CAPABILITY_TONE[entry.type].text}`}>
+                {typeLabel}
               </span>
-              {!simple && typeLabel && (
-                <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10.5px] leading-none font-medium ${EXT_CAPABILITY_TONE[entry.type].soft} ${EXT_CAPABILITY_TONE[entry.type].text}`}>
-                  {typeLabel}
-                </span>
-              )}
-            </div>
+            )}
             {showSourceBadge && (
               <span
                 data-skill-badge
-                className="shrink-0 max-w-[120px] truncate rounded bg-(--as-hover-bg) px-1.5 py-0.5 text-[11px] leading-none text-ink-3 @min-[560px]/skills-popover:max-w-[240px]"
+                className="ml-auto shrink-0 max-w-[120px] truncate rounded bg-(--as-hover-bg) px-1.5 py-0.5 text-[11px] leading-none text-ink-3 @min-[560px]/skills-popover:max-w-[240px]"
               >
                 {badge}
               </span>
             )}
-          </div>
-          {description && (
+          </button>
+          {/* Fixed 20px slot: the star never pushes the badge sideways when it appears. */}
+          {pinnable ? (
+            <PinStar
+              pinned={starred}
+              visible={highlighted}
+              onToggle={() => {
+                if (onSetPin) onSetPin(pinKey, !starred)
+                else if (kind) togglePin(kind, pinKey)
+              }}
+            />
+          ) : <span data-pin-slot aria-hidden className="size-5 shrink-0" />}
+        </div>
+        {description && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onPick(entry)}
+            className="block w-full text-left"
+          >
             <p
               data-skill-desc
-              className="mt-1 pl-[14px] text-[12px] leading-[1.5] text-ink-3 whitespace-normal break-words"
+              className="mt-1 pr-7 pl-[14px] text-[12px] leading-[1.5] text-ink-3 whitespace-normal break-words"
             >
               {description}
             </p>
-          )}
-        </button>
-        {(kind || onSetPin) && (
-          <div data-pin-slot className="flex h-5 w-5 shrink-0 items-center justify-center">
-            <CapabilityPin
-              kind={kind}
-              pinKey={pinKey}
-              pinned={starred}
-              onSet={onSetPin}
-              className={`flex h-5 w-5 items-center justify-center !p-0 transition-opacity ${
-                starred || highlighted
-                  ? 'opacity-100 pointer-events-auto'
-                  : 'opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto'
-              }`}
-            />
-          </div>
+          </button>
         )}
       </div>
     )

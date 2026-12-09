@@ -1,4 +1,4 @@
-import type { RemoteStoreProvider, StoreEntry } from '@shared/capabilities'
+import { normalizeCapabilityName, type RemoteStoreProvider, type StoreEntry } from '@shared/capabilities'
 
 /**
  * Curated starter catalog for the Discover view. It ships with the app (no network) and uses the
@@ -167,4 +167,47 @@ export function remoteRegistryProvider(url: string, fetcher: typeof fetch = fetc
       return parseStoreManifest(await response.json(), 'remote')
     }
   }
+}
+
+// ---- built-in MCP briefs --------------------------------------------------------------------------
+
+type Brief = { en: string; 'zh-CN': string; 'zh-TW': string; ja: string }
+
+/**
+ * One-line summaries for well-known MCP servers that are not in the curated catalog, so compact
+ * lists show what a connector does instead of its launch command. Keyed by normalized name.
+ */
+const KNOWN_MCP_BRIEFS: Record<string, Brief> = {
+  xcodebuildmcp: { en: 'Build, run and test Xcode projects and simulators.', 'zh-CN': '构建、运行与测试 Xcode 项目和模拟器', 'zh-TW': '建置、執行與測試 Xcode 專案和模擬器', ja: 'Xcode プロジェクトとシミュレータのビルド・実行・テスト' },
+  xcode: { en: 'Drive the running Xcode app: build, previews, tests and docs.', 'zh-CN': '操作正在运行的 Xcode：构建、预览、测试与文档检索', 'zh-TW': '操作執行中的 Xcode：建置、預覽、測試與文件檢索', ja: '起動中の Xcode を操作：ビルド、プレビュー、テスト、ドキュメント' },
+  drawio: { en: 'Create and edit draw.io diagrams.', 'zh-CN': '创建与编辑 draw.io 流程图和架构图', 'zh-TW': '建立與編輯 draw.io 流程圖和架構圖', ja: 'draw.io の図を作成・編集' },
+  blender: { en: 'Inspect and script the running Blender scene.', 'zh-CN': '读取并脚本化操作正在运行的 Blender 场景', 'zh-TW': '讀取並以腳本操作執行中的 Blender 場景', ja: '起動中の Blender シーンを調査・スクリプト操作' },
+  'cloudflare-api': { en: 'Manage Cloudflare accounts, Workers, DNS and more through the API.', 'zh-CN': '通过 API 管理 Cloudflare 账户、Workers 与 DNS', 'zh-TW': '透過 API 管理 Cloudflare 帳戶、Workers 與 DNS', ja: 'API 経由で Cloudflare のアカウント・Workers・DNS を管理' },
+  filesystem: { en: 'Read and write files in allowed local folders.', 'zh-CN': '在允许的本地目录中读写文件', 'zh-TW': '在允許的本機目錄中讀寫檔案', ja: '許可されたローカルフォルダのファイルを読み書き' },
+  puppeteer: { en: 'Automate a headless Chrome browser.', 'zh-CN': '自动化操作无头 Chrome 浏览器', 'zh-TW': '自動化操作無頭 Chrome 瀏覽器', ja: 'ヘッドレス Chrome を自動操作' },
+  notion: { en: 'Search and edit Notion pages and databases.', 'zh-CN': '搜索与编辑 Notion 页面和数据库', 'zh-TW': '搜尋與編輯 Notion 頁面和資料庫', ja: 'Notion のページとデータベースを検索・編集' },
+  linear: { en: 'Read and update Linear issues and projects.', 'zh-CN': '读取与更新 Linear 任务和项目', 'zh-TW': '讀取與更新 Linear 任務和專案', ja: 'Linear の Issue とプロジェクトを参照・更新' },
+  sentry: { en: 'Look up Sentry issues, events and releases.', 'zh-CN': '查询 Sentry 错误、事件与发布记录', 'zh-TW': '查詢 Sentry 錯誤、事件與發佈記錄', ja: 'Sentry のエラー・イベント・リリースを参照' },
+  supabase: { en: 'Query and manage Supabase projects and databases.', 'zh-CN': '查询与管理 Supabase 项目和数据库', 'zh-TW': '查詢與管理 Supabase 專案和資料庫', ja: 'Supabase のプロジェクトとデータベースを管理' },
+  slack: { en: 'Read and post messages in Slack workspaces.', 'zh-CN': '读取与发送 Slack 工作区消息', 'zh-TW': '讀取與傳送 Slack 工作區訊息', ja: 'Slack ワークスペースのメッセージを読み書き' },
+  'ziva-godot': { en: 'Inspect and edit the open Godot project.', 'zh-CN': '读取与编辑当前打开的 Godot 项目', 'zh-TW': '讀取與編輯目前開啟的 Godot 專案', ja: '開いている Godot プロジェクトを参照・編集' }
+}
+
+const localeKey = (locale: string): keyof Brief => (locale === 'zh-CN' || locale === 'zh-TW' || locale === 'ja' ? locale : 'en')
+
+/**
+ * Built-in summary for an MCP server without its own description: curated store entries first,
+ * then the well-known list. `translated` is set for non-English locales.
+ */
+export function knownMcpBrief(name: string, locale: string): { description: string; translated?: string } | null {
+  const key = normalizeCapabilityName(name)
+  const curated = CURATED_ENTRIES.find((entry) => entry.kind === 'mcp' && normalizeCapabilityName(entry.name) === key)
+  const lang = localeKey(locale)
+  if (curated) {
+    const translated = lang === 'en' ? undefined : curated.descriptions?.[lang]
+    return { description: curated.description, ...(translated ? { translated } : {}) }
+  }
+  const brief = KNOWN_MCP_BRIEFS[key]
+  if (!brief) return null
+  return { description: brief.en, ...(lang === 'en' ? {} : { translated: brief[lang] }) }
 }

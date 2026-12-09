@@ -19,6 +19,7 @@ import {
   useCapabilities, useGlobalRecent
 } from '../state/capabilities'
 import { ComposerMcpPanel } from '../components/ComposerMcpPanel'
+import { ComposerSkillsPanel } from '../components/ComposerSkillsPanel'
 import { useFileSearch, type ComposerFileCandidate } from '../state/useFileSearch'
 import { UiModeControl } from '../components/UiModeControl'
 import { StarterScenes } from '../components/StarterScenes'
@@ -3504,12 +3505,6 @@ interface FileRefSeed {
   lineRange: FileLineRange | null
 }
 
-const SKILLS_PICKER_GROUPS = {
-  favorites: 'cap.composer.groupPinned',
-  project: 'cap.composer.groupProject',
-  globalAndBuiltin: 'cap.composer.groupEnabled'
-} as const
-
 function Composer({
   driver,
   driverModel,
@@ -3636,7 +3631,8 @@ function Composer({
   const slashCategory = slash?.mode === 'picker' ? slash.category : undefined
   const slashMenu = useMemo(
     () => {
-      if (slashQuery === undefined) return null
+      // The `+ → Skills` picker builds its own view (ComposerSkillsPanel).
+      if (slashQuery === undefined || slashCategory === 'skills') return null
       const view = buildCommandMenuView(overview.data, builtinSlash, {
         query: slashQuery, pinned: pins, recentIds, locale: skillLocale, category: slashCategory
       })
@@ -4366,6 +4362,30 @@ function Composer({
               }}
             />
           </AnchoredPopover>
+        ) : slash?.mode === 'picker' && slash.category === 'skills' ? (
+          <AnchoredPopover anchor={composerComposite} {...composerPopoverPosition} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false}
+            className={'as-composer-skills ' + completionSize}>
+            <ComposerSkillsPanel
+              overview={overview.data}
+              loading={overview.loading}
+              pins={pins}
+              recentIds={recentIds}
+              simple={quickSkillsSimple}
+              enabledCount={countEnabledKind(capabilities.data, 'skill')}
+              onPick={insertCapability}
+              onSetPin={setGlobalPin}
+              onDismiss={dismissQuickSkills}
+              onCancel={() => {
+                dismissQuickSkills()
+                ta.current?.focus({ preventScroll: true })
+              }}
+              onManage={() => {
+                dismissQuickSkills()
+                requestStoreView('skills')
+                openSettings('extensions')
+              }}
+            />
+          </AnchoredPopover>
         ) : slash && slashMenu && (
           <AnchoredPopover anchor={composerComposite} {...composerPopoverPosition} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false}
             className={'as-composer-skills ' + completionSize}>
@@ -4379,8 +4399,6 @@ function Composer({
               menu={slashMenu}
               kind={undefined}
               onSetPin={setGlobalPin}
-              groupLabels={slashCategory === 'skills' ? SKILLS_PICKER_GROUPS : undefined}
-              footerLabel={slashCategory === 'skills' ? t('cap.composer.skillsFooter', { n: countEnabledKind(capabilities.data, 'skill') }) : undefined}
               pins={pins}
               loading={overview.loading}
               active={slashActive}
@@ -4394,7 +4412,7 @@ function Composer({
               }}
               onManage={() => {
                 dismissQuickSkills()
-                requestStoreView(slashCategory === 'skills' ? 'skills' : 'all')
+                requestStoreView('all')
                 openSettings('extensions')
               }}
             />

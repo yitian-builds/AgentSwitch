@@ -126,3 +126,34 @@ describe('splitCodexMcpSecrets', () => {
     expect(out.b).toMatchObject({ env: { TOKEN: 'two' }, env_vars: ['SAME'] })
   })
 })
+
+describe('compact MCP labels (composer panel)', () => {
+  it('extracts the program name from stdio launch lines without exposing paths', async () => {
+    const { mcpProgramName } = await import('./capabilities')
+    expect(mcpProgramName('npx -y chrome-devtools-mcp@latest')).toBe('chrome-devtools-mcp')
+    expect(mcpProgramName('npx @playwright/mcp@latest')).toBe('@playwright/mcp')
+    expect(mcpProgramName('/Users/someone/.local/share/zivacode/bin/zivacode --stdio')).toBe('zivacode')
+    expect(mcpProgramName('node /Users/someone/tools/blender-mcp/dist/index.js')).toBe('blender-mcp')
+    expect(mcpProgramName('uvx --from git+x drawio-mcp')).toBe('drawio-mcp')
+    expect(mcpProgramName('/Applications/Xcode.app/Contents/Developer/usr/bin/mcpbridge')).toBe('mcpbridge')
+  })
+
+  it('shows the host of HTTP endpoints and prefers readable descriptions', async () => {
+    const { mcpBrief, mcpSourceLabel } = await import('./capabilities')
+    expect(mcpSourceLabel({ transport: 'http', url: 'https://mcp.figma.com/mcp' })).toBe('mcp.figma.com')
+    expect(mcpSourceLabel({ transport: 'http', url: 'http://127.0.0.1:3845/mcp' })).toBe('127.0.0.1:3845')
+    const brief = mcpBrief({ description: '', mcp: { transport: 'stdio', command: '/Users/someone/very/long/path/server-bin --flag /Users/someone/data' } })
+    expect(brief).toBe('server-bin')
+    expect(brief).not.toContain('/Users/')
+    expect(mcpBrief({ description: 'Debug pages', translatedDescription: '调试网页', mcp: { transport: 'stdio', command: 'x' } })).toBe('调试网页')
+    expect(mcpBrief({ description: 'Debug pages', translatedDescription: '调试网页' }, true)).toBe('Debug pages')
+  })
+
+  it('recognizes MCP servers private to the ChatGPT / Codex desktop apps', async () => {
+    const { isHostPrivateMcp } = await import('./capabilities')
+    expect(isHostPrivateMcp({ command: '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl' })).toBe(true)
+    expect(isHostPrivateMcp({ command: 'node server.js', paths: ['/Users/x/.codex/plugins/cache/openai-bundled/codex-app-tools/1.0/.mcp.json'] })).toBe(true)
+    expect(isHostPrivateMcp({ command: 'npx -y chrome-devtools-mcp@latest', paths: ['/Users/x/.codex/config.toml'] })).toBe(false)
+    expect(isHostPrivateMcp({ command: '/Applications/Xcode.app/Contents/Developer/usr/bin/mcpbridge' })).toBe(false)
+  })
+})

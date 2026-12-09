@@ -121,6 +121,7 @@ function itemTags(item: CapabilityItem, developer: boolean): ReactNode[] {
     tags.push(<Tag key="transport"><span aria-hidden className={`size-1.5 rounded-full ${item.enabled ? 'bg-ok' : 'bg-ink-3/40'}`} />{item.mcp.transport}</Tag>)
   }
   if (isProjectItem(item)) tags.push(<Tag key="project" tone="accent">{t('cap.src.project')}</Tag>)
+  if (item.hostPrivate) tags.push(<Tag key="host">{t('cap.src.hostPrivate')}</Tag>)
   if (item.pack) tags.push(<Tag key="pack">{item.pack}</Tag>)
   if (isManaged(item)) tags.push(<Tag key="managed">{t(item.overridden ? 'cap.src.override' : item.origin === 'store' ? 'cap.src.store' : 'cap.src.managed')}</Tag>)
   else if (isLocal(item) && !item.pack) tags.push(<Tag key="local">{t('cap.src.local')}</Tag>)

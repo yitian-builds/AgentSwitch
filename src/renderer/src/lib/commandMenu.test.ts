@@ -400,8 +400,15 @@ describe('QuickSkillsPopover 1:1 width sync, two-line full description & layout 
     // Fixed-width pin slot rendered on every row (even unpinned/unhighlighted) to prevent layout shift
     const pinSlots = html.match(/data-pin-slot/g) ?? []
     expect(pinSlots).toHaveLength(menu.flat.length)
-    expect(html).toContain('h-5 w-5 shrink-0')
-    expect(html).toContain('opacity-0 pointer-events-none')
+    expect(html).toContain('grid size-5 shrink-0 place-items-center')
+    // Unpinned stars stay mounted but transparent; a named row group keeps outer hovers from
+    // revealing every star at once.
+    expect(html).toContain('opacity-0 group-hover/row:opacity-100')
+    expect(html).not.toMatch(/(?<![\w/-])group-hover:/u)
+    // The star slot sits after the badge in the same top line, so the badge never moves.
+    expect(html).toMatch(/data-skill-badge="true"[^>]*>[^<]*<\/span><\/button><span data-pin-slot/u)
+    // MCP rows never print a raw launch line.
+    expect(html).not.toContain('npx chrome-devtools-mcp')
 
     // Responsive source badge max-width (120px narrow split, 240px wide)
     expect(html).toContain('max-w-[120px]')

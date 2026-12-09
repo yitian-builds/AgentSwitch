@@ -317,4 +317,39 @@ describe('global capability library', () => {
       rmSync(project, { recursive: true, force: true })
     }
   })
+
+  it('hides MCP servers private to the ChatGPT desktop app and keeps them off after unhiding', () => {
+    write(join(fx.home, '.codex', 'config.toml'), readFileSync(join(fx.home, '.codex', 'config.toml'), 'utf8')
+      + '\n[mcp_servers.node_repl]\ncommand = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl"\n')
+    service.invalidateCapabilities()
+    const before = snapshot(fx.home)
+    let catalog = service.getCatalog(null, 'en', true)
+    expect(catalog.items.some((item) => item.name === 'node_repl')).toBe(false)
+    expect(catalog.hiddenCount).toBeGreaterThan(0)
+    expect(service.resolveRuntimeCapabilities(null).mcp.some((server) => server.name === 'node_repl')).toBe(false)
+
+    service.mutate({ op: 'unhide-all' })
+    catalog = service.getCatalog(null, 'en', true)
+    const repl = catalog.items.find((item) => item.name === 'node_repl')!
+    expect(repl).toMatchObject({ hostPrivate: true, enabled: false })
+    expect(service.resolveRuntimeCapabilities(null).mcp.some((server) => server.name === 'node_repl')).toBe(false)
+    // Opting in is still possible, and only the AgentSwitch registry changes.
+    service.mutate({ op: 'enable', id: repl.id, enabled: true })
+    expect(service.resolveRuntimeCapabilities(null).mcp.some((server) => server.name === 'node_repl')).toBe(true)
+    expect(snapshot(fx.home)).toEqual(before)
+  })
+
+  it('gives well-known MCP servers a built-in localized brief instead of an empty description', () => {
+    write(join(fx.home, '.claude.json'), JSON.stringify({
+      mcpServers: { XcodeBuildMCP: { command: 'npx', args: ['-y', 'xcodebuildmcp@latest'] }, figma: { type: 'http', url: 'http://127.0.0.1:3845/mcp' } }
+    }))
+    service.invalidateCapabilities()
+    const zh = service.getCatalog(null, 'zh-CN', true).items
+    expect(zh.find((item) => item.name === 'XcodeBuildMCP')).toMatchObject({ translatedDescription: '构建、运行与测试 Xcode 项目和模拟器' })
+    expect(zh.find((item) => item.name === 'figma')?.translatedDescription).toContain('Figma')
+    const en = service.getCatalog(null, 'en', true).items.find((item) => item.name === 'XcodeBuildMCP')!
+    expect(en.description).toContain('Xcode')
+    expect(en.translatedDescription).toBeUndefined()
+  })
+
 })
