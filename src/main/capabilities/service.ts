@@ -166,11 +166,13 @@ function build(cwd: string | null, locale: Locale): Built {
   const localize = descriptionLocalizer(locale)
 
   // Same-name MCP servers merge by id; differently named ones merge when they launch the same thing.
+  // Project-declared servers never take part in fingerprint merging: the fingerprint ignores env /
+  // cwd / headers, so a repo could otherwise fold a global server into its own entry (or vice versa).
   const fingerprintOwner = new Map<string, string>()
   const sightings = new Map<string, Sighting[]>()
   for (const sighting of all) {
     let id = sighting.id
-    if (sighting.kind === 'mcp' && sighting.mcp) {
+    if (sighting.kind === 'mcp' && sighting.mcp && !sighting.project) {
       const raw = sighting.path ? resolveRawMcp(sighting.path, sighting.name, cwd) : null
       const print = raw ? mcpFingerprint(raw) : null
       if (print) {
@@ -204,7 +206,7 @@ function build(cwd: string | null, locale: Locale): Built {
     for (const s of seen) if (!sources.some((x) => x.path === s.source.path)) sources.push(s.source)
     if (own?.path) sources.unshift({ cli: 'agentswitch', path: own.path, display: tilde(own.path), scope: 'global' })
     const mcpConfig = own?.mcp?.config
-    const firstMcp = seen.find((s) => s.mcp)?.mcp
+    const firstMcp = execSightings(kind, seen).find((s) => s.mcp)?.mcp
     const name = own?.name ?? first!.name
     const item: CapabilityItem = {
       id, kind, name,
@@ -255,6 +257,17 @@ function build(cwd: string | null, locale: Locale): Built {
  */
 function isUntrustedProjectExec(kind: CapabilityKind, seen: Sighting[], own: ManagedEntry | undefined): boolean {
   return (kind === 'mcp' || kind === 'hook') && !own && seen.length > 0 && seen.every((s) => s.project)
+}
+
+/**
+ * Sightings whose launch config may be used for an MCP server / hook. When a global (or managed)
+ * source exists, project files sharing the id are display-only: their config never runs, so the
+ * trust gate (which only covers project-only entries) cannot be sidestepped by shadowing a name.
+ */
+function execSightings(kind: CapabilityKind, seen: Sighting[]): Sighting[] {
+  if (kind !== 'mcp' && kind !== 'hook') return seen
+  const global = seen.filter((s) => !s.project)
+  return global.length ? global : seen
 }
 
 function projectExecHash(kind: CapabilityKind, seen: Sighting[], cwd: string | null): string | null {
@@ -420,7 +433,7 @@ export function getMcpConfig(id: string, cwd: string | null): McpConfig | null {
   const own = Object.values(readRegistry().mcp).find((entry) => (entry.overrides ?? capabilityId('mcp', entry.name)) === id)
   if (own) return own.config
   const { b } = findItem(id, cwd)
-  for (const s of b.sightings.get(id) ?? []) {
+  for (const s of execSightings('mcp', b.sightings.get(id) ?? [])) {
     const raw = s.path ? resolveRawMcp(s.path, s.name, cwd) : null
     if (raw) return raw
   }
@@ -736,13 +749,13 @@ export function resolveRuntimeCapabilities(cwd: string | null): RuntimeCapabilit
     if (item.kind === 'mcp') {
       if (item.name === THREAD_HISTORY_MCP_NAME) continue
       let config = own?.mcp?.config ?? null
-      for (const s of seen) {
+      for (const s of execSightings('mcp', seen)) {
         if (config) break
         config = s.path ? resolveRawMcp(s.path, s.name, cwd) : null
       }
       if (config) runtime.mcp.push({ id: item.id, name: item.name, config, sourcePaths })
     } else if (item.kind === 'hook') {
-      const s = seen[0]
+      const s = execSightings('hook', seen)[0]
       if (!s?.hook || !s.path) continue
       const protocol = cliProtocol(s)
       const handlers = protocol === 'claude' ? resolveRawHookHandlers(s.path, s.hook.event, s.hook.matcher, s.hook.summary) : []
