@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest'
-import { topmostModalHost } from './Toasts'
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('../state/AppContext', () => ({ useAppActions: () => ({}), useToasts: () => [] }))
+vi.mock('../state/i18n', () => ({ t: (key: string) => key }))
+const { topmostModalHost } = await import('./Toasts')
 
 const d = (name: string) => ({ name }) as unknown as HTMLDialogElement
 

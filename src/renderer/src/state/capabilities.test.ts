@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CapabilityCatalog, CapabilityItem } from '@shared/capabilities'
+import { translate, type MsgKey, type Vars } from '@shared/i18n'
+
+vi.mock('./i18n', () => ({
+  t: (key: MsgKey, vars?: Vars) => translate('en', key, vars),
+  useI18n: () => ({ pref: 'en', locale: 'en' })
+}))
 
 vi.stubGlobal('window', {
   agentswitch: { cap: { onChanged: vi.fn(), catalog: vi.fn(), mutate: vi.fn() } },
