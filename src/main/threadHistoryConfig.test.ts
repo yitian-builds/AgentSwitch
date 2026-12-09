@@ -52,6 +52,24 @@ describe('thread history launch arguments', () => {
     }
   })
 
+  it('keeps global MCP secrets out of the Codex command line and hands them over through the process env', () => {
+    const capabilities = {
+      kind: 'codex' as const, hooks: [], skipped: [], nativeRoots: [], context: { rules: [], skills: [], agents: [] },
+      mcp: [
+        { id: 'mcp:github', name: 'github', sourcePaths: [], config: { transport: 'stdio' as const, command: 'gh-mcp', env: { GITHUB_TOKEN: 'ghp_secret' } } },
+        { id: 'mcp:figma', name: 'figma', sourcePaths: [], config: { transport: 'http' as const, url: 'https://mcp.figma.com/mcp', headers: { Authorization: 'Bearer figma_secret' } } }
+      ]
+    }
+    const env: NodeJS.ProcessEnv = {}
+    const args = codexAdapter({ ...spec, threadHistory: config, capabilities }, spec.cwd, 0, env).args
+    expect(args.join(' ')).not.toMatch(/ghp_secret|figma_secret/u)
+    const servers = parse(args[args.findIndex((arg) => arg.startsWith('mcp_servers='))]).mcp_servers as Record<string, Record<string, unknown>>
+    expect(servers.github).toMatchObject({ command: 'gh-mcp', env_vars: ['GITHUB_TOKEN'] })
+    expect(servers.figma).toMatchObject({ env_http_headers: { Authorization: 'AGENTSWITCH_MCP_HEADER_TOKEN_0' } })
+    expect(servers.agentswitch).toEqual({ ...config, enabled: true })
+    expect(env).toMatchObject({ GITHUB_TOKEN: 'ghp_secret', AGENTSWITCH_MCP_HEADER_TOKEN_0: 'Bearer figma_secret' })
+  })
+
   it.each<ProfileKind>(['gemini', 'reasonix'])('leaves %s configuration alone', (kind) => {
     expect(threadHistoryArgs(kind, config)).toEqual([])
   })

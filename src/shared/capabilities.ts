@@ -390,6 +390,62 @@ export function codexMcpTable(servers: RuntimeMcpServer[]): Record<string, Recor
   return table
 }
 
+/**
+ * Env names Codex itself (or its node launcher) reads. Setting one on the Codex process to hand it to
+ * an MCP server would change Codex's own behaviour, so these values stay inline in the table.
+ */
+const CODEX_PROCESS_ENV = /^(PATH|HOME|SHELL|TMPDIR|USER|LOGNAME|NODE_[A-Z_]*|CODEX_[A-Z_]*|OPENAI_[A-Z_]*|RUST_[A-Z_]*|DYLD_[A-Z_]*|LD_[A-Z_]*|SSL_[A-Z_]*|(HTTPS?|ALL|NO)_PROXY|LANG|LC_[A-Z_]*|ELECTRON_[A-Z_]*)$/iu
+
+/**
+ * Takes MCP secrets off the `codex -c mcp_servers=...` command line (readable by any local process via
+ * `ps`) and returns them as environment variables for the Codex process instead:
+ * - stdio `env` values become `env_vars` names, which Codex forwards from its own environment;
+ * - http `http_headers` values become `env_http_headers` references to generated variable names.
+ * A value stays inline only when moving it is unsafe: the name is one Codex itself reads, or it is
+ * already taken with a different value (by `baseEnv` or another server).
+ */
+export function splitCodexMcpSecrets(
+  table: Record<string, Record<string, unknown>>,
+  baseEnv: Readonly<Record<string, string | undefined>>
+): { table: Record<string, Record<string, unknown>>; env: Record<string, string> } {
+  const env: Record<string, string> = {}
+  const out: Record<string, Record<string, unknown>> = {}
+  let headerIndex = 0
+  for (const [name, entry] of Object.entries(table)) {
+    const next: Record<string, unknown> = { ...entry }
+    const vars = entry.env as Record<string, string> | undefined
+    if (vars && typeof vars === 'object') {
+      const inline: Record<string, string> = {}
+      const forwarded: string[] = []
+      for (const [key, value] of Object.entries(vars)) {
+        const current = Object.hasOwn(env, key) ? env[key] : baseEnv[key]
+        if (CODEX_PROCESS_ENV.test(key) || (current !== undefined && current !== value)) inline[key] = value
+        else {
+          env[key] = value
+          forwarded.push(key)
+        }
+      }
+      delete next.env
+      if (Object.keys(inline).length) next.env = inline
+      if (forwarded.length) next.env_vars = forwarded
+    }
+    const headers = entry.http_headers as Record<string, string> | undefined
+    if (headers && typeof headers === 'object') {
+      const refs: Record<string, string> = {}
+      for (const [header, value] of Object.entries(headers)) {
+        // "TOKEN" in the name keeps it out of Codex's shell tool env (default excludes *TOKEN*)
+        const variable = `AGENTSWITCH_MCP_HEADER_TOKEN_${headerIndex++}`
+        env[variable] = value
+        refs[header] = variable
+      }
+      delete next.http_headers
+      if (Object.keys(refs).length) next.env_http_headers = refs
+    }
+    out[name] = next
+  }
+  return { table: out, env }
+}
+
 /** TOML inline value for `codex -c key=<value>` (JSON strings are valid TOML basic strings). */
 export function tomlInline(value: unknown): string {
   if (value === null || value === undefined) return '""'

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   acpMcpServers, capabilityId, claudeHookSettings, claudeMcpConfig, codexMcpTable, compatibleHooks, engineMcpSupport, mcpFingerprint,
-  McpJsonError, parseMcpServersJson, partitionMcpForEngine, tomlInline, type RuntimeHook, type RuntimeMcpServer
+  McpJsonError, parseMcpServersJson, partitionMcpForEngine, splitCodexMcpSecrets, tomlInline, type RuntimeHook, type RuntimeMcpServer
 } from './capabilities'
 
 const server = (name: string, config: RuntimeMcpServer['config'], sourcePaths: string[] = []): RuntimeMcpServer =>
@@ -90,5 +90,39 @@ describe('hook protocol guard', () => {
     expect(compatibleHooks('claude', [claudeHook], ['/h/.claude2'])).toEqual([])
     expect(claudeHookSettings([claudeHook])).toEqual({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'x' }] }] } })
     expect(claudeHookSettings([])).toBeNull()
+  })
+})
+
+describe('splitCodexMcpSecrets', () => {
+  const table = codexMcpTable([
+    server('github', { transport: 'stdio', command: 'gh-mcp', env: { GITHUB_TOKEN: 'ghp_secret', PATH: '/custom/bin' } }),
+    server('figma', { transport: 'http', url: 'https://mcp.figma.com/mcp', headers: { Authorization: 'Bearer figma_secret' } })
+  ])
+
+  it('moves env and header values off the command line into the Codex process env', () => {
+    const { table: out, env } = splitCodexMcpSecrets(table, {})
+    const args = tomlInline(out)
+    expect(args).not.toContain('ghp_secret')
+    expect(args).not.toContain('figma_secret')
+    expect(out.github).toMatchObject({ command: 'gh-mcp', env_vars: ['GITHUB_TOKEN'] })
+    expect(out.figma).toEqual({ url: 'https://mcp.figma.com/mcp', env_http_headers: { Authorization: 'AGENTSWITCH_MCP_HEADER_TOKEN_0' } })
+    expect(env).toEqual({ GITHUB_TOKEN: 'ghp_secret', AGENTSWITCH_MCP_HEADER_TOKEN_0: 'Bearer figma_secret' })
+  })
+
+  it('keeps names Codex itself reads inline so the Codex process is unaffected', () => {
+    const { table: out, env } = splitCodexMcpSecrets(table, {})
+    expect(out.github.env).toEqual({ PATH: '/custom/bin' })
+    expect(env.PATH).toBeUndefined()
+  })
+
+  it('never overwrites a variable that already has a different value', () => {
+    const clash = codexMcpTable([
+      server('a', { transport: 'stdio', command: 'a', env: { TOKEN: 'one' } }),
+      server('b', { transport: 'stdio', command: 'b', env: { TOKEN: 'two', SAME: 'x' } })
+    ])
+    const { table: out, env } = splitCodexMcpSecrets(clash, { SAME: 'x' })
+    expect(env.TOKEN).toBe('one')
+    expect(out.a).toMatchObject({ env_vars: ['TOKEN'] })
+    expect(out.b).toMatchObject({ env: { TOKEN: 'two' }, env_vars: ['SAME'] })
   })
 })

@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   acpMcpServers, claudeHookSettings, claudeMcpConfig, codexMcpTable, compatibleHooks, engineMcpSupport, partitionMcpForEngine,
-  THREAD_HISTORY_MCP_NAME, tomlInline,
+  splitCodexMcpSecrets, THREAD_HISTORY_MCP_NAME, tomlInline,
   type RuntimeHook, type RuntimeMcpServer
 } from '@shared/capabilities'
 import type { ProfileConfig, ProfileKind } from '@shared/types'
@@ -127,8 +127,19 @@ export function codexMcpOverride(plan: RunCapabilityPlan, history: ThreadHistory
   return table
 }
 
-export function codexRuntimeArgs(plan: RunCapabilityPlan, history: ThreadHistoryConfig | undefined): string[] {
-  return ['-c', `mcp_servers=${tomlInline(codexMcpOverride(plan, history))}`]
+/**
+ * `codex exec` launch pieces: the args carry no MCP env / header values, those come back in `env`
+ * for the Codex process (see splitCodexMcpSecrets). The thread history server's env is not secret
+ * and includes NODE_OPTIONS, so it stays inline.
+ */
+export function codexRuntimeLaunch(
+  plan: RunCapabilityPlan,
+  history: ThreadHistoryConfig | undefined,
+  baseEnv: Readonly<Record<string, string | undefined>>
+): { args: string[]; env: Record<string, string> } {
+  const { table, env } = splitCodexMcpSecrets(codexMcpTable(plan.mcp), baseEnv)
+  if (history) table[THREAD_HISTORY_MCP_NAME] = { command: history.command, args: history.args, env: history.env, enabled: true }
+  return { args: ['-c', `mcp_servers=${tomlInline(table)}`], env }
 }
 
 /** ACP session `mcpServers` entries for the global set (history is added by the session code). */
