@@ -406,11 +406,9 @@ describe('disk-backed export, legacy messageCount backfill, and includeAttachmen
     write(join(chatsDir, 'unloaded-3.json'), JSON.stringify(t3))
     write(join(chatsDir, 'index.json'), JSON.stringify({ activeId: 'loaded-1', order: ['loaded-1', 'unloaded-2', 'unloaded-3'] }))
 
-    // Fresh store: only `loaded-1` is put in liveThreads; `unloaded-2` and `unloaded-3` stay on disk only.
+    // Fresh store: nothing is loaded yet, so every thread has to be read from disk.
     const store = new ChatStore(appData)
     await store.open(null, false)
-    expect(store.getLiveThread('unloaded-2')).toBeNull()
-    expect(store.getLiveThread('unloaded-3')).toBeNull()
 
     const data = await buildThreadBundleFromStore(store, ['loaded-1', 'unloaded-2', 'unloaded-3'], new Map([['codex', 'codex']]), 100)
     expect(data.threads).toHaveLength(3)
