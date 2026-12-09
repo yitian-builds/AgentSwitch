@@ -1,0 +1,94 @@
+import { describe, expect, it } from 'vitest'
+import {
+  acpMcpServers, capabilityId, claudeHookSettings, claudeMcpConfig, codexMcpTable, compatibleHooks, engineMcpSupport, mcpFingerprint,
+  McpJsonError, parseMcpServersJson, partitionMcpForEngine, tomlInline, type RuntimeHook, type RuntimeMcpServer
+} from './capabilities'
+
+const server = (name: string, config: RuntimeMcpServer['config'], sourcePaths: string[] = []): RuntimeMcpServer =>
+  ({ id: capabilityId('mcp', name), name, config, sourcePaths })
+
+describe('parseMcpServersJson', () => {
+  it('reads the standard mcpServers object with stdio and http entries', () => {
+    const drafts = parseMcpServersJson(JSON.stringify({
+      mcpServers: {
+        context7: { command: 'npx', args: ['-y', '@upstash/context7-mcp'], env: { KEY: 'v' } },
+        figma: { type: 'http', url: 'https://mcp.figma.com/mcp', headers: { Authorization: 'Bearer x' } }
+      }
+    }))
+    expect(drafts).toEqual([
+      { name: 'context7', config: { transport: 'stdio', command: 'npx', args: ['-y', '@upstash/context7-mcp'], env: { KEY: 'v' } } },
+      { name: 'figma', config: { transport: 'http', url: 'https://mcp.figma.com/mcp', headers: { Authorization: 'Bearer x' } } }
+    ])
+  })
+
+  it('accepts a bare map, a pasted inner fragment and fenced code', () => {
+    expect(parseMcpServersJson('{"gh": {"command": "gh-mcp"}}')[0].name).toBe('gh')
+    expect(parseMcpServersJson('"gh": {"command": "gh-mcp"},')[0].config.command).toBe('gh-mcp')
+    expect(parseMcpServersJson('```json\n{"mcpServers":{"a":{"url":"https://x.dev/sse","type":"sse"}}}\n```')[0].config.transport).toBe('sse')
+  })
+
+  it('rejects broken or empty input with a typed error', () => {
+    expect(() => parseMcpServersJson('not json')).toThrow(McpJsonError)
+    expect(() => parseMcpServersJson('{"mcpServers": {}}')).toThrow(McpJsonError)
+  })
+})
+
+describe('mcpFingerprint', () => {
+  it('matches the same launch command regardless of server name', () => {
+    expect(mcpFingerprint({ transport: 'stdio', command: 'npx', args: ['-y', 'pkg'] }))
+      .toBe(mcpFingerprint({ transport: 'stdio', command: 'npx', args: ['-y', 'pkg'] }))
+    expect(mcpFingerprint({ transport: 'stdio', command: 'npx', args: ['pkg-a'] }))
+      .not.toBe(mcpFingerprint({ transport: 'stdio', command: 'npx', args: ['pkg-b'] }))
+  })
+})
+
+describe('engine MCP compatibility', () => {
+  const stdio = server('fs', { transport: 'stdio', command: 'fs' })
+  const http = server('figma', { transport: 'http', url: 'https://mcp.figma.com/mcp' })
+  const sse = server('legacy', { transport: 'sse', url: 'https://x.dev/sse' })
+  const nativeKiro = server('kiro-own', { transport: 'stdio', command: 'k' }, ['/home/.kiro/settings/mcp.json'])
+
+  it('replace channels carry every launchable transport; unsupported ones are skipped, not fatal', () => {
+    const codex = partitionMcpForEngine([stdio, http, sse], engineMcpSupport('codex'))
+    expect(codex.usable.map((s) => s.name)).toEqual(['fs', 'figma'])
+    expect(codex.skipped).toEqual([{ server: sse, reason: 'transport' }])
+    expect(partitionMcpForEngine([stdio, http, sse], engineMcpSupport('claude')).usable).toHaveLength(3)
+  })
+
+  it('ACP channels add only what the CLI does not already load natively', () => {
+    const kiro = partitionMcpForEngine([stdio, http, nativeKiro], engineMcpSupport('kiro', { acp: true }), ['/home/.kiro'])
+    expect(kiro.usable.map((s) => s.name)).toEqual(['fs'])
+    expect(kiro.skipped.map((s) => [s.server.name, s.reason])).toEqual([['figma', 'transport'], ['kiro-own', 'native']])
+  })
+
+  it('engines without a non-invasive channel skip everything', () => {
+    expect(partitionMcpForEngine([stdio], engineMcpSupport('reasonix')).skipped[0].reason).toBe('channel')
+    expect(partitionMcpForEngine([stdio], engineMcpSupport('gemini', { acp: false })).skipped[0].reason).toBe('channel')
+  })
+
+  it('renders each engine format from the same server list', () => {
+    expect(claudeMcpConfig([stdio, http]).mcpServers).toEqual({
+      fs: { type: 'stdio', command: 'fs', args: [] },
+      figma: { type: 'http', url: 'https://mcp.figma.com/mcp' }
+    })
+    expect(codexMcpTable([stdio, http])).toEqual({ fs: { command: 'fs', args: [] }, figma: { url: 'https://mcp.figma.com/mcp' } })
+    expect(acpMcpServers([stdio])).toEqual([{ name: 'fs', command: 'fs', args: [], env: [] }])
+    expect(tomlInline({ fs: { command: 'fs', args: ['a "b"'], enabled: true } })).toBe('{"fs" = {"command" = "fs", "args" = ["a \\"b\\""], "enabled" = true}}')
+  })
+})
+
+describe('hook protocol guard', () => {
+  const claudeHook: RuntimeHook = { id: 'h1', event: 'PreToolUse', matcher: 'Bash', protocol: 'claude', handlers: [{ type: 'command', command: 'x' }], sourcePaths: ['/h/.claude2/settings.json'] }
+  const codexHook: RuntimeHook = { id: 'h2', event: 'PreToolUse', protocol: 'codex', handlers: [{ type: 'command', command: 'y' }], sourcePaths: ['/h/.codex/hooks.json'] }
+
+  it('only injects hooks written in the target protocol into engines that accept them', () => {
+    expect(compatibleHooks('claude', [claudeHook, codexHook])).toEqual([claudeHook])
+    for (const kind of ['codex', 'gemini', 'kiro', 'reasonix'] as const) expect(compatibleHooks(kind, [claudeHook, codexHook])).toEqual([])
+  })
+
+  it('skips hooks the account already loads from its own folder', () => {
+    expect(compatibleHooks('claude', [claudeHook], ['/h/.claude2'])).toEqual([])
+    expect(claudeHookSettings([claudeHook])).toEqual({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'x' }] }] } })
+    expect(claudeHookSettings([])).toBeNull()
+  })
+})

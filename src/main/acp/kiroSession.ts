@@ -6,6 +6,7 @@ import type { AgentEvent, ModelOption, ProfileId, Usage } from '@shared/types'
 import { kiroAutoApprove } from '../provider/policy'
 import { RATE_LIMIT_RE } from '../provider/stream'
 import type { RunHandle, RunResult, RunSpec } from '../provider/types'
+import { acpRuntimeServers } from '../capabilities/runtime'
 import { t } from '../i18n'
 import { kiroRedactor, kiroSecretStream, redactKiroPayload } from '../kiro'
 import { buildSpawnSpec } from '../profiles'
@@ -207,6 +208,9 @@ export function runKiroAcp(spec: RunSpec, emit: Emit, onLog: (text: string) => v
     const connection = conn = lease.connection
     const { rpc, initializeResult } = connection.process
     const cap = initializeResult.agentCapabilities
+    // Global AgentSwitch MCP set (additive: Kiro still loads its own configured servers).
+    const globalServers = acpRuntimeServers(spec.capabilities, { http: cap?.mcpCapabilities?.http === true, sse: cap?.mcpCapabilities?.sse === true })
+    const runParams = (cwd: string) => ({ cwd, mcpServers: globalServers })
 
     async function prompt(id: string, resumed: boolean): Promise<RunResult> {
       if (stopped) return result(false)
@@ -306,7 +310,7 @@ export function runKiroAcp(spec: RunSpec, emit: Emit, onLog: (text: string) => v
       if (stopped) return result(false)
       let response: AcpFields
       try {
-        response = await rpc.request<AcpFields>('session/new', sessionParams(spec.cwd), ACP_SETUP_TIMEOUT)
+        response = await rpc.request<AcpFields>('session/new', runParams(spec.cwd), ACP_SETUP_TIMEOUT)
         if (typeof response?.sessionId !== 'string' || !response.sessionId || response.sessionId === spec.resume || redact(response.sessionId) !== response.sessionId) throw new Error('Kiro ACP returned no session ID')
       } catch (error) {
         if (stopped) return result(false)
@@ -333,7 +337,7 @@ export function runKiroAcp(spec: RunSpec, emit: Emit, onLog: (text: string) => v
           if (!cap?.loadSession) return create()
           const revision = state.revision
           try {
-            const response = await rpc.request<AcpFields>('session/load', { ...sessionParams(spec.cwd), sessionId: id }, ACP_SETUP_TIMEOUT)
+            const response = await rpc.request<AcpFields>('session/load', { ...runParams(spec.cwd), sessionId: id }, ACP_SETUP_TIMEOUT)
             if (response?.sessionId && response.sessionId !== id) throw new Error('Kiro ACP loaded a different session ID')
             responseOptions(connection, id, response, revision)
             state.active = true

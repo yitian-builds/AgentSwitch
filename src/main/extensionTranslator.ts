@@ -7,6 +7,7 @@ import type { ExtTranslateProgressEvent, ExtTranslateRequest, ExtTranslateResult
 import { getBaseEnv } from './shellEnv'
 import { i18nState } from './i18n'
 import { collectUntranslatedDescriptions } from './extensions'
+import { collectUntranslatedCapabilities, invalidateCapabilities } from './capabilities/service'
 import { setCachedTranslations } from './extensionTranslationCache'
 
 export const GOOGLE_LANGUAGE: Record<Locale, string> = { 'zh-CN': 'zh-CN', 'zh-TW': 'zh-TW', ja: 'ja', en: 'en' }
@@ -464,13 +465,16 @@ export async function startExtensionTranslation(
 
   const emit = (status: ExtTranslateProgressEvent['status']) => publish({ ...result, status, profileId: request.profileId })
   try {
-    const pending = collectUntranslatedDescriptions(request.profileId, request.cwd, locale)
+    const pending = request.profileId
+      ? collectUntranslatedDescriptions(request.profileId, request.cwd, locale)
+      : collectUntranslatedCapabilities(request.cwd, locale)
     result.total = pending.length
     if (!result.total) return result
     emit('running')
     await translator.translate(pending, locale, controller.signal, (entries) => {
       try {
         setCachedTranslations(locale, entries)
+        if (!request.profileId) invalidateCapabilities()
       } catch {
         throw new TranslationCacheWriteError()
       }
@@ -479,6 +483,7 @@ export async function startExtensionTranslation(
       emit('running')
     })
     result.status = 'done'
+    invalidateCapabilities()
   } catch (error) {
     result.status = controller.signal.aborted ? 'cancelled' : 'error'
     if (result.status === 'error') {

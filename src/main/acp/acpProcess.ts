@@ -14,7 +14,7 @@ interface InitializeResult {
     loadSession?: boolean
     sessionCapabilities?: { list?: object | boolean }
     promptCapabilities?: { image?: boolean }
-    mcpCapabilities?: { stdio?: boolean }
+    mcpCapabilities?: { stdio?: boolean; http?: boolean; sse?: boolean }
     _meta?: Record<string, unknown>
   }
 }

@@ -1109,6 +1109,19 @@ export const IPC = {
   extWriteRule: 'ext:write-rule',
   extPinsGet: 'ext:pins-get',
   extPinsSet: 'ext:pins-set',
+  capCatalog: 'cap:catalog',
+  capMutate: 'cap:mutate',
+  capSaveMcp: 'cap:save-mcp',
+  capImportMcpJson: 'cap:import-mcp-json',
+  capGetMcpConfig: 'cap:get-mcp-config',
+  capSaveContent: 'cap:save-content',
+  capImportPick: 'cap:import-pick',
+  capImportUrl: 'cap:import-url',
+  capStore: 'cap:store',
+  capInstall: 'cap:install',
+  capDetail: 'cap:detail',
+  capTestMcp: 'cap:test-mcp',
+  capChanged: 'cap:changed',
   onboardingGet: 'onboarding:get',
   onboardingSet: 'onboarding:set',
   modelsList: 'models:list',
@@ -1273,7 +1286,8 @@ export interface TranslationProviderDiagnostic {
 }
 
 export interface ExtTranslateRequest {
-  profileId: ProfileId
+  /** Omitted: translate the global capability library. */
+  profileId?: ProfileId
   cwd: string | null
   locale?: Locale
 }
@@ -1292,7 +1306,7 @@ export interface ExtTranslateResult {
 }
 
 export interface ExtTranslateProgressEvent extends Omit<ExtTranslateResult, 'status'> {
-  profileId: ProfileId
+  profileId?: ProfileId
   status: 'running' | 'done' | 'cancelled' | 'error'
 }
 

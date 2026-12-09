@@ -6,6 +6,7 @@ import { cleanModelName, splitSpec } from '@shared/modelSpec'
 import { claudeConfigDir, resolveRunModel } from '../models'
 import { t } from '../i18n'
 import { threadHistoryArgs } from '../threadHistoryConfig'
+import { claudeRuntimeArgs } from '../capabilities/runtime'
 import { prepareAdapterPrompt } from '../attachmentInline'
 import { claudeCostBeforeAsync, estimateTextTokens, MessageUsage, runCost } from '../usageDelta'
 import { capJson, capText, createdDiff, deniedText, emitLimitError, IMAGE_RE, MAX_IN, other, resultText } from './stream'
@@ -125,7 +126,9 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now(), opts: Claud
   if (s.resume) args.push('--resume', s.resume)
   if (s.system) args.push('--append-system-prompt', s.system)
   // Keep the prompt on stdin: a trailing argument would be consumed by --allowedTools.
-  args.push(...threadHistoryArgs('claude', s.threadHistory, permissionMode === 'bypassPermissions'))
+  args.push(...(s.capabilities && !s.ephemeralProbe
+    ? claudeRuntimeArgs(s.capabilities, s.threadHistory, permissionMode === 'bypassPermissions')
+    : threadHistoryArgs('claude', s.threadHistory, permissionMode === 'bypassPermissions')))
   const text = (delta: string, emit: Emit) => {
     textSoFar += delta
     emit({ t: 'text', delta })

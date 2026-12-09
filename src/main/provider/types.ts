@@ -1,5 +1,6 @@
 import type { AgentEvent, ProfileConfig, ResolvedRunAttachment, StepRef } from '@shared/types'
 import type { ThreadHistoryConfig } from '../threadHistoryConfig'
+import type { RunCapabilityPlan } from '../capabilities/runtime'
 
 /**
  * Shared contracts for running one agent turn.
@@ -33,6 +34,8 @@ export interface RunSpec {
   /** Where generated files must end up (codex built-in image gen is copied here). */
   outDir: string
   threadHistory?: ThreadHistoryConfig
+  /** Global capability library resolved for this run (MCP / hooks injected without touching CLI config files). */
+  capabilities?: RunCapabilityPlan
   /** Opt-in lightweight probe: skip session persistence, user MCP servers, hooks, and tools. */
   ephemeralProbe?: boolean
   /** Hard read-only privilege reduction for read-only dispatched subtasks. */

@@ -997,3 +997,22 @@ label {
     background-color: color-mix(in srgb, var(--accent) 10%, transparent);
   }
 }
+
+/* Capability store: card grid (1 → 2 columns by available width) and the right detail drawer. */
+.as-store-grid { grid-template-columns: minmax(0, 1fr); }
+@container (min-width: 620px) {
+  .as-store-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.as-store-drawer {
+  width: min(440px, 100%);
+  animation: as-store-drawer-in var(--motion-base) var(--ease-desktop) both;
+}
+@keyframes as-store-drawer-in {
+  from { transform: translateX(16px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .as-store-drawer { animation: none; }
+}
+/* Off-screen cards skip layout and paint. */
+[data-capability-card] { content-visibility: auto; contain-intrinsic-size: auto 220px; }

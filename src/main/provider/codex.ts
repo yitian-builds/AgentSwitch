@@ -7,6 +7,7 @@ import { expandHome } from '../profiles'
 import { codexDefaultModel, readCodexConfig, resolveEffectiveDefaultModel, resolveRunModel } from '../models'
 import { t } from '../i18n'
 import { threadHistoryArgs } from '../threadHistoryConfig'
+import { codexRuntimeArgs } from '../capabilities/runtime'
 import { codexTotalsBeforeAsync, codexTurnUsage, type CodexTotals } from '../usageDelta'
 import { capJson, capText, emitLimitError, full, IMAGE_RE, MAX_IN, other, unwrapShell } from './stream'
 import type { Emit, RunSpec, StreamAdapter } from './types'
@@ -247,7 +248,7 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number): 
     '--json',
     '--skip-git-repo-check',
     ...policy,
-    ...threadHistoryArgs('codex', s.threadHistory),
+    ...(s.capabilities ? codexRuntimeArgs(s.capabilities, s.threadHistory) : threadHistoryArgs('codex', s.threadHistory)),
     ...(spec.model ? ['-m', spec.model] : []),
     ...(spec.effort ? ['-c', `model_reasoning_effort="${spec.effort}"`] : []),
     // reasoning items are only emitted with a summary level set (measured 0.171.0)

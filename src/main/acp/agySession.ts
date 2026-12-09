@@ -16,6 +16,7 @@ import { prepareAdapterPrompt, promptIncludesPath } from '../attachmentInline'
 import { t } from '../i18n'
 import { resolveRunModel } from '../models'
 import { threadTools } from '../threadHistoryTools'
+import { acpRuntimeServers } from '../capabilities/runtime'
 import { ACP_SETUP_TIMEOUT } from './acpProcess'
 import { JsonRpcError } from './jsonrpc'
 import { agyOutcomeReader, readAgyConversationTitle, readAgyGenerationCheckpoint, readAgyLatestModel } from './agyOutcome'
@@ -490,6 +491,9 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
       const appendSystem = antigravity?.systemPrompt?.append === true
       // ACP v1 requires stdio. Older agy builds omit mcpCapabilities entirely.
       let threadHistory = capabilities?.mcpCapabilities?.stdio === false ? undefined : spec.threadHistory
+      // Global AgentSwitch MCP set (additive: agy still loads its own configured servers).
+      let globalServers = capabilities?.mcpCapabilities?.stdio === false ? []
+        : acpRuntimeServers(spec.capabilities, { http: capabilities?.mcpCapabilities?.http === true, sse: capabilities?.mcpCapabilities?.sse === true })
       const params = {
         cwd: spec.cwd,
         additionalDirectories: [],
@@ -498,18 +502,19 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
 
       async function setupSession(method: 'session/new' | 'session/resume', sessionId?: string): Promise<AcpFields> {
         const setup = { ...params, ...(sessionId === undefined ? {} : { sessionId }) }
-        const mcpServers = threadHistory ? [{
+        const mcpServers = [...(threadHistory ? [{
           name: 'agentswitch', command: threadHistory.command, args: threadHistory.args,
           env: Object.entries(threadHistory.env).map(([name, value]) => ({ name, value }))
-        }] : []
+        }] : []), ...globalServers]
         try {
           return await conn.process.rpc.request<AcpFields>(method, { ...setup, mcpServers }, ACP_SETUP_TIMEOUT)
         } catch (error) {
           // Retry only an explicit MCP setup rejection, before any user prompt went over the wire.
-          if (stopped || !conn.process.alive || !threadHistory || !(error instanceof JsonRpcError)
+          if (stopped || !conn.process.alive || !mcpServers.length || !(error instanceof JsonRpcError)
             || !/\bmcp(?:Servers|_servers)?\b/i.test(`${error.message} ${JSON.stringify(error.data) ?? ''}`)) throw error
           log(`[ACP history] ${method} rejected the history MCP: ${error.message}\n`)
           threadHistory = undefined
+          globalServers = []
           return conn.process.rpc.request<AcpFields>(method, { ...setup, mcpServers: [] }, ACP_SETUP_TIMEOUT)
         }
       }

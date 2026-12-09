@@ -10,7 +10,7 @@ import { openOnboarding } from '../state/onboarding'
 import { sendKeys, setSetting, useSettings, type SendKey } from '../state/settings'
 import { KIND_META, accountBadge, isReady } from '../lib/ui'
 import { BrandMark, KindAvatar, Segmented } from './common'
-import { ExtensionsSettingsView } from './Extensions'
+import { CapabilityStoreView } from './CapabilityStore'
 import { ExportThreadsDialog, ImportThreadsDialog, todayStamp } from './ThreadTransferDialog'
 import { TransferProgressModal } from './TransferProgressModal'
 import { SheetCloseButton, WorkspaceSheetModal } from './WorkspaceSheetModal'
@@ -415,16 +415,16 @@ export function SettingsDialog() {
       </aside>
 
       <section className={`flex min-h-0 min-w-0 flex-1 flex-col ${fillSection ? '' : 'bg-[#F7F7F8] dark:bg-[#18191C]'}`}>
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-hairline pr-3 pl-7">
+        {!fillSection && <header className="flex h-14 shrink-0 items-center gap-3 border-b border-hairline pr-3 pl-7">
           <h1 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-tight text-ink">
             {searching ? t('set.searchResults') : t(SECTION_KEY[section])}
             {searching && hits.length > 0 && <span className="ml-2 text-[13px] font-normal text-ink-3 tabular-nums">{t('set.searchCount', { n: hits.length })}</span>}
           </h1>
           <SheetCloseButton onClick={closeSettings} label={t('set.close')} />
-        </header>
+        </header>}
         <div className={fillSection ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden' : 'as-settings-scroll min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain'}>
           <div className={fillSection ? 'flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden' : 'as-settings-content @container/settings w-full px-7 py-5'}>
-            {searching ? <Results hits={hits} query={query} onClear={clearSearch} onOpen={go} /> : <Section id={section} />}
+            {searching ? <Results hits={hits} query={query} onClear={clearSearch} onOpen={go} /> : <Section id={section} onClose={closeSettings} />}
           </div>
         </div>
       </section>
@@ -433,9 +433,9 @@ export function SettingsDialog() {
   )
 }
 
-function Section({ id }: { id: SettingsTab }) {
+function Section({ id, onClose }: { id: SettingsTab; onClose?: () => void }) {
   if (id === 'about') return <About />
-  if (id === 'extensions') return <ExtensionsSettingsView />
+  if (id === 'extensions') return <CapabilityStoreView onClose={onClose} />
   return (
     <div className="space-y-4">
       {id === 'usage' && <UsageSummary />}

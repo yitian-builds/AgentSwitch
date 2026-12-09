@@ -9,6 +9,7 @@ import type { ReviewNotesState } from '@shared/reviewNotes'
 import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceCacheSnapshot, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
 import type { CommitImportRequest, CommitImportResult, ExportThreadsOptions, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
+import type { CapabilityCatalog, CapabilityDetail, CapabilityMcpTestResult, CapabilityMutation, McpConfig, McpDraft, StoreCatalog } from '@shared/capabilities'
 import {
   IPC,
   type PermissionAnswer,
@@ -320,6 +321,22 @@ const api = {
       ipcRenderer.invoke(IPC.extWriteRule, path, content),
     pins: (): Promise<Partial<Record<ProfileKind, string[]>>> => ipcRenderer.invoke(IPC.extPinsGet),
     setPins: (kind: ProfileKind, names: string[]): Promise<void> => ipcRenderer.invoke(IPC.extPinsSet, kind, names)
+  },
+  /** Global capability library: one set shared by every CLI and account (never writes CLI config files). */
+  cap: {
+    catalog: (cwd: string | null, refresh = false, locale?: Locale): Promise<CapabilityCatalog> => ipcRenderer.invoke(IPC.capCatalog, cwd, refresh, locale),
+    mutate: (mutation: CapabilityMutation): Promise<void> => ipcRenderer.invoke(IPC.capMutate, mutation),
+    saveMcp: (draft: McpDraft & { id?: string }): Promise<string> => ipcRenderer.invoke(IPC.capSaveMcp, draft),
+    importMcpJson: (text: string): Promise<string[]> => ipcRenderer.invoke(IPC.capImportMcpJson, text),
+    getMcpConfig: (id: string, cwd: string | null): Promise<McpConfig | null> => ipcRenderer.invoke(IPC.capGetMcpConfig, id, cwd),
+    saveContent: (id: string, content: string): Promise<string> => ipcRenderer.invoke(IPC.capSaveContent, id, content),
+    importPick: (kind: 'file' | 'folder'): Promise<string[]> => ipcRenderer.invoke(IPC.capImportPick, kind),
+    importUrl: (url: string): Promise<string[]> => ipcRenderer.invoke(IPC.capImportUrl, url),
+    store: (cwd: string | null, locale?: Locale): Promise<StoreCatalog> => ipcRenderer.invoke(IPC.capStore, cwd, locale),
+    install: (entryId: string, values?: Record<string, string>): Promise<string> => ipcRenderer.invoke(IPC.capInstall, entryId, values),
+    detail: (id: string): Promise<CapabilityDetail> => ipcRenderer.invoke(IPC.capDetail, id),
+    testMcp: (id: string, cwd: string | null): Promise<CapabilityMcpTestResult> => ipcRenderer.invoke(IPC.capTestMcp, id, cwd),
+    onChanged: (cb: () => void) => subscribe<void>(IPC.capChanged, () => cb())
   },
   onboarding: {
     get: (): Promise<OnboardingState> => ipcRenderer.invoke(IPC.onboardingGet),

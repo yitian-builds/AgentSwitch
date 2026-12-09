@@ -53,6 +53,7 @@ import { SNAPSHOT_MAX_FILES } from './checkpointFiles'
 import { isInside } from './gitOps'
 import { invalidateFileIndex } from './fileSearch'
 import { createOutputFilter } from './outputFilter'
+import { buildCapabilityContext, planRunCapabilities, type RunCapabilityPlan } from './capabilities/runtime'
 import {
   DispatchConcurrencyPool,
   DispatchWorktreeBatch,
@@ -1641,11 +1642,25 @@ export class Orchestrator {
     }
     this.busy.set(cfg.id, (this.busy.get(cfg.id) ?? 0) + 1)
     this.onState()
-    const { prompt, system: fixed } = this.prompt(turn, step, recap.text, !!resume, handoffPreview, stepCwd, cfg, readOnly)
+    const { prompt, system: baseFixed } = this.prompt(turn, step, recap.text, !!resume, handoffPreview, stepCwd, cfg, readOnly)
+    // Global capability library: the same enabled MCP / hooks / rules / skills for every account and CLI.
+    let baseFixedExtra = ''
+    let capabilityPlan: RunCapabilityPlan | undefined
+    let invokedContext = ''
+    try {
+      capabilityPlan = planRunCapabilities(cfg, stepCwd, { acp: acp || cfg.kind === 'kiro' })
+      const rulesContext = buildCapabilityContext(capabilityPlan, '', { includeRules: true })
+      invokedContext = buildCapabilityContext(capabilityPlan, `${turn.req.text}\n${step.task ?? ''}`, { includeRules: false })
+      if (capabilityPlan.skipped.length) this.log(cfg.id, `[capabilities] skipped MCP: ${capabilityPlan.skipped.map((s) => `${s.name} (${s.reason})`).join(', ')}\n`)
+      if (rulesContext) baseFixedExtra = rulesContext
+    } catch (error) {
+      this.log(cfg.id, `[capabilities] ${String(error)}\n`)
+    }
+    const fixed = baseFixedExtra ? [baseFixed, baseFixedExtra].filter(Boolean).join('\n\n') : baseFixed
     const inline = usesInlineSystemPrompt(cfg.kind, cfg.agyTransport)
     const sent = inline && resume ? this.sentSystem.get(resume) : undefined
     const compact = !!sent && sent.fixed === fixed && sent.turns < SYSTEM_RESEND_TURNS
-    const system = compact ? null : fixed
+    const system = [compact ? null : fixed, invokedContext].filter(Boolean).join('\n\n') || null
     let stepUsage: Usage | null = null
     let pendingText = ''
     const stepStartedAt = Date.now()
@@ -1781,6 +1796,7 @@ export class Orchestrator {
         resume,
         outDir: turn.outDir,
         threadHistory,
+        capabilities: capabilityPlan,
         planFirst: turn.req.planFirst === true && turn.req.mode !== 'handoff' && step.kind === 'own' && step.profileId === turn.req.driver.profileId,
         readOnly
       },

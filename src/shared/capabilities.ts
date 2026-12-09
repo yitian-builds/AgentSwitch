@@ -1,0 +1,463 @@
+import type { ProfileKind } from './types'
+
+/**
+ * AgentSwitch global capability library (single source of truth).
+ *
+ * Every CLI and every account inside AgentSwitch shares one capability set. Local CLI folders
+ * (`~/.claude*`, `~/.codex*`, `~/.gemini*`, `~/.reasonix*`, `~/.kiro*`, `~/.agents`) are only
+ * ever *read* to seed it; toggles, edits, imports and removals live in AgentSwitch's own data
+ * folder and take effect only for runs started by AgentSwitch.
+ *
+ * This module holds the shared contracts plus the pure helpers (dedupe keys, MCP JSON parsing,
+ * per-engine compatibility and injection builders) so both processes and the tests can use them.
+ */
+
+export type CapabilityKind = 'skill' | 'mcp' | 'agent' | 'rule' | 'hook'
+export const CAPABILITY_KINDS: readonly CapabilityKind[] = ['skill', 'mcp', 'agent', 'rule', 'hook']
+
+export type CapabilityOrigin = 'local-discovered' | 'agentswitch-managed' | 'project' | 'store'
+
+export type CapabilityTransport = 'stdio' | 'http' | 'sse'
+
+/** Full MCP launch config. Env and header values stay in the main process unless explicitly requested for editing. */
+export interface McpConfig {
+  transport: CapabilityTransport
+  command?: string
+  args?: string[]
+  url?: string
+  cwd?: string
+  env?: Record<string, string>
+  headers?: Record<string, string>
+}
+
+/** Where a discovered item was read from (display only). */
+export interface CapabilitySource {
+  /** CLI family whose folder it came from (`agents` = the shared ~/.agents folder). */
+  cli: ProfileKind | 'agents' | 'agentswitch'
+  path: string
+  /** `~`-relative path for display. */
+  display: string
+  scope: 'global' | 'project' | 'plugin'
+  plugin?: string
+}
+
+export interface CapabilityItem {
+  /** Stable global id: `<kind>:<normalized name>` (rules/hooks: content-addressed). */
+  id: string
+  kind: CapabilityKind
+  /** Machine name (skill / MCP / agent name, rule file name, hook event). */
+  name: string
+  /** Friendly label. */
+  displayName: string
+  description: string
+  translatedDescription?: string
+  translationSource?: 'builtin' | 'frontmatter' | 'cache'
+  /** Pack / collection label (e.g. `lenny-skills`, a plugin name). */
+  pack?: string
+  category?: string
+  tags?: string[]
+  origin: CapabilityOrigin
+  /** Primary readable file (SKILL.md, agent .md, rule file, MCP config file). */
+  sourcePath?: string
+  /** Every place the item was found (deduped across CLI folders). */
+  sources: CapabilitySource[]
+  /** Discovered items are never written: edits copy them into the AgentSwitch library. */
+  readonlySource: boolean
+  enabled: boolean
+  pinned: boolean
+  /** A managed copy overrides the discovered original (copy-on-write). */
+  overridden?: boolean
+  /** MCP: redacted launch summary (no env/header values). */
+  mcp?: {
+    transport: CapabilityTransport
+    command?: string
+    url?: string
+    envKeys?: string[]
+    headerKeys?: string[]
+    /** Native state where it was discovered (off / pending = disabled by default). */
+    nativeState?: 'on' | 'off' | 'pending'
+  }
+  /** Hook: event + matcher + protocol (the CLI family whose hook format it uses). */
+  hook?: { event: string; matcher?: string; type: string; summary: string; protocol: ProfileKind }
+  /** Agent: model/tools when declared. */
+  agent?: { model: string | null; tools: string | null }
+  /** Rule: size of the instruction file. */
+  rule?: { bytes: number; scope: 'global' | 'project' | 'managed' | 'plugin' }
+  /** Store id this item was installed from. */
+  storeId?: string
+  updatedAt: number
+}
+
+export interface CapabilityPackSummary {
+  id: string
+  label: string
+  count: number
+}
+
+export interface CapabilityCatalog {
+  items: CapabilityItem[]
+  packs: CapabilityPackSummary[]
+  /** Folder of the open project (when project items were merged in). */
+  project: string | null
+  /** AgentSwitch library folder (display). */
+  libraryDir: string
+  errors: number
+  untranslatedCount: number
+  hasTranslations: boolean
+  hiddenCount: number
+  scannedAt: number
+}
+
+/** Curated / remote store entry. */
+export interface StoreEntry {
+  id: string
+  kind: Extract<CapabilityKind, 'skill' | 'mcp' | 'agent'>
+  name: string
+  displayName: string
+  description: string
+  /** Localized descriptions shipped with the manifest. */
+  descriptions?: Partial<Record<string, string>>
+  pack?: string
+  tags?: string[]
+  homepage?: string
+  /** MCP template. */
+  mcpConfig?: McpConfig
+  /** Values the user still has to fill in before the MCP can work (env/header names). */
+  requires?: string[]
+  /** Skill / agent body (markdown with frontmatter). */
+  content?: string
+  /** Raw SKILL.md / agent URL to download on install. */
+  contentUrl?: string
+}
+
+export interface StoreCatalog {
+  entries: (StoreEntry & { installed: boolean; installedId?: string })[]
+  /** Providers that contributed entries (curated, remote registries). */
+  sources: { id: string; label: string; ok: boolean; error?: string }[]
+}
+
+/**
+ * Data source abstraction. Local discovery, the AgentSwitch-managed library and the open project
+ * contribute `CapabilityItem`s; a remote store provides installable `StoreEntry`s.
+ */
+export interface CapabilityProvider {
+  readonly id: string
+  readonly origin: CapabilityOrigin
+  list(context: { cwd: string | null }): CapabilityItem[] | Promise<CapabilityItem[]>
+}
+
+/** Contract for an online store (curated manifest today, cloud registry later). */
+export interface RemoteStoreProvider {
+  readonly id: string
+  readonly label: string
+  /** Full catalog pull. */
+  fetchCatalog(signal?: AbortSignal): Promise<StoreEntry[]>
+  /** Optional server-side search; falls back to filtering the catalog. */
+  search?(query: string, signal?: AbortSignal): Promise<StoreEntry[]>
+  /** Lifecycle hooks around installing into / removing from the AgentSwitch library. */
+  beforeInstall?(entry: StoreEntry): Promise<StoreEntry> | StoreEntry
+  afterUninstall?(entry: StoreEntry): Promise<void> | void
+}
+
+export interface McpDraft {
+  name: string
+  description?: string
+  config: McpConfig
+}
+
+export type CapabilityMutation =
+  | { op: 'enable'; id: string; enabled: boolean }
+  | { op: 'pin'; id: string; pinned: boolean }
+  | { op: 'hide'; id: string }
+  | { op: 'unhide-all' }
+  | { op: 'remove'; id: string }
+
+/** Detail drawer payload: the readable file (skill / agent / rule) and MCP compatibility notes. */
+export interface CapabilityDetail {
+  id: string
+  path: string | null
+  display: string | null
+  raw: string
+  body: string
+  truncated: boolean
+  /** MCP: CLI families that cannot launch this server's transport at run time. */
+  incompatible: ProfileKind[]
+}
+
+export interface CapabilityMcpTestResult {
+  ok: boolean
+  detail: string
+  tools?: number
+  ms: number
+}
+
+// ---- naming / dedupe ----------------------------------------------------------------------
+
+/** Lowercased, NFKC-folded, separators collapsed: `Chrome_DevTools` ≡ `chrome-devtools`. */
+export function normalizeCapabilityName(name: string): string {
+  return name.normalize('NFKC').toLowerCase().trim().replace(/^[/$@]+/u, '').replace(/[\s_.]+/gu, '-').replace(/-+/gu, '-')
+}
+
+export const capabilityId = (kind: CapabilityKind, name: string): string => `${kind}:${normalizeCapabilityName(name)}`
+
+/** Command fingerprint used to recognize the same MCP server configured under different names. */
+export function mcpFingerprint(config: Pick<McpConfig, 'transport' | 'command' | 'args' | 'url'>): string {
+  if (config.url) return `url:${config.url.trim().replace(/\/+$/u, '').toLowerCase()}`
+  const parts = [config.command ?? '', ...(config.args ?? [])].map((part) => part.trim()).filter(Boolean)
+  // `npx -y pkg@latest` and `npx pkg` launch the same server.
+  const meaningful = parts.filter((part) => !/^-(y|-yes)$/u.test(part)).map((part) => part.replace(/@latest$/u, ''))
+  return `cmd:${meaningful.join(' ').toLowerCase()}`
+}
+
+/** Stable short hash (FNV-1a) for content-addressed ids; not for security. */
+export function shortHash(text: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return (h >>> 0).toString(36)
+}
+
+// ---- MCP JSON import -----------------------------------------------------------------------
+
+const VALID_NAME = /^[A-Za-z0-9][\w.-]{0,63}$/u
+
+export function isValidMcpName(name: string): boolean {
+  return VALID_NAME.test(name)
+}
+
+const stringMap = (value: unknown): Record<string, string> | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out: Record<string, string> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof entry === 'string' || typeof entry === 'number' || typeof entry === 'boolean') out[key] = String(entry)
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** One raw server entry (Claude / Codex / Gemini / Kiro shapes) → normalized config. */
+export function normalizeMcpConfig(raw: unknown): McpConfig | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const v = raw as Record<string, unknown>
+  const declared = String(v.type ?? v.transport ?? '').toLowerCase()
+  const url = [v.url, v.serverUrl, v.httpUrl].find((entry): entry is string => typeof entry === 'string' && !!entry.trim())?.trim()
+  let command: string | undefined
+  let args: string[] = Array.isArray(v.args) ? v.args.map((entry) => String(entry)) : []
+  if (typeof v.command === 'string' && v.command.trim()) command = v.command.trim()
+  else if (Array.isArray(v.command) && v.command.length) {
+    const [head, ...rest] = v.command.map((entry) => String(entry))
+    command = head
+    args = [...rest, ...args]
+  }
+  const transport: CapabilityTransport = declared.includes('sse') ? 'sse'
+    : declared.includes('http') ? 'http'
+    : command ? 'stdio' : url ? 'http' : 'stdio'
+  if (transport === 'stdio' && !command) return null
+  if (transport !== 'stdio' && !url) return null
+  const env = stringMap(v.env)
+  const headers = stringMap(v.headers ?? v.http_headers)
+  return {
+    transport,
+    ...(command && transport === 'stdio' ? { command, args } : {}),
+    ...(url && transport !== 'stdio' ? { url } : {}),
+    ...(typeof v.cwd === 'string' && v.cwd.trim() ? { cwd: v.cwd.trim() } : {}),
+    ...(env ? { env } : {}),
+    ...(headers ? { headers } : {})
+  }
+}
+
+export class McpJsonError extends Error {
+  constructor(readonly code: 'invalid-json' | 'empty' | 'invalid-entry', readonly detail?: string) {
+    super(code)
+  }
+}
+
+/**
+ * Accepts `{ "mcpServers": { name: {...} } }`, a bare `{ name: {...} }` map, a single server
+ * object with a `name` field, or Codex `[mcp_servers.x]`-style JSON (`{ "mcp_servers": {...} }`).
+ */
+export function parseMcpServersJson(text: string): McpDraft[] {
+  let parsed: unknown
+  const trimmed = text.trim().replace(/^```(?:json)?\s*/iu, '').replace(/```\s*$/u, '')
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    // Pasting the inner `"name": {...}` fragment is common: wrap it once.
+    try {
+      parsed = JSON.parse(`{${trimmed.replace(/,\s*$/u, '')}}`)
+    } catch (error) {
+      throw new McpJsonError('invalid-json', error instanceof Error ? error.message : undefined)
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new McpJsonError('invalid-json')
+  const root = parsed as Record<string, unknown>
+  const map = (root.mcpServers ?? root.mcp_servers ?? root.servers) as Record<string, unknown> | undefined
+  let entries: [string, unknown][]
+  if (map && typeof map === 'object' && !Array.isArray(map)) entries = Object.entries(map)
+  else if (typeof root.name === 'string' && (root.command || root.url)) entries = [[root.name, root]]
+  else entries = Object.entries(root)
+  const drafts: McpDraft[] = []
+  for (const [name, value] of entries) {
+    const config = normalizeMcpConfig(value)
+    if (!config) continue
+    if (!isValidMcpName(name)) throw new McpJsonError('invalid-entry', name)
+    const description = value && typeof value === 'object' && typeof (value as Record<string, unknown>).description === 'string'
+      ? String((value as Record<string, unknown>).description) : undefined
+    drafts.push({ name, config, ...(description ? { description } : {}) })
+  }
+  if (!drafts.length) throw new McpJsonError('empty')
+  return drafts
+}
+
+// ---- runtime compatibility -------------------------------------------------------------------
+
+/** A launchable MCP server resolved from the global library for one run. */
+export interface RuntimeMcpServer {
+  id: string
+  name: string
+  config: McpConfig
+  /** Paths it was discovered at (used to avoid double-loading natively loaded servers). */
+  sourcePaths: string[]
+}
+
+export type McpRuntimeChannel =
+  /** Replace the CLI's own set (Claude --strict-mcp-config, Codex mcp_servers override). */
+  | 'replace'
+  /** Add to the CLI's own set via ACP session parameters (Gemini / Kiro). */
+  | 'acp'
+  /** No non-invasive channel (Reasonix print mode, Gemini print mode). */
+  | 'none'
+
+export interface EngineMcpSupport {
+  channel: McpRuntimeChannel
+  transports: readonly CapabilityTransport[]
+}
+
+/** How each engine receives the global MCP set without touching its config files. */
+export function engineMcpSupport(kind: ProfileKind, opts: { acp?: boolean; acpHttp?: boolean; acpSse?: boolean } = {}): EngineMcpSupport {
+  switch (kind) {
+    case 'claude': return { channel: 'replace', transports: ['stdio', 'http', 'sse'] }
+    case 'codex': return { channel: 'replace', transports: ['stdio', 'http'] }
+    case 'gemini':
+    case 'kiro':
+      if (kind === 'gemini' && !opts.acp) return { channel: 'none', transports: [] }
+      return { channel: 'acp', transports: ['stdio', ...(opts.acpHttp ? ['http' as const] : []), ...(opts.acpSse ? ['sse' as const] : [])] }
+    default: return { channel: 'none', transports: [] }
+  }
+}
+
+/** Splits the enabled set into what this engine can launch and what it safely skips. */
+export function partitionMcpForEngine(servers: RuntimeMcpServer[], support: EngineMcpSupport, nativeRoots: string[] = []) {
+  const usable: RuntimeMcpServer[] = []
+  const skipped: { server: RuntimeMcpServer; reason: 'transport' | 'native' | 'channel' }[] = []
+  for (const server of servers) {
+    if (support.channel === 'none') skipped.push({ server, reason: 'channel' })
+    else if (!support.transports.includes(server.config.transport)) skipped.push({ server, reason: 'transport' })
+    // Additive channels: the CLI already loads servers from its own folder.
+    else if (support.channel === 'acp' && server.sourcePaths.some((path) => nativeRoots.some((root) => isInsidePath(path, root)))) {
+      skipped.push({ server, reason: 'native' })
+    } else usable.push(server)
+  }
+  return { usable, skipped }
+}
+
+export function isInsidePath(path: string, root: string): boolean {
+  if (!root) return false
+  const r = root.endsWith('/') ? root.slice(0, -1) : root
+  return path === r || path.startsWith(`${r}/`)
+}
+
+/** Claude `--mcp-config` JSON (all transports). */
+export function claudeMcpConfig(servers: RuntimeMcpServer[]): { mcpServers: Record<string, Record<string, unknown>> } {
+  const mcpServers: Record<string, Record<string, unknown>> = {}
+  for (const { name, config } of servers) {
+    mcpServers[name] = config.transport === 'stdio'
+      ? { type: 'stdio', command: config.command, args: config.args ?? [], ...(config.env ? { env: config.env } : {}), ...(config.cwd ? { cwd: config.cwd } : {}) }
+      : { type: config.transport, url: config.url, ...(config.headers ? { headers: config.headers } : {}) }
+  }
+  return { mcpServers }
+}
+
+/** Codex `mcp_servers` table (stdio + streamable HTTP). */
+export function codexMcpTable(servers: RuntimeMcpServer[]): Record<string, Record<string, unknown>> {
+  const table: Record<string, Record<string, unknown>> = {}
+  for (const { name, config } of servers) {
+    table[name] = config.transport === 'stdio'
+      ? { command: config.command, args: config.args ?? [], ...(config.env ? { env: config.env } : {}), ...(config.cwd ? { cwd: config.cwd } : {}) }
+      : { url: config.url, ...(config.headers ? { http_headers: config.headers } : {}) }
+  }
+  return table
+}
+
+/** TOML inline value for `codex -c key=<value>` (JSON strings are valid TOML basic strings). */
+export function tomlInline(value: unknown): string {
+  if (value === null || value === undefined) return '""'
+  if (typeof value === 'string') return JSON.stringify(value)
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (Array.isArray(value)) return `[${value.map(tomlInline).join(', ')}]`
+  const entries = Object.entries(value as Record<string, unknown>).filter(([, entry]) => entry !== undefined)
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)} = ${tomlInline(entry)}`).join(', ')}}`
+}
+
+/** ACP `mcpServers` session parameter entries. */
+export function acpMcpServers(servers: RuntimeMcpServer[]): Record<string, unknown>[] {
+  return servers.map(({ name, config }) => config.transport === 'stdio'
+    ? { name, command: config.command, args: config.args ?? [], env: Object.entries(config.env ?? {}).map(([key, value]) => ({ name: key, value })) }
+    : { type: config.transport, name, url: config.url, headers: Object.entries(config.headers ?? {}).map(([key, value]) => ({ name: key, value })) })
+}
+
+/** The internal thread history server name; global servers can never take it over. */
+export const THREAD_HISTORY_MCP_NAME = 'agentswitch'
+
+// ---- hooks --------------------------------------------------------------------------------
+
+export interface RuntimeHook {
+  id: string
+  event: string
+  matcher?: string
+  protocol: ProfileKind
+  /** Raw handler objects in the protocol's own format. */
+  handlers: Record<string, unknown>[]
+  sourcePaths: string[]
+}
+
+/** Engines whose hook format AgentSwitch can inject without touching config files. */
+const HOOK_INJECTABLE: ReadonlySet<ProfileKind> = new Set<ProfileKind>(['claude'])
+
+/** Keeps only hooks written in this engine's protocol that it can receive at launch; everything else is skipped. */
+export function compatibleHooks(kind: ProfileKind, hooks: RuntimeHook[], nativeRoots: string[] = []): RuntimeHook[] {
+  if (!HOOK_INJECTABLE.has(kind)) return []
+  return hooks.filter((hook) => hook.protocol === kind && hook.handlers.length > 0 &&
+    !hook.sourcePaths.some((path) => nativeRoots.some((root) => isInsidePath(path, root))))
+}
+
+/** Claude `--settings` payload for the compatible hooks. */
+export function claudeHookSettings(hooks: RuntimeHook[]): { hooks: Record<string, { matcher?: string; hooks: Record<string, unknown>[] }[]> } | null {
+  if (!hooks.length) return null
+  const out: Record<string, { matcher?: string; hooks: Record<string, unknown>[] }[]> = {}
+  for (const hook of hooks) (out[hook.event] ??= []).push({ ...(hook.matcher ? { matcher: hook.matcher } : {}), hooks: hook.handlers })
+  return { hooks: out }
+}
+
+// ---- composer helpers -------------------------------------------------------------------------
+
+export function countEnabled(items: readonly CapabilityItem[], kind: CapabilityKind): number {
+  return items.reduce((n, item) => n + Number(item.kind === kind && item.enabled), 0)
+}
+
+export function countKind(items: readonly CapabilityItem[], kind: CapabilityKind): number {
+  return items.reduce((n, item) => n + Number(item.kind === kind), 0)
+}
+
+/** Store categories (left nav) → capability kinds. */
+export type StoreCategory = 'all' | 'skills' | 'mcp' | 'agents' | 'context'
+export const STORE_CATEGORIES: readonly StoreCategory[] = ['all', 'skills', 'mcp', 'agents', 'context']
+
+export function categoryOf(kind: CapabilityKind): Exclude<StoreCategory, 'all'> {
+  return kind === 'skill' ? 'skills' : kind === 'mcp' ? 'mcp' : kind === 'agent' ? 'agents' : 'context'
+}
+
+export function inCategory(item: Pick<CapabilityItem, 'kind'>, category: StoreCategory): boolean {
+  return category === 'all' || categoryOf(item.kind) === category
+}

@@ -14,7 +14,11 @@ import { ComposerAddMenu, insertComposerTrigger } from '../components/ComposerAd
 import { ComposerToolbar } from '../components/ComposerToolbar'
 import { QuickSkillsButton, QuickSkillsPopover } from '../components/Extensions'
 import { FileSearchMenu } from '../components/FileSearchMenu'
-import { recordRecentCapability, useOverview, usePins, useRecentCapabilities } from '../state/extensions'
+import {
+  catalogPins, catalogToOverview, COMPOSER_INSERT_EVENT, countEnabledKind, pinKeyToId, recordGlobalRecent, requestStoreView, setCapabilityPinned,
+  useCapabilities, useGlobalRecent
+} from '../state/capabilities'
+import { ComposerMcpPanel } from '../components/ComposerMcpPanel'
 import { useFileSearch, type ComposerFileCandidate } from '../state/useFileSearch'
 import { UiModeControl } from '../components/UiModeControl'
 import { StarterScenes } from '../components/StarterScenes'
@@ -935,6 +939,16 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   }, [threadId, scheduleSnapToBottom])
 
   const [composerSeed, setComposerSeed] = useState<{ seq: number; text: string; atts: Attachment[]; quote: MessageQuote | null; append?: boolean } | null>(null)
+  // The capability store's "Use now" drops a command into the composer.
+  useEffect(() => {
+    const onInsert = (event: Event) => {
+      const text = (event as CustomEvent<string>).detail
+      if (typeof text !== 'string' || !text) return
+      setComposerSeed((prev) => ({ seq: (prev?.seq ?? 0) + 1, text: `${text} `, atts: [], quote: null, append: true }))
+    }
+    window.addEventListener(COMPOSER_INSERT_EVENT, onInsert)
+    return () => window.removeEventListener(COMPOSER_INSERT_EVENT, onInsert)
+  }, [])
   const [fileRefSeed, setFileRefSeed] = useState<FileRefSeed | null>(null)
   const [quoteSeed, setQuoteSeed] = useState<{ seq: number; quote: MessageQuote } | null>(null)
   const [rewindModal, setRewindModal] = useState<{
@@ -3490,6 +3504,12 @@ interface FileRefSeed {
   lineRange: FileLineRange | null
 }
 
+const SKILLS_PICKER_GROUPS = {
+  favorites: 'cap.composer.groupPinned',
+  project: 'cap.composer.groupProject',
+  globalAndBuiltin: 'cap.composer.groupEnabled'
+} as const
+
 function Composer({
   driver,
   driverModel,
@@ -3590,8 +3610,11 @@ function Composer({
   }, [projectDir, gitMenuAvailable])
   const fileMenuId = useId()
   const [capabilityReferences, setCapabilityReferences] = useState<ReadonlyMap<string, QuickCapabilityItem['type']>>(() => new Map())
-  const extensionsEnabled = !!driver && getProviderCapabilities(driver.kind).supportsExtensions
-  const overview = useOverview(extensionsEnabled ? driver.id : null, projectDir, (!!slash || addMenuOpen) && extensionsEnabled)
+  // Skills, agents and MCP come from the global capability library: the same set for every
+  // CLI and account (see src/main/capabilities). Nothing here depends on the active driver.
+  const capabilities = useCapabilities(projectDir, !!slash || addMenuOpen)
+  const overviewData = useMemo(() => catalogToOverview(capabilities.data), [capabilities.data])
+  const overview = { data: overviewData, loading: capabilities.loading }
   const [advancedSkills, setAdvancedSkills] = useState(false)
   const toggleAdvancedSkills = () => {
     setAdvancedSkills(!advancedSkills)
@@ -3602,8 +3625,12 @@ function Composer({
   }, [slash])
   const compactDesc = t(developer ? 'wb.compactSlashDesc' : 'mode.compact')
   const builtinSlash = useMemo(() => [makeCompactSlashItem(compactDesc)], [compactDesc])
-  const pins = usePins(driver?.kind)
-  const recentIds = useRecentCapabilities(driver?.kind)
+  const pins = useMemo(() => catalogPins(capabilities.data), [capabilities.data])
+  const recentIds = useGlobalRecent()
+  const setGlobalPin = (pinKey: string, pinned: boolean) => {
+    const id = pinKeyToId(pinKey)
+    if (id) void setCapabilityPinned(id, pinned).catch(() => toast({ kind: 'error', title: t('cap.saveFailed') }))
+  }
   const { locale: skillLocale } = useI18n()
   const slashQuery = slash?.query
   const slashCategory = slash?.mode === 'picker' ? slash.category : undefined
@@ -3618,7 +3645,7 @@ function Composer({
       const advanced = view.flat.filter((entry) => !isEverydayCapability(entry))
       return { ...view, flat: advancedSkills ? [...basic, ...advanced] : basic, advancedCount: advanced.length }
     },
-    [overview.data, builtinSlash, slashQuery, slashCategory, pins, recentIds, skillLocale, quickSkillsSimple, advancedSkills]
+    [overviewData, builtinSlash, slashQuery, slashCategory, pins, recentIds, skillLocale, quickSkillsSimple, advancedSkills]
   )
   const slashIndex = Math.min(slash?.index ?? 0, Math.max(0, (slashMenu?.flat.length ?? 0) - 1))
   const entryAtIndex = slashMenu?.flat[slashIndex]
@@ -3965,7 +3992,7 @@ function Composer({
   const insertCapability = (entry: QuickCapabilityItem) => {
     const el = ta.current
     if (!slash || !el) return
-    if (driver?.kind) recordRecentCapability(driver.kind, extensionPinKey(entry))
+    recordGlobalRecent(extensionPinKey(entry))
     const picker = slash.mode === 'picker'
     const start = picker ? el.selectionStart : slash.start
     const end = picker ? el.selectionEnd : el.selectionStart
@@ -4313,7 +4340,33 @@ function Composer({
       <div className="@container pointer-events-auto relative mx-auto flex min-h-0 w-full max-w-[var(--chat-content-max-width)] flex-1 flex-col">
         {notice}
         {queue}
-        {slash && slashMenu && (
+        {slash?.mode === 'picker' && slash.category === 'mcp' ? (
+          <AnchoredPopover anchor={composerComposite} {...composerPopoverPosition} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false}
+            className={'as-composer-skills ' + completionSize}>
+            <ComposerMcpPanel
+              projectDir={projectDir}
+              onInsert={(item) => insertCapability({
+                type: 'mcp',
+                item: { name: item.name, source: 'global', transport: item.mcp?.transport ?? 'stdio', state: item.enabled ? 'on' : 'off', command: item.mcp?.command, url: item.mcp?.url }
+              })}
+              onDismiss={dismissQuickSkills}
+              onCancel={() => {
+                dismissQuickSkills()
+                ta.current?.focus({ preventScroll: true })
+              }}
+              onManage={() => {
+                dismissQuickSkills()
+                requestStoreView('mcp')
+                openSettings('extensions')
+              }}
+              onAdd={() => {
+                dismissQuickSkills()
+                requestStoreView('mcp', { addMcp: true })
+                openSettings('extensions')
+              }}
+            />
+          </AnchoredPopover>
+        ) : slash && slashMenu && (
           <AnchoredPopover anchor={composerComposite} {...composerPopoverPosition} onClose={dismissQuickSkills} bare keepFocus manageDismissal={false}
             className={'as-composer-skills ' + completionSize}>
             <QuickSkillsPopover
@@ -4324,7 +4377,10 @@ function Composer({
               mode={slash.mode}
               query={slash.query}
               menu={slashMenu}
-              kind={extensionsEnabled ? driver?.kind : undefined}
+              kind={undefined}
+              onSetPin={setGlobalPin}
+              groupLabels={slashCategory === 'skills' ? SKILLS_PICKER_GROUPS : undefined}
+              footerLabel={slashCategory === 'skills' ? t('cap.composer.skillsFooter', { n: countEnabledKind(capabilities.data, 'skill') }) : undefined}
               pins={pins}
               loading={overview.loading}
               active={slashActive}
@@ -4338,6 +4394,7 @@ function Composer({
               }}
               onManage={() => {
                 dismissQuickSkills()
+                requestStoreView(slashCategory === 'skills' ? 'skills' : 'all')
                 openSettings('extensions')
               }}
             />
@@ -4608,7 +4665,7 @@ function Composer({
                 uiMode={uiMode}
                 hasProject={!!projectDir}
                 showSkills
-                showMcp={developer && extensionsEnabled && (!overview.data || overview.data.mcp.length > 0)}
+                showMcp={developer}
                 open={addMenuOpen}
                 onOpenChange={(nextOpen) => {
                   setAddMenuOpen(nextOpen)

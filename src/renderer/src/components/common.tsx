@@ -277,3 +277,38 @@ export function BrandMark({ size = 32 }: { size?: number }) {
     </div>
   )
 }
+
+/** Compact on/off switch (capability toggles in the store, drawer and composer panels). */
+export function Switch({ on, onChange, label, size = 'md', disabled = false }: {
+  on: boolean
+  onChange: (value: boolean) => void
+  label: string
+  size?: 'sm' | 'md'
+  disabled?: boolean
+}) {
+  const sm = size === 'sm'
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-label={label}
+      aria-checked={on}
+      title={label}
+      disabled={disabled}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        event.stopPropagation()
+        onChange(!on)
+      }}
+      className={`relative shrink-0 rounded-full transition-colors duration-[var(--motion-fast)] ease-[var(--ease-desktop)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 ${
+        sm ? 'h-[18px] w-[30px]' : 'h-[22px] w-[38px]'
+      } ${on ? 'bg-accent' : 'bg-black/[0.14] dark:bg-white/[0.18]'}`}
+    >
+      <span
+        className={`absolute top-[2px] left-[2px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.25)] transition-transform duration-[var(--motion-fast)] ease-[var(--ease-desktop)] motion-reduce:transition-none ${
+          sm ? 'size-[14px]' : 'size-[18px]'
+        } ${on ? (sm ? 'translate-x-3' : 'translate-x-4') : ''}`}
+      />
+    </button>
+  )
+}

@@ -41,8 +41,8 @@ vi.mock('../state/onboarding', () => ({}))
 vi.mock('../state/appUpdate', () => ({
   useAppUpdate: fixture.update
 }))
-vi.mock('./Extensions', () => ({
-  ExtensionsSettingsView: () => createElement('div', { 'data-extensions-view': true })
+vi.mock('./CapabilityStore', () => ({
+  CapabilityStoreView: () => createElement('div', { 'data-extensions-view': true })
 }))
 vi.mock('./ThreadTransferDialog', () => ({}))
 vi.mock('./TransferProgressModal', () => ({}))
@@ -118,11 +118,13 @@ describe('SettingsDialog', () => {
     const markup = renderDialog(tab)
     expect(markup).toMatch(/aria-current="true"/)
     const title = markup.match(/<h1[^>]*>([^<]+)<\/h1>/)?.[1]
-    expect(`<h1>${title}</h1>`).toBe(renderToStaticMarkup(createElement('h1', null, translate('en', label))))
     if (tab === 'extensions') {
+      // The capability store renders its own title bar (with the close button) in place of the sheet header.
+      expect(title).toBeUndefined()
       expect(markup).toContain('data-extensions-view="true"')
       expect(markup).not.toContain('@container/settings')
     } else {
+      expect(`<h1>${title}</h1>`).toBe(renderToStaticMarkup(createElement('h1', null, translate('en', label))))
       expect(markup).toContain(translate('en', content as MsgKey))
       expect(markup).toContain('@container/settings w-full px-7 py-5')
       expect(markup).not.toContain('max-w-[720px]')

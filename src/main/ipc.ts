@@ -61,10 +61,16 @@ import {
   updateProfile
 } from './profiles'
 import { canRevealExtFile, extOverview, listMcp, listSkills, openExtFile, prepareRuleTarget, readExtDetail, readExtFile, writeRuleFile } from './extensions'
+import {
+  getCatalog, getMcpConfig, getStoreCatalog, importFromUrl, importLocalPath, importMcpJson, installStoreEntry, mutate,
+  onCapabilitiesChanged, readCapabilityDetail, saveCapabilityContent, saveMcp, testMcp
+} from './capabilities/service'
+import { pruneRuntimeFiles } from './capabilities/runtime'
+import type { McpConfig } from '@shared/capabilities'
 import { readSettings, writeSettings } from './appSettings'
 import { CliInstallerManager } from './cliInstaller'
 import { normalizeProxyUrl } from './cliInstallProxy'
-import { t } from './i18n'
+import { i18nState, t } from './i18n'
 import { LOCALES, type Locale } from '@shared/i18n'
 import { cancelExtensionTranslation, startExtensionTranslation } from './extensionTranslator'
 import { secrets } from './secrets'
@@ -1398,10 +1404,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   ipcMain.handle(IPC.extOverview, (_e, id: unknown, cwd: unknown, refresh: unknown, locale: unknown) =>
     extOverview(assertId(id), cwdArg(cwd), refresh === true, localeArg(locale)))
   ipcMain.handle(IPC.extTranslateDescriptions, (_e, request: unknown) => {
-    if (!request || typeof request !== 'object' || !('profileId' in request)) throw new Error('bad request')
+    if (!request || typeof request !== 'object') throw new Error('bad request')
     const cwd = 'cwd' in request ? cwdArg(request.cwd) : null
     const locale = 'locale' in request ? localeArg(request.locale) : undefined
-    return startExtensionTranslation({ profileId: assertId(request.profileId), cwd, locale }, (event) => {
+    const profileId = 'profileId' in request && request.profileId !== undefined ? assertId(request.profileId) : undefined
+    return startExtensionTranslation({ ...(profileId ? { profileId } : {}), cwd, locale }, (event) => {
       for (const win of BrowserWindow.getAllWindows()) {
         if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(IPC.extTranslateProgress, event)
       }
@@ -1448,6 +1455,75 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     const cur = readSettings().skillPins
     writeSettings({ skillPins: { ...(cur && typeof cur === 'object' ? cur : {}), [k]: list } })
   })
+
+  // ---- global capability library (shared by every CLI and account) -----------------------------
+  const capId = (id: unknown): string => {
+    if (typeof id !== 'string' || !id || id.length > 400) throw new Error('bad id')
+    return id
+  }
+  const broadcastCapabilities = () => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(IPC.capChanged)
+    }
+  }
+  onCapabilitiesChanged(broadcastCapabilities)
+  pruneRuntimeFiles()
+  ipcMain.handle(IPC.capCatalog, (_e, cwd: unknown, refresh: unknown, locale: unknown) =>
+    getCatalog(cwdArg(cwd), localeArg(locale) ?? i18nState().locale, refresh === true))
+  ipcMain.handle(IPC.capMutate, (_e, mutation: unknown) => {
+    if (!mutation || typeof mutation !== 'object') throw new Error('bad mutation')
+    const m = mutation as Record<string, unknown>
+    if (m.op === 'unhide-all') return mutate({ op: 'unhide-all' })
+    const id = capId(m.id)
+    if (m.op === 'enable') return mutate({ op: 'enable', id, enabled: m.enabled === true })
+    if (m.op === 'pin') return mutate({ op: 'pin', id, pinned: m.pinned === true })
+    if (m.op === 'hide') return mutate({ op: 'hide', id })
+    if (m.op === 'remove') return mutate({ op: 'remove', id })
+    throw new Error('bad mutation')
+  })
+  ipcMain.handle(IPC.capSaveMcp, (_e, draft: unknown) => {
+    if (!draft || typeof draft !== 'object') throw new Error('bad draft')
+    const d = draft as Record<string, unknown>
+    if (typeof d.name !== 'string' || !d.config || typeof d.config !== 'object') throw new Error('bad draft')
+    return saveMcp({
+      name: d.name, config: d.config as McpConfig,
+      ...(typeof d.description === 'string' ? { description: d.description } : {}),
+      ...(typeof d.id === 'string' ? { id: d.id } : {})
+    })
+  })
+  ipcMain.handle(IPC.capImportMcpJson, (_e, text: unknown) => {
+    if (typeof text !== 'string' || text.length > 256 * 1024) throw new Error('bad json')
+    return importMcpJson(text)
+  })
+  ipcMain.handle(IPC.capGetMcpConfig, (_e, id: unknown, cwd: unknown) => getMcpConfig(capId(id), cwdArg(cwd)))
+  ipcMain.handle(IPC.capSaveContent, (_e, id: unknown, content: unknown) => {
+    if (typeof content !== 'string') throw new Error('bad content')
+    return saveCapabilityContent(capId(id), content)
+  })
+  ipcMain.handle(IPC.capImportPick, async (_e, kind: unknown) => {
+    const w = getWindow()
+    const opts: Electron.OpenDialogOptions = {
+      title: t('main.choose'), buttonLabel: t('main.choose'),
+      properties: kind === 'folder' ? ['openDirectory', 'showHiddenFiles'] : ['openFile', 'showHiddenFiles'],
+      ...(kind === 'folder' ? {} : { filters: [{ name: 'Markdown / JSON', extensions: ['md', 'json'] }] }),
+      defaultPath: realHome
+    }
+    const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts)
+    if (r.canceled || !r.filePaths[0]) return []
+    return importLocalPath(r.filePaths[0])
+  })
+  ipcMain.handle(IPC.capImportUrl, (_e, url: unknown) => {
+    if (typeof url !== 'string' || url.length > 2048) throw new Error('bad url')
+    return importFromUrl(url)
+  })
+  ipcMain.handle(IPC.capStore, (_e, cwd: unknown, locale: unknown) => getStoreCatalog(cwdArg(cwd), localeArg(locale) ?? i18nState().locale))
+  ipcMain.handle(IPC.capInstall, (_e, entryId: unknown, values: unknown) => {
+    const vals = values && typeof values === 'object' ? Object.fromEntries(Object.entries(values as Record<string, unknown>)
+      .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && /^[A-Z0-9_]{1,64}$/u.test(entry[0]))) : {}
+    return installStoreEntry(capId(entryId), vals)
+  })
+  ipcMain.handle(IPC.capDetail, (_e, id: unknown) => readCapabilityDetail(capId(id)))
+  ipcMain.handle(IPC.capTestMcp, (_e, id: unknown, cwd: unknown) => testMcp(capId(id), cwdArg(cwd)))
 
   // ---- onboarding ------------------------------------------------------------------------
   ipcMain.handle(IPC.onboardingGet, (): OnboardingState => ({ completed: readSettings().onboardingCompleted === true, firstRun }))

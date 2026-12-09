@@ -27,7 +27,8 @@ import type {
   RuleScope,
   RuleTarget,
   SkillItem,
-  SkillList
+  SkillList,
+  ProfileKind
 } from '@shared/types'
 import { getProviderCapabilities } from '@shared/providerCapabilities'
 import { expandHome, getConfig, resolveProfileDir } from './profiles'
@@ -721,7 +722,7 @@ export function commandSummary(cmd: string): string {
   return r.length > 60 ? r.slice(0, 59) + '…' : r
 }
 
-function handlerSummary(h: any): { type: string; summary: string } {
+export function handlerSummary(h: any): { type: string; summary: string } {
   const type = String(h?.type ?? (h?.command ? 'command' : 'unknown'))
   if (type === 'mcp_tool') return { type, summary: [h.server, h.tool].filter(Boolean).join(' · ') || 'mcp_tool' }
   if (type === 'http' || h?.url) return { type, summary: String(h.url ?? '').replace(/^(https?:\/\/[^/?#]+).*$/, '$1') }
@@ -1372,6 +1373,14 @@ function scan(id: ProfileId, cwd: string | null, refresh: boolean): { scan: Scan
     result = emptyScan(cfg.kind === 'gemini' ? join(dir, '.gemini') : dir)
     ctx.errors++
   }
+  annotatePacks(result, cwd)
+  const entry = { at: Date.now(), scan: result, errors: ctx.errors }
+  if (cache.size >= 32 && !cache.has(key)) cache.delete(cache.keys().next().value!)
+  cache.set(key, entry)
+  return entry
+}
+
+function annotatePacks(result: Scan, cwd: string | null): void {
   const chain = projectChain(cwd)
   const root = chain.at(-1)
   const globalLocks = lockIndex(realHome, ['.agents/.skill-lock.json'])
@@ -1381,11 +1390,41 @@ function scan(id: ProfileId, cwd: string | null, refresh: boolean): { scan: Scan
     const locked = locks?.size && item.path ? locks.get(realKey(item.path)) : undefined
     Object.assign(item, inferExtPack(item, root, locked))
   }
-  const entry = { at: Date.now(), scan: result, errors: ctx.errors }
-  if (cache.size >= 32 && !cache.has(key)) cache.delete(cache.keys().next().value!)
-  cache.set(key, entry)
-  return entry
 }
+
+export type CliScan = Scan
+export type ScannedSkill = Scanned<SkillItem>
+export type ScannedAgent = Scanned<AgentItem>
+
+/**
+ * Read-only scan of one CLI config folder (`gemini`: the HOME that holds `.gemini`). Used by the
+ * global capability library, which reads every local CLI folder and never writes to any of them.
+ */
+export function scanCliHome(kind: ProfileKind, dir: string, cwd: string | null): { scan: Scan; errors: number } {
+  const ctx: Ctx = { errors: 0 }
+  let result: Scan
+  try {
+    result = kind === 'claude' ? scanClaude(dir, cwd, ctx)
+      : kind === 'codex' ? scanCodex(dir, cwd, ctx)
+      : kind === 'gemini' ? scanAgy(dir, cwd, ctx)
+      : kind === 'kiro' ? scanKiro(dir, cwd, ctx)
+      : kind === 'reasonix' ? scanReasonix(dir, cwd, ctx)
+      : emptyScan(dir)
+  } catch (e) {
+    console.warn('[extensions] scan failed', e)
+    result = emptyScan(dir)
+    ctx.errors++
+  }
+  annotatePacks(result, cwd)
+  return { scan: result, errors: ctx.errors }
+}
+
+/** Registers a file the capability library listed so the renderer may preview / reveal / open it. */
+export function allowCapabilityFile(path: string): void {
+  allow(path, true)
+}
+
+export { descriptionLocalizer, projectChain, tilde }
 
 function tilde(p: string): string {
   return p === realHome ? '~' : p.startsWith(realHome + '/') ? '~' + p.slice(realHome.length) : p
