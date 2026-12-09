@@ -6,49 +6,14 @@ import type { ThreadWorktree } from '@shared/chat'
 import type { PullRequest, PullRequestAction, PullRequestActionValue, PullRequestPreview } from '@shared/types'
 import { GitHubError, githubCli, withPullRequestBody } from './githubCli'
 import { git, gitWorktree, isInside, redactGitSecrets } from './gitOps'
+import { parseGitHubRemote, parseStoredPullRequest, sameRepo, validBranch, validHost, validPart, validPullUrl, type Repository } from './pullRequestParse'
 import { discardThreadWorktree, readThreadWorktree, threadWorktreeForPullRequest } from './threadWorktree'
 
-type Repository = Pick<PullRequest, 'host' | 'owner' | 'repo'>
+export { parseGitHubRemote, parseStoredPullRequest } from './pullRequestParse'
+
 type Remote = Repository & { name: string; url: string }
 type LivePullRequest = PullRequest & { headOid: string }
 type RunGit = (args: string[]) => Promise<string>
-
-const branchPattern = /^(?![-/])(?!.*(?:\.\.|@\{|\/\/|\/$|\.$|(?:^|\/)\.|\.lock(?:\/|$)))[^\s\x00-\x20\x7f~^:?*\[\\]{1,240}$/u
-const validBranch = (value: unknown): value is string => typeof value === 'string' && value !== '@' && branchPattern.test(value)
-const validPart = (value: unknown): value is string => typeof value === 'string' && /^[a-z\d_.-]{1,100}$/i.test(value) && value !== '.' && value !== '..'
-const validHost = (value: unknown): value is string => typeof value === 'string' && value.length < 254 &&
-  /^[a-z\d](?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]*[a-z\d])?)+$/i.test(value)
-
-export function parseGitHubRemote(raw: string): Repository | null {
-  if (/[\x00-\x20\x7f\\%?#]/.test(raw)) return null
-  const scp = /^git@([^:/]+):([^/]+)\/([^/]+)$/.exec(raw)
-  const uri = /^(?:https:\/\/(?:[^/@]+@)?|ssh:\/\/git@)([^/:]+)(?::(\d{1,5}))?\/([^/]+)\/([^/]+)\/?$/.exec(raw)
-  if (uri?.[2] && (Number(uri[2]) > 65535 || Number(uri[2]) < 1 || (raw.startsWith('https:') && uri[2] !== '443'))) return null
-  const match = scp ?? (uri && [uri[0], uri[1], uri[3], uri[4]])
-  if (!match) return null
-  const [, host, owner, path] = match
-  const repo = path.replace(/\.git$/i, '')
-  return validHost(host) && validPart(owner) && validPart(repo) ? { host: host.toLowerCase(), owner, repo } : null
-}
-
-function sameRepo(a: Repository, b: Repository) {
-  return a.host === b.host && a.owner.toLowerCase() === b.owner.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase()
-}
-
-function validPullUrl(url: unknown, repo: Repository, number: number): url is string {
-  if (typeof url !== 'string' || url.length > 1024) return false
-  return url.toLowerCase() === `https://${repo.host}/${repo.owner}/${repo.repo}/pull/${number}`.toLowerCase()
-}
-
-export function parseStoredPullRequest(raw: unknown): PullRequest | undefined {
-  if (!raw || typeof raw !== 'object') return undefined
-  const { host, owner, repo, number, url, headBranch, baseBranch, state, isDraft } = raw as Partial<PullRequest>
-  if (!validHost(host) || !validPart(owner) || !validPart(repo) || typeof number !== 'number' ||
-      !Number.isSafeInteger(number) || number <= 0 || !validPullUrl(url, { host, owner, repo }, number) ||
-      !validBranch(headBranch) || !validBranch(baseBranch) || headBranch === baseBranch ||
-      (state !== 'open' && state !== 'merged' && state !== 'closed') || typeof isDraft !== 'boolean') return undefined
-  return { host: host.toLowerCase(), owner, repo, number, url, headBranch, baseBranch, state, isDraft }
-}
 
 type Context = { repo: string; cwd: string; path: string; branch: string; baseRef?: string; run: RunGit; commit?: (title: string) => Promise<boolean>; remote: Remote }
 export type PullRequestThread = { id: string; projectDir: string; title: string; worktree?: ThreadWorktree; pullRequest?: PullRequest }

@@ -8,7 +8,7 @@ import { isAutoApprove } from './autoApprove'
 import { isAbsolute, join } from 'node:path'
 import { storedThread, type ChatChanges, type ChatIndex, type ChatSaveResult, type ChatSearchHit, type ChatSearchRequest, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread, type ThreadWorktree } from '@shared/chat'
 import { sanitizeReviewNotes } from '@shared/reviewNotes'
-import { parseStoredPullRequest } from './pullRequest'
+import { parseStoredPullRequest } from './pullRequestParse'
 
 const INDEX = 'index.json'
 const BACKUP = 'legacy-localstorage-backup.json'
