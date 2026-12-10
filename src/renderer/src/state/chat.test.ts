@@ -38,6 +38,7 @@ const api = {
   worktreeNameBranch: vi.fn()
 }
 const stat = vi.fn()
+const buildRelay = vi.fn()
 let chat: typeof import('./chat')
 const emit = (event: ChatEvent) => api.onEvent.mock.calls[0][0](event)
 const sent = () => api.send.mock.calls.map(([request]) => request.text)
@@ -66,7 +67,7 @@ beforeEach(() => {
   api.save.mockResolvedValue({ ok: true, revision: 1 })
   api.flush.mockReturnValue(true)
   api.onFlushRequest.mockReturnValue(() => {})
-  vi.stubGlobal('window', { addEventListener: vi.fn(), agentswitch: { chat: api, history: { stat } } })
+  vi.stubGlobal('window', { addEventListener: vi.fn(), agentswitch: { chat: api, history: { stat }, relay: { buildThread: buildRelay } } })
   vi.stubGlobal('localStorage', { getItem: () => null })
 })
 
@@ -1053,4 +1054,63 @@ describe('save failure reporting', () => {
     expect(chat.normalizeSaveResult(false)).toMatchObject({ ok: false, code: 'UNKNOWN' })
     expect(chat.normalizeSaveResult({ ok: false, code: 'ENOSPC', message: 'no space' })).toEqual({ ok: false, code: 'ENOSPC', message: 'no space' })
   })
+})
+
+it('prepares a local handoff and attaches it to the next user message without sending an AI handoff turn', async () => {
+  await open()
+  const relay = { packetPath: '.agentswitch/handoffs/relay-example.json', summary: 'Example' }
+  buildRelay.mockResolvedValue({ path: '/fixture/.agentswitch/handoffs/relay-example.md', ref: relay })
+  await chat.exportHandoff(fixture.id, input.driver, true, 'context-doctor')
+  expect(buildRelay).toHaveBeenCalledWith(fixture.id, { profileId: input.driver.profileId, model: input.driver.model }, 'context-doctor')
+  expect(api.send).not.toHaveBeenCalled()
+  // The pending handoff is exercised through the chat's regular send API.
+  await chat.flushChatsForExport()
+  const writes = api.save.mock.calls.flatMap(([, , changes]) => changes.upserts)
+  const generated = writes.find((thread) => thread.id !== fixture.id && thread.handoff?.relay)
+  expect(generated?.handoff?.relay).toEqual(relay)
+  await send('Continue', generated!.id)
+  expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ mode: 'chat', handoffDoc: '/fixture/.agentswitch/handoffs/relay-example.md' }))
+  await chat.flushChatsForExport()
+  const saved = api.save.mock.calls.flatMap(([, , changes]) => (changes.patches ?? [])).flatMap((patch) => patch.messages ?? [])
+  expect(saved).toContainEqual(expect.objectContaining({ role: 'user', relay }))
+})
+
+it('chains Context Doctor actions into a local context-doctor relay without any model call', async () => {
+  await open()
+  const relay = { packetPath: '.agentswitch/handoffs/relay-doctor.json', summary: 'Doctor' }
+  buildRelay.mockResolvedValue({ path: '/fixture/.agentswitch/handoffs/relay-doctor.md', ref: relay })
+
+  // trim-tool-logs: refuses without a bound session, then compacts the same thread and attaches the relay to it.
+  api.compactSessions.mockResolvedValueOnce(false)
+  await expect(chat.applyContextRelay(fixture.id, input.driver, true, 'reply', 4)).resolves.toBe(false)
+  expect(buildRelay).not.toHaveBeenCalled()
+  api.compactSessions.mockResolvedValueOnce(true)
+  await expect(chat.applyContextRelay(fixture.id, input.driver, true, 'reply', 4)).resolves.toBe(true)
+  expect(api.compactSessions).toHaveBeenLastCalledWith(fixture.id, [input.driver.profileId])
+  expect(buildRelay).toHaveBeenLastCalledWith(fixture.id, { profileId: input.driver.profileId, model: input.driver.model }, 'context-doctor')
+  expect(chat.getThread(fixture.id)?.handoff).toMatchObject({ path: '/fixture/.agentswitch/handoffs/relay-doctor.md', relay })
+
+  // relay-new-thread: no compaction, a fresh chat carries the relay instead.
+  const compactions = api.compactSessions.mock.calls.length
+  await expect(chat.applyContextRelay(fixture.id, input.driver, false, 'reply', 4)).resolves.toBe(true)
+  expect(api.compactSessions.mock.calls.length).toBe(compactions)
+  await chat.flushChatsForExport()
+  const fresh = api.save.mock.calls.flatMap(([, , changes]) => changes.upserts).find((thread) => thread.id !== fixture.id && thread.handoff?.relay)
+  expect(fresh?.handoff?.relay).toEqual(relay)
+  expect(api.send).not.toHaveBeenCalled()
+})
+
+it('opens a routine chat in the background and sends its prompt under the scheduler turn', async () => {
+  await open()
+  const driver = { profileId: 'test', kind: 'claude' as const, name: 'Test', model: 'test-model' }
+  const req = { requestId: 'r1', threadId: 'routine-thread', turnId: 'routine-turn', projectDir: '/tmp/project', title: 'Routine · Nightly', prompt: 'Run checks', driver }
+  expect(chat.launchRoutineThread(req)).toBe(true)
+  expect(chat.getThread('routine-thread')).toMatchObject({ title: 'Routine · Nightly', titleLocked: true, activeTurn: 'routine-turn' })
+  expect(chat.getThread(fixture.id)).toBeDefined()
+  await Promise.resolve()
+  expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({
+    threadId: 'routine-thread', turnId: 'routine-turn', text: 'Run checks', projectDir: '/tmp/project', driver: { profileId: 'test', model: 'test-model' }
+  }))
+  // The same routine run never opens a second chat.
+  expect(chat.launchRoutineThread(req)).toBe(false)
 })

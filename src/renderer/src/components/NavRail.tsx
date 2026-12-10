@@ -1,3 +1,4 @@
+import { openSessionVault } from './SessionVault'
 import { usePopoverLayer } from './common'
 import { memo, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -1097,6 +1098,7 @@ const ThreadRow = memo(function ThreadRow({
           {developer && (
             <>
               <MenuSep />
+              <MenuItem onClick={() => openSessionVault(th.id)}>{t('vault.title')}</MenuItem>
               <MenuItem onClick={() => onNewHere(th.projectDir ?? null)}>{th.projectDir ? t('nav.newInProject', { name: baseName(th.projectDir) }) : t('nav.newNoProject')}</MenuItem>
               {th.projectDir && (
                 <>

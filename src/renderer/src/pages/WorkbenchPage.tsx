@@ -1,3 +1,9 @@
+import type { DoctorAction } from '@shared/contextDoctor'
+import { ContextDoctorPopover, showContextCost, useContextDiagnosis } from '../components/ContextDoctor'
+import { RelayCard } from '../components/RelayCard'
+import type { RelayReason } from '@shared/relay'
+import { SentinelNotice, SentinelVerification } from '../components/RoutineSentinel'
+import { VaultBanner } from '../components/SessionVault'
 import { PrChecksBadge } from '../components/PrChecksBadge'
 import { isPermissionModeSupported, resolvePermissionMode } from '@shared/providerCapabilities'
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, type SetStateAction } from 'react'
@@ -23,6 +29,7 @@ import { ComposerSkillsPanel } from '../components/ComposerSkillsPanel'
 import { useFileSearch, type ComposerFileCandidate } from '../state/useFileSearch'
 import { UiModeControl } from '../components/UiModeControl'
 import { StarterScenes } from '../components/StarterScenes'
+import { ProjectContinuityCard } from '../components/ProjectContinuity'
 import { ZeroAccountWizard } from '../components/ZeroAccountWizard'
 import { fillStarterPrompt, shouldShowZeroAccountWizard } from '../lib/starterCards'
 import { getModeCopyKey, getSimpleEngineNameKey, getUiModeVisibility } from '../lib/uiMode'
@@ -111,9 +118,12 @@ import {
   continueInNewThread,
   continueQueuedMessages,
   compactContext,
+  applyContextRelay,
+  dismissContextCost,
   dismissInterruptedTurn,
   editQueuedMessage,
   exportHandoff,
+  getThread,
   isThreadBusy,
   leaveThreadWorktree,
   lastSpeaker,
@@ -122,6 +132,7 @@ import {
   rebindThreadProject,
   removeQueuedMessage,
   rewindThread,
+  selectThread,
   skipHandoff,
   threadMessages,
   onExternalSync,
@@ -272,7 +283,7 @@ function DebugTerminalButton() {
 export const WorkbenchPage = memo(function WorkbenchPage() {
   const { byId, profiles, info, loaded } = useAppData()
   const { sidebarOpen, trafficLightOwner, editorLayout: layout } = useAppLayout()
-  const { confirm, toast, navigate, setSidebarOpen, toggleSidebar, setEditorLayout, setEditorMaximized, setWorkspaceEditorOpen } = useAppActions()
+  const { confirm, toast, navigate, openSettings, setSidebarOpen, toggleSidebar, setEditorLayout, setEditorMaximized, setWorkspaceEditorOpen } = useAppActions()
   const settings = useSettings()
   const { uiMode, showGitTools } = settings
   const visibility = getUiModeVisibility(uiMode, settings)
@@ -751,11 +762,13 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       handoffTo: ref(driverP, driverModel)
     })
   }
-  const doExport = async (toNewThread = false) => {
+  const doExport = async (toNewThread = false, reason: RelayReason = 'manual') => {
     if (!thread || !driverP) return
     setExporting(true)
     try {
-      await exportHandoff(thread.id, ref(driverP, driverModel), toNewThread)
+      await exportHandoff(thread.id, ref(driverP, driverModel), toNewThread, reason)
+    } catch {
+      toast({ kind: 'error', title: t('relay.exportFailed') })
     } finally {
       setExporting(false)
     }
@@ -819,9 +832,13 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
         now: coldCandidate ? Math.max(now, Date.now()) : undefined
       })
     : null
-  const contextCold = contextNotice === 'cold'
-  const contextLong = contextNotice === 'long'
-  const contextCostly = contextNotice === 'costly'
+  const doctor = useContextDiagnosis(thread && !thread.preview && thread.messageCount === undefined ? thread.id : null,
+    `${driverP?.id ?? ''}:${contextStats.lastId}:${contextStats.lastEndedAt}:${contextStats.userTurns}:${workDir}`, isThreadBusy(thread))
+  const { diagnosis } = doctor
+  const contextCostly = canShowContextNotice && showContextCost(diagnosis, contextNotice === 'costly', uiMode === 'simple',
+    thread.contextCostDismissed, contextStats.lastId, contextStats.userTurns)
+  const contextCold = !contextCostly && contextNotice === 'cold'
+  const contextLong = !contextCostly && contextNotice === 'long'
   const dismissWarn = () => {
     if (!thread) return
     setCtxDismissed((prev) => ({
@@ -838,10 +855,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   }
   const dismissCost = () => {
     if (!thread) return
-    setCtxDismissed((prev) => ({
-      ...(prev?.threadId === thread.id ? prev : { threadId: thread.id }),
-      cost: { messageId: contextStats.lastId, userTurns: contextStats.userTurns }
-    }))
+    dismissContextCost(thread.id, contextStats.lastId, contextStats.userTurns)
   }
   const [compacting, setCompacting] = useState(false)
   const canCompact = !!thread && !!driverP && !isThreadBusy(thread) && !thread.pause && contextStats.hasActiveSession
@@ -865,6 +879,35 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       setCompacting(false)
     }
   }, [thread, driverP, contextStats.hasActiveSession, contextStats.lastId, contextStats.userTurns, compacting, toast])
+  const [doctorApplying, setDoctorApplying] = useState(false)
+  const runDoctorAction = async (action: DoctorAction) => {
+    if (!thread || !driverP || isThreadBusy(thread) || thread.pause || doctorApplying) return
+    if (action.type === 'manage-mcp') {
+      requestStoreView('mcp')
+      openSettings('extensions')
+      return
+    }
+    if (action.type === 'switch-account') {
+      const profile = byId(action.targetProfileId)
+      if (isReady(profile) && profile?.status === 'idle') setDriver(action.targetProfileId, null)
+      else toast({ kind: 'warn', title: t('doctor.failed') })
+      return
+    }
+    if (action.type === 'trim-tool-logs' && !canCompact) return
+    setDoctorApplying(true)
+    try {
+      const applied = await applyContextRelay(thread.id, ref(driverP, driverModel),
+        action.type === 'trim-tool-logs', contextStats.lastId, contextStats.userTurns)
+      if (!applied) toast({ kind: 'warn', title: t('doctor.failed') })
+    } catch {
+      toast({ kind: 'warn', title: t('doctor.failed') })
+    } finally {
+      setDoctorApplying(false)
+    }
+  }
+  const doctorCause = diagnosis?.causes[0]?.simpleLabel
+  // The banner promises a lighter continuation, so only the relay actions may back its button.
+  const doctorAction = diagnosis?.actions.find((action) => action.type === 'relay-new-thread' || action.type === 'trim-tool-logs')
   const ctxHandoffSrc = srcP && isReady(srcP) ? srcP : driverP && isReady(driverP) ? driverP : null
   const startHandoffToNew = () => {
     if (!thread || !driverP || !ctxHandoffSrc) return
@@ -964,6 +1007,25 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const [pullRequestLogin, setPullRequestLogin] = useState<string | null>(null)
 
   const ref = (p: ProfileState, model: string | null): AgentRef => ({ profileId: p.id, name: p.name, kind: p.kind, model: effectiveModel(model, p) })
+  /** 项目续接概览: reopen the thread, or start a clean chat from a fresh local hand-off of it. */
+  const continueProject = async (next: { threadId: string; action: 'resume-thread' | 'continue-with-relay' }) => {
+    const target = getThread(next.threadId)
+    if (!target) return
+    if (next.action === 'resume-thread') {
+      selectThread(next.threadId)
+      return
+    }
+    const profile = (target.driver.profileId ? byId(target.driver.profileId) : undefined) ?? driverP
+    if (!profile || !isReady(profile)) {
+      selectThread(next.threadId)
+      return
+    }
+    try {
+      await exportHandoff(next.threadId, ref(profile, target.driver.profileId === profile.id ? target.driver.model : null), true, 'manual')
+    } catch {
+      toast({ kind: 'warn', title: t('doctor.failed') })
+    }
+  }
   const confirmExternalBusy = () => confirm({ title: t('wb.extBusyTitle'), message: t('wb.extBusyDesc'), confirmLabel: t('wb.extBusySend') })
 
   const onSend = (text: string, attachments: Attachment[], quote: MessageQuote | null, planFirst = false, withReviewNotes = false) => {
@@ -1223,6 +1285,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
         </header>
 
         <div className="@container/chat-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {thread && !thread.preview && <SentinelNotice key={thread.id} id={thread.id} simple={!developer} />}
+          {!developer && thread && !thread.preview && <VaultBanner key={thread.id} id={thread.id} busy={!!(thread.activeTurn || thread.pause)} />}
 
         <div className="relative flex min-h-0 flex-1 flex-col">
           <TurnNavigator
@@ -1329,7 +1393,11 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
             {thread?.messageCount !== undefined ? (
               <div className="py-6 text-center text-[12px] text-ink-3" role="status">{t('chat.loading')}</div>
             ) : messages.length === 0 ? (
-              showWizard ? <ZeroAccountWizard /> : loaded && (
+              showWizard ? <ZeroAccountWizard /> : loaded && (<>
+                {ctx.projectDir && !thread?.preview && (
+                  <ProjectContinuityCard projectDir={ctx.projectDir} developer={developer} onContinue={continueProject}
+                    notify={(title, kind = 'success') => toast({ kind, title })} />
+                )}
                 <StarterScenes mode={uiMode} profiles={sorted} driverId={driverP?.id ?? null}
                   onPick={(prompt, leadId) => {
                     if (leadId && leadId !== driverP?.id) setDriver(leadId, null)
@@ -1338,7 +1406,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                     }))
                   }}
                   onConnect={() => navigate('engines')} />
-              )
+              </>)
             ) : (
               <div className="space-y-6">
                 {firstVisible > 0 && (
@@ -1363,6 +1431,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                             data-turn-anchor={m.kind !== 'handoff' ? m.id : undefined}
                             className={`scroll-mt-4 ${flashingAnchorId === m.id ? 'turn-jump-flash' : ''} ${flashingMessageId === m.id ? 'search-hit-flash' : ''}`}
                           >
+                            {thread && m.relay && <RelayCard threadId={thread.id} messageId={m.id} reference={m.relay}
+                              cwd={thread.projectDir} simple={!developer} profile={byId} />}
                             <UserBubble
                               msg={m}
                               fileExists={fileExists}
@@ -1416,6 +1486,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                             threadBusy={checkpoint ? threadBusy : false}
                             onCheckpointChange={checkpoint ? onCheckpointChange : undefined}
                           />
+                          {thread && m.relay && <RelayCard threadId={thread.id} messageId={m.id} reference={m.relay}
+                            cwd={thread.workdir ?? thread.projectDir} simple={!developer} profile={byId} />}
                         </div>
                       )
                     })
@@ -1467,6 +1539,9 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
           contextTokens={contextStats.hasActiveSession ? contextStats.lastTokens : 0}
           contextWindow={contextStats.window}
           onCompact={startCompact}
+          doctor={thread && !thread.preview ? doctor : null}
+          doctorBusy={doctorApplying || !!thread?.pause}
+          onDoctorAction={runDoctorAction}
           notice={
             <>
                 {!thread?.pause && (handoffNeeded || handoffReady) && driverP && (
@@ -1496,13 +1571,12 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                           {handoffFailed && <span className="block text-[12px] text-warn">{t('wb.handoffFailed', { name: srcP?.name ?? t('wb.origAccount'), suffix: thread!.handoffFailed!.error === 'rate_limited' ? t('wb.rateLimitedSuffix') : '' })}</span>}
                           {!srcOk && !handoffFailed && <span className="block text-[12px] text-warn">{t('wb.srcUnavailable', { name: srcP?.name ?? t('wb.origAccount') })}</span>}
                         </span>
-                        {srcOk && !handoffFailed ? (
-                          <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startHandoff}>
-                            {t('wb.letHandoff', { name: srcP!.name })}
-                          </button>
-                        ) : (
-                          <button disabled={exporting} className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={() => void doExport(false)}>
-                            {exporting ? t('wb.exporting') : t('wb.exportHandoff')}
+                        <button disabled={exporting} className="h-7 shrink-0 whitespace-nowrap rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={() => void doExport(false)}>
+                          {exporting ? t('wb.exporting') : t('relay.prepare')}
+                        </button>
+                        {srcOk && !handoffFailed && srcP && (
+                          <button className="h-7 shrink-0 whitespace-nowrap rounded-full px-3 font-medium text-ink-2 hover:bg-fill" onClick={startHandoff} title={t('relay.aiHint', { name: srcP.name })}>
+                            {t('relay.ai')}
                           </button>
                         )}
                         <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05]" onClick={() => skipHandoff(thread!.id, driverP.id)}>
@@ -1515,6 +1589,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                 {contextLong && thread && driverP && (
                   <div className="mb-2">
                     <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-wrap items-center gap-2.5 rounded-xl border border-editor-hairline bg-elevated px-4 py-2.5 text-[13px] text-ink shadow-[0_8px_24px_rgba(0,0,0,0.08)]">
+                      {/* Sentence on its own row so the action row never squeezes it into a narrow column. */}
+                      <div className="flex min-w-0 basis-full items-start gap-2.5">
                       <button
                         onClick={dismissWarn}
                         className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
@@ -1523,7 +1599,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                       >
                         <IconX size={14} />
                       </button>
-                      <span className="min-w-40 flex-1" title={developer ? undefined : `${fmtTokens(contextStats.lastTokens)} / ${fmtTokens(contextStats.window)} tokens`}>
+                      <span className="min-w-0 flex-1 pt-0.5 tabular-nums" title={developer ? undefined : `${fmtTokens(contextStats.lastTokens)} / ${fmtTokens(contextStats.window)} tokens`}>
                         {developer ? t('wb.ctxLongTokens', {
                           name: driverP.name,
                           tokens: fmtTokens(contextStats.lastTokens),
@@ -1536,25 +1612,25 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                           </span>
                         )}
                       </span>
-                      {ctxHandoffSrc && !handoffFailed ? (
-                        <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startHandoffToNew}>
-                          {t('wb.ctxHandoffNew', { name: ctxHandoffSrc.name })}
-                        </button>
-                      ) : (
-                        <button disabled={exporting} className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={() => void doExport(true)}>
-                          {exporting ? t('wb.exporting') : t('wb.ctxExportNew')}
+                      </div>
+                      <button disabled={exporting} className="h-7 shrink-0 whitespace-nowrap rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-60" onClick={() => void doExport(true)}>
+                        {exporting ? t('wb.exporting') : t('relay.quick')}
+                      </button>
+                      {ctxHandoffSrc && !handoffFailed && (
+                        <button className="h-7 shrink-0 whitespace-nowrap rounded-full px-3 font-medium text-ink-2 hover:bg-fill" onClick={startHandoffToNew} title={t('relay.aiHint', { name: ctxHandoffSrc.name })}>
+                          {t('relay.ai')}
                         </button>
                       )}
-                      <button className="h-7 shrink-0 rounded-full border border-accent/30 px-3 font-medium text-accent hover:bg-accent/10" onClick={startCompact} title={`${t('wb.ctxCompactHint')} · ${fmtTokens(contextStats.lastTokens)} / ${fmtTokens(contextStats.window)}`}>
+                      <button className="h-7 shrink-0 whitespace-nowrap rounded-full border border-accent/30 px-3 font-medium text-accent hover:bg-accent/10" onClick={startCompact} title={`${t('wb.ctxCompactHint')} · ${fmtTokens(contextStats.lastTokens)} / ${fmtTokens(contextStats.window)}`}>
                         {t(getModeCopyKey(uiMode, 'compact'))}
                       </button>
-                      <button className="h-7 shrink-0 rounded-full border border-accent/30 px-3 font-medium text-accent hover:bg-accent/10" onClick={startWithHistory}>
+                      <button className="h-7 shrink-0 whitespace-nowrap rounded-full border border-accent/30 px-3 font-medium text-accent hover:bg-accent/10" onClick={startWithHistory}>
                         {t('wb.ctxCarryHistory')}
                       </button>
-                      <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={() => startThread(ctx.projectDir)}>
+                      <button className="h-7 shrink-0 whitespace-nowrap rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={() => startThread(ctx.projectDir)}>
                         {t('wb.ctxNewDirect')}
                       </button>
-                      <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={dismissWarn}>
+                      <button className="h-7 shrink-0 whitespace-nowrap rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={dismissWarn}>
                         {t('wb.ctxContinue')}
                       </button>
                     </div>
@@ -1571,14 +1647,13 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                       >
                         <IconX size={14} />
                       </button>
-                      <span className="min-w-40 flex-1 text-ink-2" title={developer ? undefined : `${fmtTokens(contextStats.lastTokens)} / ${fmtTokens(contextStats.window)} tokens`}>
-                        {developer ? t('wb.ctxCostly', { name: driverP.name, tokens: fmtTokens(contextStats.lastTokens) }) : t('mode.longNotice')}
+                      <span className="min-w-0 flex-1 text-ink-2 tabular-nums">
+                        {doctorCause ? t('doctor.banner', { cause: t(doctorCause.key, doctorCause.vars) })
+                          : developer ? t('wb.ctxCostly', { name: driverP.name, tokens: fmtTokens(contextStats.lastTokens) }) : t('mode.longNotice')}
                       </span>
-                      <button className="h-7 shrink-0 rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover" onClick={startCompact} title={`${t('wb.ctxCompactHint')} · ${fmtTokens(contextStats.lastTokens)} / ${fmtTokens(contextStats.window)}`}>
-                        {t(getModeCopyKey(uiMode, 'compact'))}
-                      </button>
-                      <button className="h-7 shrink-0 rounded-full px-3 font-medium text-ink-2 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]" onClick={dismissCost}>
-                        {t('wb.ctxContinue')}
+                      <button className="h-7 shrink-0 whitespace-nowrap rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-45"
+                        disabled={doctorApplying} onClick={() => doctorAction ? void runDoctorAction(doctorAction) : void startCompact()}>
+                        {diagnosis ? t('doctor.continueLight') : t(getModeCopyKey(uiMode, 'compact'))}
                       </button>
                     </div>
                   </div>
@@ -1630,9 +1705,8 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                         })
                       : null
                   }
-                  onQuickHandoff={startCompact}
+                  onQuickHandoff={() => void doExport(true, 'cache-reset')}
                   onAiHandoff={startHandoffToNew}
-                  onExportHandoff={() => void doExport(true)}
                   onContinue={dismissCold}
                 />
               )}
@@ -3067,7 +3141,7 @@ export const AssistantBlock = memo(function AssistantBlock({
             </div>
           )}
         </div>
-        {!streaming && (msg.content || msg.usage) && (
+        {!streaming && (msg.content || msg.usage || msg.verification) && (
           <div className="mt-1 -ml-2 flex flex-wrap items-center gap-2 opacity-100">
             {msg.content && (
               <button data-copied={copied} onClick={() => void copy()} className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-ink-3 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]">
@@ -3082,6 +3156,7 @@ export const AssistantBlock = memo(function AssistantBlock({
               </button>
             )}
             <AssistantUsageLine msg={msg} />
+            {msg.verification && <SentinelVerification value={msg.verification} simple={plainLanguage} />}
           </div>
         )}
         {checkpoint && threadId && onCheckpointChange && (
@@ -3524,6 +3599,9 @@ function Composer({
   contextTokens,
   contextWindow,
   onCompact,
+  doctor,
+  doctorBusy,
+  onDoctorAction,
   notice,
   queue,
   suggestion,
@@ -3554,6 +3632,9 @@ function Composer({
   contextTokens: number
   contextWindow: number
   onCompact: () => Promise<void> | void
+  doctor: ReturnType<typeof useContextDiagnosis> | null
+  doctorBusy: boolean
+  onDoctorAction: (action: DoctorAction) => Promise<void>
   notice?: ReactNode
   queue?: ReactNode
   /** Next input the model suggested (ghost text; Tab takes it). */
@@ -3569,6 +3650,7 @@ function Composer({
   /** Context line under the input card (project folder). */
   footer?: (gitMenu: { open: boolean; onOpenChange: (open: boolean) => void }) => ReactNode
 }) {
+  const { byId } = useAppData()
   const { toast, navigate, openSettings } = useAppActions()
   const settings = useSettings()
   const { sendKey, uiMode } = settings
@@ -3953,6 +4035,10 @@ function Composer({
     return () => window.removeEventListener('keydown', onEscape)
   }, [expanded, fileOpen, ghost, mention, slash, threadId])
 
+  const doctorTrigger = useRef<HTMLButtonElement>(null)
+  const [doctorOpenFor, setDoctorOpenFor] = useState<string | null>(null)
+  const doctorOpen = !!threadId && doctorOpenFor === threadId
+  useEffect(() => { setDoctorOpenFor(null) }, [threadId, developer])
   const runCompact = () => {
     changeExpansion('send')
     void onCompact()
@@ -4737,17 +4823,24 @@ function Composer({
                     : `${t('wb.compactBtn')} · ${t('wb.ctxCompactHint')}`
                   : `${t('wb.compactBtn')} · ${t('wb.compactBtnEmpty')}`
               return (
+                <>
                 <button
+                  ref={doctorTrigger}
                   type="button"
-                  onClick={runCompact}
-                  disabled={!canCompact || compacting}
-                  aria-label={t('wb.compactBtn')}
+                  onClick={() => {
+                    if (!doctor) { runCompact(); return }
+                    setDoctorOpenFor(doctorOpen ? null : threadId)
+                    if (!doctorOpen) void doctor.refresh()
+                  }}
+                  disabled={!doctor && (!canCompact || compacting)}
+                  aria-expanded={doctor ? doctorOpen : undefined}
+                  aria-label={t(doctor ? 'doctor.title' : 'wb.compactBtn')}
                   className="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-md px-1.5 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors enabled:hover:bg-black/[0.05] enabled:hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 dark:enabled:hover:bg-white/[0.07]"
-                  title={tooltip}
+                  title={doctor ? t('doctor.title') : tooltip}
                 >
                   <svg width={14} height={14} viewBox="0 0 14 14" className="shrink-0 -rotate-90" aria-hidden="true">
                     <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-black/[0.12] dark:text-white/[0.16]" />
-                    {canCompact && pct > 0 && (
+                    {pct > 0 && (
                       <circle
                         cx="7"
                         cy="7"
@@ -4762,10 +4855,20 @@ function Composer({
                       />
                     )}
                   </svg>
-                  {canCompact && contextTokens > 0 && (
-                    <span className="text-ink-2 tabular-nums">{fmtTokens(contextTokens)}</span>
+                  {contextTokens > 0 && <span className="text-ink-2 tabular-nums">{fmtTokens(contextTokens)}</span>}
+                  {doctor?.diagnosis && doctor.diagnosis.health !== 'healthy' && (
+                    <span aria-hidden="true" className={`size-1 shrink-0 rounded-full ${doctor.diagnosis.health === 'critical' ? 'bg-danger' : 'bg-warn'}`} />
                   )}
                 </button>
+                {doctorOpen && doctor && (
+                  <ContextDoctorPopover anchor={doctorTrigger} diagnosis={doctor.diagnosis} resolved={doctor.resolved}
+                    disabled={busy || compacting || doctorBusy} canCompact={canCompact}
+                    accountName={(id) => { const p = byId(id); return p?.status === 'idle' && isReady(p) ? p.name : undefined }}
+                    onClose={() => setDoctorOpenFor(null)}
+                    onAction={(action) => { setDoctorOpenFor(null); void onDoctorAction(action) }}
+                    onCompact={() => { setDoctorOpenFor(null); runCompact() }} />
+                )}
+                </>
               )
             })()}
             {busy && (

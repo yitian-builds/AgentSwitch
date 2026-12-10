@@ -156,7 +156,7 @@ async function startServer(cfg: ProfileConfig, log: () => Log): Promise<CodexApp
   const codexHome = env.CODEX_HOME ?? expandHome(cfg.configDir)
   const startedAt = Date.now()
   const child = spawn(bin, ['app-server'], { env, cwd: realHome, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
-  const group = trackAgentProcess(child.pid, bin, { profileKind: 'codex', startedAt, threadId: null, stepId: null }, 1000)
+  const group = trackAgentProcess(child.pid, bin, { profileKind: 'codex', startedAt, threadId: null, stepId: null, cwd: realHome }, 1000)
   const write = (text: string) => log()(sanitize(text, env.HOME))
   const stderr = new StderrTail(env.HOME, (text) => log()(text))
   let server: CodexAppServer | null = null

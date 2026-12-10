@@ -1,0 +1,3 @@
+{"timestamp":"2025-01-01T00:00:02.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Visible reply"}]}}
+{"timestamp":"2025-01-01T00:00:03.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Header\n## 用户消息\nPlease inspect the example.\n\n## 本轮环境\nSynthetic workspace"}]}}
+{"timestamp":"2025-01-01T00:00:04.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Recovered Codex reply"}]}}

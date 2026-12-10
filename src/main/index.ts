@@ -371,6 +371,7 @@ app.whenReady().then(async () => {
     }
     gitWindowManager.destroyAll()
     appUpdater.dispose()
+    ipc.sentinel.stop()
     ipc.editorWatcher.unwatchAll()
     ipc.workspaceWatcher.unsubscribe()
     ipc.orchestrator.stopAll()

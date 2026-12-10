@@ -663,3 +663,93 @@ it('persists the scoped native session before the CLI turn ends', async () => {
     await turn
   }
 })
+
+describe('Agent Relay routing', () => {
+  it('keeps the same-account short predecessor block byte-identical while consuming the cross-account packet', async () => {
+    getConfig.mockImplementation((id: string) => ({ id, kind: 'codex', name: id, defaultModel: 'small' }))
+    const events: ChatEvent[] = []
+    const text = 'Leading text with  two spaces.\n\nSecond paragraph.\n'
+    runAgent.mockImplementation((spec: RunSpec, emit: (event: AgentEvent) => void) => {
+      if (runAgent.mock.calls.length === 1) {
+        emit({ t: 'text', delta: 'Lead notes\n```agentswitch:dispatch\n{"mode":"serial","tasks":[{"account":"b","task":"First"},{"account":"b","task":"Second"}]}\n```' })
+      } else if (runAgent.mock.calls.length === 2) emit({ t: 'text', delta: text })
+      return { done: Promise.resolve({ ok: true }), kill: vi.fn() }
+    })
+    await start({ ...request([]), text: 'Delegate the fixture', participants: ['a', 'b'] }, (event) => events.push(event))
+    const third = runAgent.mock.calls[2][0] as RunSpec
+    const section = third.prompt.split('### 第 2 步 · ')[1].split('\n## ')[0]
+    // The original path joins a header, the complete reply and one empty separator.
+    expect(section).toBe(['b（small）：First', text, ''].join('\n'))
+    const second = runAgent.mock.calls[1][0] as RunSpec
+    expect(second.prompt).toContain('/step-1.md')
+    expect(second.prompt).toContain('Lead notes')
+    const first = events.find((event) => event.kind === 'step-add')
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'relay-consumed', stepId: first && 'stepId' in first ? first.stepId : '' }))
+    const runDir = join(data, 'workspaces', 'fixture', '.agentswitch', 'runs', 'new-turn')
+    expect(existsSync(join(runDir, 'relay-' + (first && 'stepId' in first ? first.stepId : '') + '.json'))).toBe(true)
+  })
+
+  it('replaces overlong predecessor output with a packet and a short excerpt', async () => {
+    getConfig.mockImplementation((id: string) => ({ id, kind: 'codex', name: id, defaultModel: 'small' }))
+    runAgent.mockImplementation((_spec: RunSpec, emit: (event: AgentEvent) => void) => {
+      if (runAgent.mock.calls.length === 1) {
+        emit({ t: 'text', delta: 'Excerpt start ' + 'y'.repeat(4100) + ' EXCERPT_END\n```agentswitch:dispatch\n{"account":"b","task":"Follow up"}\n```' })
+      }
+      return { done: Promise.resolve({ ok: true }), kill: vi.fn() }
+    })
+    await start({ ...request([]), text: 'Review the fixture', participants: ['a', 'b'] })
+    const spec = runAgent.mock.calls[1][0] as RunSpec
+    expect(spec.prompt).toContain('Excerpt start')
+    expect(spec.prompt).toContain('/step-1.md')
+    expect(spec.prompt).not.toContain('EXCERPT_END')
+    expect(spec.prompt).not.toContain('y'.repeat(1500))
+  })
+})
+
+it('refreshes an isolated step Relay with its parallel merge conflicts before the summary', async () => {
+  const project = join(data, 'project')
+  const isolated = join(data, 'isolated')
+  mkdirSync(project)
+  mkdirSync(isolated)
+  getConfig.mockImplementation((id: string) => ({ id, kind: 'codex', name: id, defaultModel: 'small' }))
+  const batch = Object.assign(Object.create(DispatchWorktreeBatch.prototype) as DispatchWorktreeBatch, {
+    prepareStepWorktree: async () => ({ stepCwd: isolated }),
+    collectStepChanges: async (stepId: string) => ({
+      stepId, accountName: 'b', wtRoot: isolated,
+      changes: [{ path: 'fixture.ts', status: 'A' as const, before: null, after: null, diff: '' }]
+    }),
+    mergeWave: async (batchId: string) => ({
+      report: { batchId, mode: 'parallel' as const, isolated: true, appliedFiles: [], conflicts: [
+        { path: 'fixture.ts', reason: 'overlap' as const, stepIds: [isolatedStep], accounts: ['b'], savedCopies: [] }
+      ] },
+      stepModifiedFiles: new Map()
+    }),
+    cleanup: async () => {}
+  })
+  let isolatedStep = ''
+  const create = vi.spyOn(DispatchWorktreeBatch, 'create').mockResolvedValue(batch)
+  const worker = { profileId: 'b', model: 'small' }
+  // The lead dispatches two isolated steps. Their results are then consumed by the lead's summary,
+  // including the merge report that was unavailable when the source packet was first saved.
+  runAgent.mockImplementation((spec: RunSpec, emit: (event: AgentEvent) => void) => {
+    if (runAgent.mock.calls.length === 1) {
+      emit({ t: 'text', delta: '```agentswitch:dispatch\n{"mode":"parallel","tasks":[{"account":"b","task":"edit one","files":["fixture.ts"]},{"account":"b","task":"edit two","files":["other.ts"]}]}\n```' })
+    } else if (spec.cfg.id === worker.profileId) {
+      isolatedStep ||= spec.ref!.stepId
+      emit({ t: 'text', delta: 'Isolated result' })
+    }
+    return { done: Promise.resolve({ ok: true }), kill: vi.fn() }
+  })
+  try {
+    await start({ ...request([]), text: 'Dispatch isolated work', projectDir: project, participants: ['a', 'b'] })
+    expect(isolatedStep).toBeTruthy()
+    const spec = runAgent.mock.calls.at(-1)![0] as RunSpec
+    expect(spec.prompt).toContain('Isolated result')
+    expect(spec.prompt).toContain('检测到写冲突')
+    const packetPath = join(project, '.agentswitch', 'runs', 'new-turn', `relay-${isolatedStep}.json`)
+    expect(JSON.parse(readFileSync(packetPath, 'utf8'))).toMatchObject({
+      to: { reason: 'worktree' }, changes: { conflictDir: '.agentswitch/runs/new-turn/conflicts/',
+        files: [{ path: 'fixture.ts', status: 'A' }] }
+    })
+  } finally { create.mockRestore() }
+})

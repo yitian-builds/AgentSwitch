@@ -1,3 +1,5 @@
+import { RoutineSentinelHost } from './components/RoutineSentinel'
+import { SessionVaultHost } from './components/SessionVault'
 import { useSettings } from './state/settings'
 import { AppProvider, useAppActions, useAppData, useAppDrawer, useAppLayout, useAppOverlays } from './state/AppContext'
 import { Modal, ModalBody, ModalFooter } from './components/common'
@@ -178,6 +180,8 @@ function AppModals({ onboarding }: { onboarding: boolean }) {
 
   return (
     <>
+      {!onboarding && <SessionVaultHost />}
+      {!onboarding && <RoutineSentinelHost />}
       {!onboarding && settingsMounted && (
         <Suspense fallback={null}>
           <SettingsDialog />

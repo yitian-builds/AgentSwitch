@@ -1,9 +1,11 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { ActiveProcEntry, ProfileKind } from '@shared/types'
+
+import type { SentinelProcessEntry } from '@shared/sentinel'
 
 const engines: Record<ProfileKind, readonly string[]> = {
   claude: ['claude'],
@@ -16,6 +18,7 @@ const interpreters = new Set(['node', 'nodejs', 'bun', 'deno', 'sh', 'bash', 'zs
 
 interface ProcessIdentity {
   pid: number
+  ppid?: number
   pgid: number
   startedAt: number
   command: string
@@ -27,26 +30,64 @@ interface RegistryDeps {
   rename: typeof renameSync
   remove: typeof rmSync
   inspect: () => Promise<ProcessIdentity[]>
+  workingDirs: (pids: number[]) => Promise<Map<number, string>>
   signal: (target: number, signal: NodeJS.Signals | 0) => boolean
   wait: (ms: number) => Promise<void>
 }
 
 function inspectProcesses(): Promise<ProcessIdentity[]> {
   return new Promise((resolve, reject) => {
-    execFile('/bin/ps', ['-A', '-ww', '-o', 'pid=', '-o', 'pgid=', '-o', 'lstart=', '-o', 'command='], {
+    execFile('/bin/ps', ['-A', '-ww', '-o', 'pid=', '-o', 'ppid=', '-o', 'pgid=', '-o', 'lstart=', '-o', 'command='], {
       env: { ...process.env, LC_ALL: 'C' }, timeout: 1000, maxBuffer: 16 * 1024 * 1024
     }, (error, stdout) => {
       if (error) { reject(error); return }
       const processes: ProcessIdentity[] = []
       for (const line of stdout.split('\n')) {
-        const match = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.+)$/.exec(line)
+        const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.+)$/.exec(line)
         if (!match) continue
-        processes.push({ pid: Number(match[1]), pgid: Number(match[2]), startedAt: Date.parse(match[3]), command: match[4] })
+        processes.push({ pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), startedAt: Date.parse(match[4]), command: match[5] })
       }
       resolve(processes)
     })
   })
 }
+
+function inspectWorkingDirs(pids: number[]): Promise<Map<number, string>> {
+  if (!pids.length) return Promise.resolve(new Map())
+  return new Promise((resolve) => {
+    execFile('/usr/sbin/lsof', ['-a', '-d', 'cwd', '-Fpn', '-p', pids.join(',')], {
+      timeout: 1000, maxBuffer: 1024 * 1024
+    }, (error, stdout) => {
+      const result = new Map<number, string>()
+      // lsof returns 1 if some of the requested processes have already exited.
+      if (error && error.code !== 1) { resolve(result); return }
+      let pid = 0
+      for (const line of stdout.split('\n')) {
+        if (line.startsWith('p')) pid = Number(line.slice(1))
+        if (pid && line.startsWith('n/')) result.set(pid, line.slice(1))
+      }
+      resolve(result)
+    })
+  })
+}
+
+interface StepWindow {
+  threadId: string
+  stepId: string
+  cwd: string
+  startedAt: number
+  endedAt?: number
+  descendants: Map<number, ProcessIdentity>
+}
+const sameIdentity = (a: ProcessIdentity | undefined, b: ProcessIdentity): boolean =>
+  a?.pid === b.pid && a.startedAt === b.startedAt && a.command === b.command
+const sameProcess = (a: ProcessIdentity | undefined, b: ProcessIdentity): boolean =>
+  a?.pgid === b.pgid && sameIdentity(a, b)
+const within = (root: string, path: string): boolean => {
+  const rel = relative(root, path)
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
+}
+const external = (path: string): boolean => path.startsWith('/Volumes/')
 
 function signalProcess(target: number, signal: NodeJS.Signals | 0): boolean {
   try {
@@ -84,6 +125,12 @@ function matchesCommand(entry: ActiveProcEntry, command: string): boolean {
       candidate === engine || /\.(?:js|cjs|mjs)$/.test(candidate) && candidate.replace(/\.[^.]+$/, '') === engine))
 }
 
+interface LeftoverProcess {
+  entry: SentinelProcessEntry
+  identity: ProcessIdentity
+  step: StepWindow
+}
+
 interface TrackedGroup {
   stop(force?: boolean): void
   finish(): Promise<void>
@@ -94,13 +141,148 @@ export class ProcessRegistry {
   private readonly deps: RegistryDeps
   private readonly entries = new Map<number, ActiveProcEntry>()
   private readonly groups = new Set<TrackedGroup>()
+  private readonly windows = new Map<string, StepWindow>()
+  private readonly leftovers = new Map<number, LeftoverProcess>()
+  private readonly cleaned = new Map<string, number>()
+  private scanning: Promise<void> | undefined
+  private changed: () => void = () => {}
 
   constructor(userData: string, overrides: Partial<RegistryDeps> = {}) {
     this.file = join(userData, 'active-procs.json')
     this.deps = {
       read: readFileSync, write: writeFileSync, rename: renameSync, remove: rmSync,
-      inspect: inspectProcesses, signal: signalProcess, wait: sleep, ...overrides
+      inspect: inspectProcesses, workingDirs: inspectWorkingDirs, signal: signalProcess, wait: sleep, ...overrides
     }
+  }
+
+  onSentinelChange(changed: () => void): void { this.changed = changed }
+
+  beginStep(ref: Pick<StepWindow, 'threadId' | 'stepId' | 'cwd' | 'startedAt'>): void {
+    this.windows.set(ref.stepId, { ...ref, descendants: new Map() })
+    void this.scanLeftovers()
+  }
+
+  endStep(stepId: string, endedAt = Date.now()): void {
+    const step = this.windows.get(stepId)
+    if (!step) return
+    step.endedAt = endedAt
+    if (this.scanning) void this.scanning.then(() => this.scanLeftovers())
+    else void this.scanLeftovers()
+  }
+
+  private countCleaned(threadId: string | null): void {
+    if (!threadId) return
+    this.cleaned.set(threadId, (this.cleaned.get(threadId) ?? 0) + 1)
+    if (this.cleaned.size > 500) this.cleaned.delete(this.cleaned.keys().next().value!)
+  }
+
+  cleanedCount(threadId: string): number { return this.cleaned.get(threadId) ?? 0 }
+
+  processes(stalled: ReadonlySet<string>): SentinelProcessEntry[] {
+    return [
+      ...[...this.entries.values()].map((entry): SentinelProcessEntry => ({
+        pid: entry.pid, pgid: entry.pgid, threadId: entry.threadId ?? '', stepId: entry.stepId ?? undefined,
+        cwd: entry.cwd ?? '', command: entry.commandHint, startedAt: entry.startedAt,
+        isExternalVolume: external(entry.cwd ?? ''), status: entry.stepId && stalled.has(entry.stepId) ? 'stalled' : 'running'
+      })),
+      ...[...this.leftovers.values()].map(({ entry }) => entry)
+    ]
+  }
+
+  scanLeftovers(): Promise<void> {
+    if (this.scanning) return this.scanning
+    if (!this.windows.size) return Promise.resolve()
+    this.scanning = this.scan().catch(() => {}).finally(() => { this.scanning = undefined })
+    return this.scanning
+  }
+
+  private async scan(): Promise<void> {
+    const snapshot = await this.deps.inspect()
+    const byPid = new Map(snapshot.map((proc) => [proc.pid, proc]))
+    const tracked = new Set([...this.entries.values()].map((entry) => entry.pgid))
+    const roots = new Map([...this.entries.values()].flatMap((entry) => {
+      const process = byPid.get(entry.pid)
+      const step = entry.stepId ? this.windows.get(entry.stepId) : undefined
+      return step && !step.endedAt && process?.pgid === entry.pgid &&
+        Math.abs(process.startedAt - entry.startedAt) < 1000 && matchesCommand(entry, process.command)
+        ? [[entry.pid, step] as const] : []
+    }))
+    // A time/cwd match alone cannot tell an agent subprocess from a user's terminal.
+    // Require observed ancestry to a registered step while the child was still attached.
+    for (const process of snapshot) {
+      if (process.pid <= 1 || process.ppid === 1 || !Number.isFinite(process.startedAt)) continue
+      let parent = process.ppid
+      for (let depth = 0; parent && parent > 1 && depth < 64; depth++) {
+        const step = roots.get(parent)
+        if (step) {
+          if (process.startedAt >= Math.floor(step.startedAt / 1000) * 1000 && step.descendants.size < 1024) {
+            step.descendants.set(process.pid, process)
+          }
+          break
+        }
+        parent = byPid.get(parent)?.ppid
+      }
+    }
+
+    const candidates: { identity: ProcessIdentity; step: StepWindow }[] = []
+    for (const [id, step] of this.windows) {
+      if (!step.endedAt) continue
+      for (const identity of step.descendants.values()) {
+        const current = byPid.get(identity.pid)
+        if (!current || current.ppid !== 1 || current.pgid !== current.pid || tracked.has(current.pgid) ||
+            !sameIdentity(identity, current) || identity.startedAt > step.endedAt || identity.pid === process.pid) continue
+        candidates.push({ identity: current, step })
+      }
+      if (Date.now() - step.endedAt > 60 * 60_000 && !candidates.some((candidate) => candidate.step === step)) {
+        this.windows.delete(id)
+      }
+    }
+    const cwds = await this.deps.workingDirs(candidates.map(({ identity }) => identity.pid).slice(0, 128))
+    const pending = new Map<number, LeftoverProcess>()
+    for (const { identity, step } of candidates) {
+      const cwd = cwds.get(identity.pid)
+      if (!cwd || (!within(step.cwd, cwd) && !external(cwd))) continue
+      pending.set(identity.pid, { identity, step, entry: {
+        pid: identity.pid, pgid: identity.pgid, threadId: step.threadId, stepId: step.stepId, cwd,
+        command: identity.command.trim().split(/\s+/, 1)[0].slice(0, 200),
+        startedAt: identity.startedAt, isExternalVolume: external(cwd), status: 'orphan'
+      } })
+    }
+    const changed = pending.size !== this.leftovers.size ||
+      [...pending].some(([pid, candidate]) => !sameProcess(this.leftovers.get(pid)?.identity, candidate.identity))
+    this.leftovers.clear()
+    for (const [pid, candidate] of pending) this.leftovers.set(pid, candidate)
+    if (changed) this.changed()
+  }
+
+  async cleanOrphans(pids: readonly number[]): Promise<number> {
+    const requested = [...new Set(pids)].flatMap((pid) => this.leftovers.get(pid) ?? [])
+    if (!requested.length) return 0
+    const cwds = await this.deps.workingDirs(requested.map(({ entry }) => entry.pid))
+    const current = await this.deps.inspect()
+    const exiting: Promise<boolean>[] = []
+    for (const item of requested) {
+      const { entry, identity, step } = item
+      const leader = current.find((candidate) => candidate.pid === entry.pid)
+      if (this.leftovers.get(entry.pid) !== item || !leader || leader.ppid !== 1 || !sameProcess(leader, identity) ||
+          cwds.get(entry.pid) !== entry.cwd || this.entries.has(entry.pgid)) continue
+      // The negative group signal is safe only if every member has verified step ancestry.
+      if (current.some((member) => member.pgid === entry.pgid &&
+          !sameIdentity(step.descendants.get(member.pid), member))) continue
+      try {
+        if (!this.deps.signal(-entry.pgid, 'SIGTERM')) continue
+        this.leftovers.delete(entry.pid)
+        exiting.push(this.waitForExit(entry.pgid, 500).then((gone) => {
+          if (gone) this.countCleaned(entry.threadId)
+          return gone
+        }).catch(() => false))
+      } catch { /* Permissions or process identity can change while selecting entries. */ }
+    }
+    if (!exiting.length) return 0
+    const cleaned = (await Promise.all(exiting)).filter(Boolean).length
+    if (cleaned < exiting.length) await this.scanLeftovers()
+    this.changed()
+    return cleaned
   }
 
   private writeEntries(): void {
@@ -118,12 +300,15 @@ export class ProcessRegistry {
     if (!validEntry(entry)) return
     this.entries.set(entry.pid, entry)
     this.writeEntries()
+    this.changed()
+    if (entry.stepId) void this.scanLeftovers()
   }
 
   unregister(entry: ActiveProcEntry): void {
     if (this.entries.get(entry.pid) !== entry) return
     this.entries.delete(entry.pid)
     this.writeEntries()
+    this.changed()
   }
 
   private async waitForExit(pgid: number, timeout: number): Promise<boolean> {
@@ -135,6 +320,7 @@ export class ProcessRegistry {
   }
 
   track(entry: ActiveProcEntry, graceMs: number): TrackedGroup {
+    if (!validEntry(entry)) return { stop: () => {}, finish: async () => {} }
     this.register(entry)
     let termination: Promise<void> | undefined
     const send = (signal: NodeJS.Signals | 0) => this.deps.signal(-entry.pgid, signal)
@@ -149,10 +335,14 @@ export class ProcessRegistry {
         }
         termination = (async () => {
           try {
-            if (send(force ? 'SIGKILL' : 'SIGTERM') && !await this.waitForExit(entry.pgid, force ? 500 : graceMs) && !force) {
+            const signaled = send(0) && send(force ? 'SIGKILL' : 'SIGTERM')
+            if (signaled && !await this.waitForExit(entry.pgid, force ? 500 : graceMs) && !force) {
               if (send('SIGKILL')) await this.waitForExit(entry.pgid, 500)
             }
-            if (!send(0)) this.unregister(entry)
+            if (!send(0)) {
+              if (signaled) this.countCleaned(entry.threadId)
+              this.unregister(entry)
+            }
           } catch (error) {
             console.warn('[processRegistry] process group cleanup failed', error)
           } finally {
@@ -227,13 +417,15 @@ export class ProcessRegistry {
 
 let registry: ProcessRegistry | undefined
 
+export const activeProcessRegistry = (): ProcessRegistry | undefined => registry
+
 export function initProcessRegistry(userData: string): ProcessRegistry {
   registry = new ProcessRegistry(userData)
   return registry
 }
 
 export function trackAgentProcess(
-  pid: number | undefined, bin: string, metadata: Pick<ActiveProcEntry, 'threadId' | 'stepId' | 'profileKind' | 'startedAt'>, graceMs: number
+  pid: number | undefined, bin: string, metadata: Pick<ActiveProcEntry, 'threadId' | 'stepId' | 'profileKind' | 'startedAt' | 'cwd'>, graceMs: number
 ): TrackedGroup | undefined {
   if (!registry || !pid || pid <= 1 || process.platform === 'win32') return
   // Preserve a trusted executable path with spaces so ps's flattened argv can still be matched.

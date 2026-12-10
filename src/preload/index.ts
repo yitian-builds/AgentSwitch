@@ -1,3 +1,8 @@
+import type { ContextDiagnosis } from '@shared/contextDoctor'
+import type { RelayDocument, RelayPatch, RelayReason, RelayRef, ThreadRelayResult } from '@shared/relay'
+import type { RoutineExecutionReceipt, RoutineTaskSpec, SentinelProcessEntry, StallState } from '@shared/sentinel'
+import type { ProjectContinuitySnapshot } from '@shared/continuity'
+import type { VaultReconcileDiff, VaultRecoveryNotice, VaultRecoveryPlan, VaultSnapshotMeta, VaultThreadStats } from '@shared/vault'
 import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
@@ -87,7 +92,8 @@ import {
   type Snapshot,
   type StartPtyRequest,
   type ChatFlushRequest,
-  type ChatFlushAck
+  type ChatFlushAck,
+  type RoutineLaunchRequest
 } from '@shared/types'
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -155,6 +161,45 @@ const api = {
     list: (id: ProfileId, refresh = false): Promise<ModelList> => ipcRenderer.invoke(IPC.modelsList, id, refresh),
     onChanged: (cb: (e: { profileId: ProfileId }) => void) => subscribe(IPC.modelsChanged, cb)
   },
+  sentinel: {
+    processes: (): Promise<{ entries: SentinelProcessEntry[]; stalls: StallState[]; alerts: boolean }> => ipcRenderer.invoke(IPC.sentinelProcesses),
+    cleanOrphans: (pids: number[]): Promise<number> => ipcRenderer.invoke(IPC.sentinelCleanOrphans, pids),
+    routines: (): Promise<RoutineTaskSpec[]> => ipcRenderer.invoke(IPC.sentinelRoutines),
+    saveRoutine: (spec: RoutineTaskSpec): Promise<RoutineTaskSpec> => ipcRenderer.invoke(IPC.sentinelSaveRoutine, spec),
+    deleteRoutine: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC.sentinelDeleteRoutine, id),
+    runRoutine: (id: string): Promise<RoutineExecutionReceipt> => ipcRenderer.invoke(IPC.sentinelRunRoutine, id),
+    receipts: (id: string): Promise<RoutineExecutionReceipt[]> => ipcRenderer.invoke(IPC.sentinelReceipts, id),
+    restartStep: (threadId: string, stepId: string): Promise<boolean> => ipcRenderer.invoke(IPC.sentinelRestartStep, threadId, stepId),
+    setAlerts: (enabled: boolean): Promise<void> => ipcRenderer.invoke(IPC.sentinelSetAlerts, enabled),
+    onChanged: (callback: () => void): (() => void) => subscribe(IPC.sentinelChanged, callback),
+    onLaunchRoutine: (callback: (req: RoutineLaunchRequest) => void): (() => void) => subscribe(IPC.sentinelLaunchRoutine, callback),
+    routineLaunched: (requestId: string, error: string | null): Promise<void> => ipcRenderer.invoke(IPC.sentinelRoutineLaunched, requestId, error)
+  },
+  continuity: {
+    snapshot: (projectDir: string, force = false): Promise<ProjectContinuitySnapshot> =>
+      ipcRenderer.invoke(IPC.projectContinuity, projectDir, force),
+    reveal: (projectDir: string, path: string): Promise<void> => ipcRenderer.invoke(IPC.projectRevealArtifact, projectDir, path)
+  },
+  relay: {
+    read: (cwd: string | null, packetPath: string): Promise<RelayDocument> =>
+      ipcRenderer.invoke(IPC.relayRead, cwd, packetPath),
+    update: (cwd: string | null, packetPath: string, patch: RelayPatch): Promise<RelayRef> =>
+      ipcRenderer.invoke(IPC.relayUpdate, cwd, packetPath, patch),
+    buildThread: (threadId: string, to: { profileId: string; model?: string | null }, reason: RelayReason, historyKey?: string): Promise<ThreadRelayResult> =>
+      ipcRenderer.invoke(IPC.relayBuildThread, threadId, to, reason, historyKey)
+  },
+  vault: {
+    stats: (id: string): Promise<VaultThreadStats> => ipcRenderer.invoke(IPC.vaultStats, id),
+    snapshots: (id: string): Promise<VaultSnapshotMeta[]> => ipcRenderer.invoke(IPC.vaultSnapshots, id),
+    snapshot: (id: string): Promise<VaultSnapshotMeta> => ipcRenderer.invoke(IPC.vaultSnapshot, id),
+    prepareRestore: async (id: string, snapshotId: string): Promise<StoredThread> =>
+      collectChatBody(await ipcRenderer.invoke(IPC.vaultPrepareRestore, id, snapshotId)),
+    reconcile: (id: string): Promise<VaultReconcileDiff | null> => ipcRenderer.invoke(IPC.vaultReconcile, id),
+    prepareRecovery: (id: string): Promise<VaultRecoveryPlan> => ipcRenderer.invoke(IPC.vaultPrepareRecovery, id),
+    export: (ids: string[]): Promise<boolean> => ipcRenderer.invoke(IPC.vaultExport, ids),
+    import: (): Promise<number | null> => ipcRenderer.invoke(IPC.vaultImport),
+    notices: (): Promise<VaultRecoveryNotice[]> => ipcRenderer.invoke(IPC.vaultNotices)
+  },
   chat: {
     open: async (legacy: string | null, aliasOnly = false): Promise<OpenChats> => {
       const { body, activePosition, ...opened }: OpenChats & { body: ChatBodyPage | null; activePosition: number } =
@@ -166,6 +211,7 @@ const api = {
       const body: ChatBodyPage | null = await ipcRenderer.invoke(IPC.chatLoadThread, id, full)
       return body ? collectChatBody(body) : null
     },
+    diagnoseContext: (id: string): Promise<ContextDiagnosis | null> => ipcRenderer.invoke(IPC.chatDiagnoseContext, id),
     matchesLegacyBackup: (raw: string): Promise<boolean> =>
       ipcRenderer.invoke(IPC.chatVerifyLegacyBackup, createHash('sha256').update(raw).digest('hex')),
     activityDetail: (id: string, messageId: string, index: number): Promise<ActivityDetail | null> =>

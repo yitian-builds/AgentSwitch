@@ -1,3 +1,4 @@
+import { archiveVaultDirectories } from './sessionVault'
 import { app, shell } from 'electron'
 import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, sep } from 'node:path'
@@ -182,5 +183,6 @@ export async function deleteThreadData(req: DeleteThreadRequest, checkpoints: Ch
 
   rm(mapFile)
   setImmediate(() => void listHistory(true))
+  archiveVaultDirectories(userData(), req.threadId)
   return result
 }

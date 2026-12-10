@@ -20,7 +20,6 @@ function makeProps(overrides: Partial<CacheColdBannerProps> = {}): CacheColdBann
     accountName: 'Gemini',
     ago: '32 分钟前',
     fullTokens: '215k',
-    handoffTokens: '16k',
     compacting: false,
     exporting: false,
     canAiHandoff: true,
@@ -28,7 +27,6 @@ function makeProps(overrides: Partial<CacheColdBannerProps> = {}): CacheColdBann
     handoffFailedMessage: null,
     onQuickHandoff: vi.fn(),
     onAiHandoff: vi.fn(),
-    onExportHandoff: vi.fn(),
     onContinue: vi.fn(),
     ...overrides
   }
@@ -68,25 +66,25 @@ describe('CacheColdBanner', () => {
     // Compact title, age, and token comparison
     expect(html).toContain('Gemini 缓存可能已失效')
     expect(html).toContain('· 32 分钟前')
-    expect(html).toContain('继续将全价重读约 215k，交接新会话仅约 16k（历史完整保留）')
+    expect(html).toContain('继续原对话可能要重新读取约 215k Token。可带着整理好的进度开新对话。')
 
     // Restrained rounded-lg buttons (no oversized rounded-full pills, no redundant left close button)
-    expect(html).toContain('快速交接')
-    expect(html).toContain('AI 总结交接')
+    expect(html).toContain('带进度开新对话')
+    expect(html).toContain('AI 润色交接')
     expect(html).toContain('继续当前')
-    expect(html).toContain('title="立即新开会话并交接核心上下文，仅需约 16k"')
-    expect(html).toContain('title="让 Gemini 生成交接摘要并开启新会话"')
+    expect(html).toContain('title="整理当前进度，再开一个新对话继续。"')
+    expect(html).toContain('title="请 Gemini 整理交接，会使用模型额度。"')
     expect(html).not.toContain('rounded-full')
     expect(html).not.toContain('aria-label="关闭"')
   })
 
-  it('uses plain language in Simple mode and keeps exact token comparison in the tooltip', () => {
+  it('uses plain language throughout Simple mode', () => {
     const html = renderToStaticMarkup(createElement(CacheColdBanner, makeProps({ uiMode: 'simple' })))
     expect(html).toContain('对话较长，开新窗口继续更省额度')
-    expect(html).toContain('系统会自动带上当前讨论重点，历史记录完整保留')
-    expect(html).toContain('title="继续将全价重读约 215k，交接新会话仅约 16k（历史完整保留）"')
-    expect(html).toContain('省额度继续')
-    expect(html).toContain('AI 整理后继续')
+    expect(html).toContain('整理当前进度，再开一个新对话继续。')
+    expect(html).not.toContain('215k')
+    expect(html).toContain('带进度开新对话')
+    expect(html).toContain('AI 润色交接')
     expect(html).toContain('继续当前')
   })
 
@@ -104,31 +102,30 @@ describe('CacheColdBanner', () => {
     expect(props.onQuickHandoff).toHaveBeenCalledTimes(1)
     expect(props.onAiHandoff).toHaveBeenCalledTimes(1)
     expect(props.onContinue).toHaveBeenCalledTimes(1)
-    expect(props.onExportHandoff).not.toHaveBeenCalled()
   })
 
-  it('falls back to export handoff and displays failure reason when AI handoff is unavailable', () => {
+  it('keeps the deterministic handoff available when AI handoff is unavailable', () => {
     const props = makeProps({
       canAiHandoff: false,
       handoffFailedMessage: 'Gemini 生成交接失败，可改为导出最近对话'
     })
     const html = renderToStaticMarkup(createElement(CacheColdBanner, props))
-    expect(html).toContain('导出交接')
+    expect(html).toContain('带进度开新对话')
     expect(html).toContain('Gemini 生成交接失败，可改为导出最近对话')
-    expect(html).not.toContain('AI 总结交接')
+    expect(html).not.toContain('AI 润色交接')
 
     const buttons = collectButtons(CacheColdBanner(props))
-    expect(buttons).toHaveLength(3)
-    ;(buttons[1].props.onClick as () => void)()
-    expect(props.onExportHandoff).toHaveBeenCalledTimes(1)
+    expect(buttons).toHaveLength(2)
+    ;(buttons[0].props.onClick as () => void)()
+    expect(props.onQuickHandoff).toHaveBeenCalledOnce()
   })
 
-  it('disables quick handoff while compacting and export handoff while exporting', () => {
+  it('disables quick handoff while another context operation is running', () => {
     const compactingButtons = collectButtons(CacheColdBanner(makeProps({ compacting: true })))
     expect(compactingButtons[0].props.disabled).toBe(true)
 
     const exportingButtons = collectButtons(CacheColdBanner(makeProps({ canAiHandoff: false, exporting: true })))
-    expect(exportingButtons[1].props.disabled).toBe(true)
-    expect(exportingButtons[1].props.children).toBe('导出中…')
+    expect(exportingButtons[0].props.disabled).toBe(true)
+    expect(exportingButtons[0].props.children).toBe('导出中…')
   })
 })

@@ -138,7 +138,7 @@ export class ClaudeStreamProcess {
     } catch (error) {
       throw new ClaudeStreamStartupError(error instanceof Error ? error.message : String(error))
     }
-    const group = trackAgentProcess(child.pid, opts.bin, { profileKind: 'claude', startedAt: Date.now(), threadId: null, stepId: null }, KILL_GRACE_MS)
+    const group = trackAgentProcess(child.pid, opts.bin, { profileKind: 'claude', startedAt: Date.now(), threadId: null, stepId: null, cwd: opts.cwd }, KILL_GRACE_MS)
     const proc = new ClaudeStreamProcess(profileId, signature, watch, child, group, opts)
     try {
       await proc.control('initialize', {}, initTimeoutMs)

@@ -318,7 +318,12 @@ it('builds a lightweight index and round-trips deferred legacy data through mess
     patches: [{ fields: { id: 'body', title: 'Renamed' }, messages: [{ ...projected, status: 'stopped' }] }]
   })).toBe(true)
   const persisted = JSON.parse(readFileSync(join(chats, 'body.json'), 'utf8'))
-  expect(persisted).toMatchObject({ title: 'Renamed', messages: [{ ...reply, status: 'stopped' }] })
+  expect(persisted).toMatchObject({
+    title: 'Renamed',
+    messages: [{ status: 'stopped', activity: [{ detail: { tool: 'Write' }, blobRef: { bytes: expect.any(Number) } }],
+      others: [{ payload: '', blobRef: { bytes: expect.any(Number) } }] }]
+  })
+  expect((await new ChatStore(userData).loadThread('body', true))?.messages).toEqual([{ ...reply, status: 'stopped' }])
   const index = JSON.parse(readFileSync(join(chats, 'index.json'), 'utf8'))
   expect(index.summaries.every(({ summary }: { summary: Thread }) => summary.messages.length === 0)).toBe(true)
   expect(readFileSync(join(chats, 'other.json'), 'utf8')).toBe(JSON.stringify(other))

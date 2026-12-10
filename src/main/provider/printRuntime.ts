@@ -111,7 +111,8 @@ export function runPrintAgent(spec: RunSpec, cfg: ProfileConfig, emit: Emit, onL
           threadId: spec.ref?.threadId ?? null,
           stepId: spec.ref?.stepId ?? null,
           profileKind: cfg.kind,
-          startedAt: spawnedAt
+          startedAt: spawnedAt,
+          cwd: spec.cwd
         }, KILL_GRACE_MS)
       }
       const maxLineChars = 16 * 1024 * 1024

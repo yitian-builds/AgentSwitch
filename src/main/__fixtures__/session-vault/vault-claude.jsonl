@@ -1,0 +1,4 @@
+{"parentUuid":null,"type":"user","timestamp":"2025-01-01T00:00:00.000Z","message":{"content":"Earlier engine history"}}
+{"parentUuid":"example-a","type":"assistant","timestamp":"2025-01-01T00:00:02.000Z","message":{"id":"example-b","content":[{"type":"text","text":"Visible reply"}]}}
+{"parentUuid":"example-b","type":"user","timestamp":"2025-01-01T00:00:03.000Z","message":{"content":"Header\n## 用户消息\nPlease inspect the example.\n\n## 本轮环境\nSynthetic workspace\n<system-reminder>Internal</system-reminder>"}}
+{"parentUuid":"example-c","type":"assistant","timestamp":"2025-01-01T00:00:04.000Z","message":{"id":"example-d","content":[{"type":"text","text":"Recovered Claude reply"}]}}

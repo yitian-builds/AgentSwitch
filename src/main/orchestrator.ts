@@ -1,3 +1,12 @@
+import { buildStepRelay, formatRelayForPrompt, readRelayPacket, relayDiffStats, relayDirectory, relayFiles, relayReason, toRelayRef,
+  writeRelayPacket, type StepRelayInput } from './relayPacket'
+import type { RelayDocument, RelayRef } from '@shared/relay'
+import { redactCommand } from './extensions'
+import { collectRunActivity, verifyExecution } from '@shared/executionVerify'
+import type { ExecutionVerification } from '@shared/sentinel'
+import { atomicWrite } from './chatStore'
+import { activeProcessRegistry } from './processRegistry'
+import type { StallWatchdog } from './routineSentinel'
 import { resolveRateLimitUntil, type RateLimitState } from '@shared/rateLimit'
 import { app } from 'electron'
 import { randomBytes } from 'node:crypto'
@@ -33,7 +42,7 @@ import { mapStatusCode, recordRequestLog, resolveProviderLabel } from './request
 import { allowRoot, isAllowedEditorWorkspace } from './fileProtocol'
 import { reviewNotesPrompt } from './reviewNotes'
 import { KIND_LABEL, getConfig, hasProfile } from './profiles'
-import { t } from './i18n'
+import { i18nState, t } from './i18n'
 import { readMarks, splitReplyText, stripMarks } from '@shared/markers'
 import { kiroMentions, maskCode } from '@shared/mentions'
 import { attachmentRefLabel, serializePromptWithAttachments } from '@shared/fileReferences'
@@ -125,6 +134,13 @@ interface Step {
   access?: DispatchAccess | null
   files?: string[]
   worktreeIsolated?: boolean
+  verification?: ExecutionVerification
+  relayInput?: StepRelayInput
+  relayFile?: string
+  relay?: RelayRef
+  relayAnnounced?: boolean
+  relayPending?: Promise<RelayDocument>
+  relayFiles?: StepRelayInput['outputs']
 }
 
 interface RunningStepEntry {
@@ -455,7 +471,8 @@ export class Orchestrator {
     private log: (profileId: ProfileId, text: string) => void,
     private onState: () => void,
     readonly checkpoints = new Checkpoints(app.getPath('userData')),
-    private onRateLimitCleared?: (id: ProfileId) => void
+    private onRateLimitCleared?: (id: ProfileId) => void,
+    readonly stallWatchdog?: StallWatchdog
   ) {}
 
   markRateLimited(id: ProfileId, resetAt?: number | null, reason?: string | null, now = Date.now()): void {
@@ -764,6 +781,19 @@ export class Orchestrator {
     return false
   }
 
+  restartStalledStep(threadId: string, stepId: string): boolean {
+    const turn = this.turns.get(threadId)
+    const step = turn?.steps.find((entry) => entry.id === stepId)
+    if (!turn || !step || turn.ending || turn.stopped || turn.stoppedSteps.has(stepId) ||
+        !hasProfile(step.profileId) || !this.stallWatchdog?.current().some((entry) => entry.threadId === threadId && entry.stepId === stepId)) return false
+    if (!this.stopStep(threadId, stepId)) return false
+    const { profileId, model, task, kind, dispatchedBy, allowDispatch, review, retry, feedback, access, files } = step
+    this.add(turn, { profileId, model, task, kind, dispatchedBy, allowDispatch, review, retry, feedback, access, files,
+      ...(step.batchMode === 'parallel' ? { batchMode: 'parallel', batchId: 'batch-retry-' + uid() } : {}) },
+    turn.parallelBatchRunning ? turn.idx : turn.idx + 1)
+    return true
+  }
+
   /** The running step that can take extra user input right now (only when exactly one step runs). */
   private steerTarget(threadId: string): { turn: Turn; stepId: string; handle: RunHandle } | null {
     const turn = this.turns.get(threadId)
@@ -951,7 +981,7 @@ export class Orchestrator {
    */
   private sentSystem = new Map<string, { fixed: string; turns: number }>()
 
-  private prompt(turn: Turn, step: Step, recap: string, resuming: boolean, handoffPreview: string, effectiveCwd: string, cfg: ProfileConfig, readOnly: boolean): StepPrompt {
+  private prompt(turn: Turn, step: Step, recap: string, resuming: boolean, handoffPreview: string, effectiveCwd: string, cfg: ProfileConfig, readOnly: boolean, relays?: ReadonlyMap<string, RelayDocument>): StepPrompt {
     const caps = getProviderCapabilities(cfg.kind)
     const useAbsoluteSharedDirs = effectiveCwd !== turn.cwd
     const rel = (p: string): string => (useAbsoluteSharedDirs ? p : (relative(turn.cwd, p) || '.'))
@@ -1016,10 +1046,7 @@ export class Orchestrator {
     if (turn.req.handoffDoc) {
       parts.push(`## 交接文档（前一个模型写给你的，文件：${turn.req.handoffDoc}）`, handoffPreview || '（文件读取失败，请自行打开上面的路径）', '', '请先阅读交接文档，在此基础上继续。', '')
     }
-    const stepIndex = turn.steps.indexOf(step)
-    const prev = turn.steps
-      .slice(0, stepIndex >= 0 ? stepIndex : turn.steps.length)
-      .filter((s) => s.status === 'done' || (s.kind === 'dispatch' && (s.status === 'error' || s.status === 'stopped')))
+    const prev = this.previousSteps(turn, step)
     if (prev.length) {
       parts.push('## 本轮前序步骤的结果')
       for (const s of prev) {
@@ -1031,12 +1058,15 @@ export class Orchestrator {
             ? ' [状态：已单独中止]'
             : ''
         const txt = stripMarks(s.text)
-        const body = txt.length > PREV_STEP_CHARS ? txt.slice(0, PREV_STEP_CHARS) + `\n…（已截断，完整内容见 ${rel(join(turn.runDir, `step-${s.n}.md`))}）` : txt
+        const packet = relays?.get(s.id)
+        const body = packet
+          ? [formatRelayForPrompt(packet, i18nState().locale), txt.slice(0, 1500)].filter(Boolean).join('\n\n')
+          : txt.length > PREV_STEP_CHARS ? txt.slice(0, PREV_STEP_CHARS) + `\n…（已截断，完整内容见 ${rel(join(turn.runDir, `step-${s.n}.md`))}）` : txt
         parts.push(
           `### 第 ${s.n} 步 · ${accountName}${statusTag}${s.task && s.kind !== 'own' ? `：${s.task}` : ''}`,
           body || (s.status === 'error' ? `（执行出错：${s.error || '未知错误'}）` : s.status === 'stopped' ? '（该子任务已被用户中止）' : '（无文字输出）')
         )
-        if (s.outputs.length) parts.push('产出与改动文件：', ...s.outputs.map((p) => `- ${relative(turn.cwd, p) || p}`))
+        if (!packet && s.outputs.length) parts.push('产出与改动文件：', ...s.outputs.map((p) => `- ${relative(turn.cwd, p) || p}`))
         parts.push('')
       }
       if (turn.batchMerges.length) {
@@ -1360,14 +1390,14 @@ export class Orchestrator {
               stepCwd,
               isolateSession: true,
               readOnly: access === 'read',
-              worktreeIsolated: isolated
+              worktreeIsolated: isolated,
+              collectChanges: isolated && worktreeBatch ? async () => {
+                const changes = await worktreeBatch.collectStepChanges(step.id, getConfig(step.profileId).name)
+                collectedChanges.push(changes)
+                step.relayFiles = changes.changes.slice(0, 30).map(({ path, status }) => ({ path, status }))
+                return new Set(changes.changes.map((change) => change.path)).size
+              } : undefined
             })
-
-            if (isolated && worktreeBatch && outcome.status === 'done') {
-              const cfg = getConfig(step.profileId)
-              const changes = await worktreeBatch.collectStepChanges(step.id, cfg.name)
-              collectedChanges.push(changes)
-            }
 
             step.status = outcome.status
             step.error = outcome.error
@@ -1379,6 +1409,7 @@ export class Orchestrator {
               stepId: step.id,
               status: outcome.status,
               marks: outcome.marks,
+              verification: step.verification,
               verdict: outcome.verdict ?? undefined
             })
           } finally {
@@ -1467,7 +1498,8 @@ export class Orchestrator {
         turnId: turn.req.turnId,
         stepId: step.id,
         status: 'stopped',
-        marks: outcome.marks
+        marks: outcome.marks,
+        verification: step.verification
       })
       if (turn.stopped || turn.abortedProfile === step.profileId) {
         return this.end(turn, 'stopped')
@@ -1487,7 +1519,8 @@ export class Orchestrator {
         turnId: turn.req.turnId,
         stepId: step.id,
         status: 'error',
-        marks: outcome.marks
+        marks: outcome.marks,
+        verification: step.verification
       })
       if (turn.req.mode === 'handoff') {
         this.emit({
@@ -1523,6 +1556,7 @@ export class Orchestrator {
       stepId: step.id,
       status: 'done',
       marks: outcome.marks,
+      verification: step.verification,
       verdict: outcome.verdict ?? undefined
     })
 
@@ -1548,6 +1582,101 @@ export class Orchestrator {
     void this.next(turn)
   }
 
+  private previousSteps(turn: Turn, step: Step): Step[] {
+    const index = turn.steps.indexOf(step)
+    return turn.steps.slice(0, index >= 0 ? index : turn.steps.length)
+      .filter((prior) => prior.status === 'done' || (prior.kind === 'dispatch' && (prior.status === 'error' || prior.status === 'stopped')))
+  }
+
+  private async finishStepRelay(turn: Turn, step: Step, info: {
+    profile: ProfileConfig
+    model: string | null
+    stepCwd: string
+    before: ReadonlyMap<string, string>
+    after?: ReadonlyMap<string, string>
+    error?: string | null
+    verdict: ReturnType<typeof verdictOf>
+  }): Promise<void> {
+    const { profile, model, stepCwd, before, after, error, verdict } = info
+    const stats = step.outputs.length || step.relayFiles?.length ? await relayDiffStats(stepCwd) : new Map<string, string>()
+    const outputs = relayFiles(turn.cwd, step.outputs, stats).map((file) => {
+      const path = join(turn.cwd, file.path)
+      const status = before.has(path) ? after && !after.has(path) && !existsSync(path) ? 'D' : 'M' : after?.has(path) ? 'A' : 'M'
+      return { ...file, status } as typeof file
+    })
+    const deleted = after
+      ? [...before.keys()].filter((path) => !after.has(path) && !existsSync(path)).slice(0, 30)
+      : []
+    const emittedFiles = [...(step.relayFiles ?? []).map((file) => {
+      const diffStat = stats.get(join(stepCwd, file.path))
+      return diffStat ? { ...file, diffStat } : file
+    }), ...outputs, ...relayFiles(turn.cwd, deleted, stats).map((file) => ({ ...file, status: 'D' as const }))]
+    const nextStep = turn.steps[turn.steps.indexOf(step) + 1]
+    const next = nextStep && hasProfile(nextStep.profileId) ? getConfig(nextStep.profileId) : profile
+    const locale = i18nState().locale
+    step.relayInput = {
+      goal: step.task || turn.serializedText,
+      from: { profileId: step.profileId, kind: profile.kind, actualModel: model },
+      to: { profileId: next.id, kind: next.kind },
+      reason: next.id !== step.profileId ? 'cross-model' : step.worktreeIsolated ? 'worktree' : 'manual',
+      outputs: emittedFiles, verification: step.verification, verdict, error, stepId: step.id,
+      createdAt: Date.now(), nextTask: nextStep?.task || turn.req.text,
+      sourceOutput: relative(turn.cwd, join(turn.runDir, `step-${step.n}.md`)), locale
+    }
+    try {
+      const directory = await relayDirectory(turn.cwd, ['.agentswitch', 'runs', basename(turn.runDir)])
+      const path = join(directory, `relay-${step.id}.json`)
+      await writeRelayPacket(path, buildStepRelay(step.relayInput))
+      step.relayFile = path
+    } catch (error) {
+      this.log(step.profileId, `[relay] ${String(error)}\n`)
+    }
+  }
+
+  private async preparePreviousRelays(turn: Turn, step: Step, profile: ProfileConfig): Promise<Map<string, RelayDocument>> {
+    const packets = new Map<string, RelayDocument>()
+    if (turn.req.mode === 'handoff') return packets
+    const locale = i18nState().locale
+    for (const prior of this.previousSteps(turn, step)) {
+      if (!prior.relayInput && !hasProfile(prior.profileId)) continue
+      const sourceProfile = hasProfile(prior.profileId) ? getConfig(prior.profileId) : null
+      const sourceModel = sourceProfile?.defaultModel
+      const reason = relayReason({ ...prior, model: prior.model || sourceModel || null },
+        { profileId: step.profileId, model: step.model || profile.defaultModel || null },
+        stripMarks(prior.text), PREV_STEP_CHARS)
+      if (!reason) continue
+      const to = { profileId: step.profileId, kind: profile.kind }
+      const input: StepRelayInput = {
+        ...(prior.relayInput ?? {
+          goal: prior.task || turn.serializedText,
+          from: { profileId: prior.profileId, kind: sourceProfile!.kind, actualModel: prior.model || sourceModel || null },
+          outputs: [], error: prior.error, stepId: prior.id, createdAt: Date.now()
+        }),
+        to, reason, nextTask: step.task || turn.req.text, mergeReports: turn.batchMerges, locale
+      }
+      const prepare = async (): Promise<RelayDocument> => {
+        let packet = buildStepRelay(input)
+        if (!prior.relayFile) return packet
+        try {
+          const stored = await readRelayPacket(prior.relayFile)
+          if (stored.id !== packet.id) throw new Error('Relay identity changed')
+          if (stored.edited) packet = { ...stored, to: { ...to, reason } }
+          if (!prior.relay) {
+            const ref = toRelayRef(packet, prior.relayFile, await realpath(turn.cwd), locale)
+            await writeRelayPacket(prior.relayFile, packet)
+            prior.relay = ref
+          }
+        } catch (error) {
+          this.log(step.profileId, `[relay] ${String(error)}\n`)
+        }
+        return packet
+      }
+      prior.relayPending = prior.relayPending ? prior.relayPending.then(prepare, prepare) : prepare()
+      packets.set(prior.id, await prior.relayPending)
+    }
+    return packets
+  }
+
   private async executeStepProcess(
     turn: Turn,
     step: Step,
@@ -1556,6 +1685,7 @@ export class Orchestrator {
       isolateSession: boolean
       readOnly: boolean
       worktreeIsolated: boolean
+      collectChanges?: () => Promise<number>
     }
   ): Promise<{
     status: StepStatus
@@ -1632,6 +1762,18 @@ export class Orchestrator {
       return { status: 'stopped', reply: '', marks: readMarks(step.text), verdict: null, error: null, rateLimited: false }
     }
 
+    const relays = await this.preparePreviousRelays(turn, step, cfg)
+    if (turn.stopped || turn.ending || turn.stoppedSteps.has(step.id)) {
+      await history?.dispose().catch(() => {})
+      return { status: 'stopped', reply: '', marks: readMarks(step.text), verdict: null, error: null, rateLimited: false }
+    }
+
+    // Dispatch targets and parallel merge reports can be determined only after the source step ends.
+    for (const prior of this.previousSteps(turn, step)) {
+      if (!relays.has(prior.id) || !prior.relay || prior.relayAnnounced) continue
+      prior.relayAnnounced = true
+      this.emit({ kind: 'relay-consumed', threadId, turnId: turn.req.turnId, stepId: prior.id, relay: prior.relay })
+    }
     step.status = 'running'
     void this.writeTask(turn)
     this.emit({ kind: 'step-start', ...ids, ...(worktreeIsolated ? { worktreeIsolated: true } : {}) })
@@ -1642,7 +1784,7 @@ export class Orchestrator {
     }
     this.busy.set(cfg.id, (this.busy.get(cfg.id) ?? 0) + 1)
     this.onState()
-    const { prompt, system: baseFixed } = this.prompt(turn, step, recap.text, !!resume, handoffPreview, stepCwd, cfg, readOnly)
+    const { prompt, system: baseFixed } = this.prompt(turn, step, recap.text, !!resume, handoffPreview, stepCwd, cfg, readOnly, relays)
     // Global capability library: the same enabled MCP / hooks / rules / skills for every account and CLI.
     let baseFixedExtra = ''
     let capabilityPlan: RunCapabilityPlan | undefined
@@ -1679,8 +1821,11 @@ export class Orchestrator {
       return isAbsolute(filePath) ? filePath : join(turn.cwd, filePath)
     }
 
+    const runs: Parameters<typeof collectRunActivity>[0] = new Map()
     const emit = (event: AgentEvent): void => {
       if (turn.abortedProfile === cfg.id) return
+      this.stallWatchdog?.touch(step.id, event)
+      collectRunActivity(runs, event)
       if (event.t === 'session' && caps.supportsResume && !isolateSession && !worktreeIsolated &&
           !turn.stopped && !turn.stoppedSteps.has(step.id) && /^[^\s\x00-\x1f\x7f]+$/.test(event.id)) {
         try {
@@ -1773,37 +1918,50 @@ export class Orchestrator {
       this.emit({ kind: 'agent', ...ids, event })
     }
 
-    const handle = runAgent(
-      {
-        ref: ids,
-        cfg,
-        model,
-        prompt,
-        promptWithoutThreadHistory: acp && recap.readable ? () => {
-          const fallback = budgetedHandoff(entries, budget, !resume, false)
-          return this.prompt(turn, step, fallback.text, !!resume, handoffPreview, stepCwd, cfg, readOnly).prompt
-        } : undefined,
-        freshPrompt: resume && (acp || cfg.kind === 'kiro') ? (hasHistory = !!threadHistory) => {
-          const freshEntries = unseenTranscript(numberedTranscript, cfg.id, false)
-          const freshRecap = budgetedHandoff(freshEntries, budget, true, hasHistory && !!threadHistory)
-          return this.prompt(turn, step, freshRecap.text, false, handoffPreview, stepCwd, cfg, readOnly).prompt
-        } : undefined,
-        system,
-        freshSystem: cfg.kind === 'kiro' ? fixed ?? undefined : undefined,
-        cwd: stepCwd,
-        attachments: turn.attachments,
-        images: caps.supportsImageInput ? turn.attachments.filter((a) => a.isImage && /\.(png|jpe?g|gif|webp)$/i.test(a.absPath)).map((a) => a.absPath) : [],
-        resume,
-        outDir: turn.outDir,
-        threadHistory,
-        capabilities: capabilityPlan,
-        planFirst: turn.req.planFirst === true && turn.req.mode !== 'handoff' && step.kind === 'own' && step.profileId === turn.req.driver.profileId,
-        readOnly
-      },
-      emit,
-      (text) => { if (turn.abortedProfile !== cfg.id) this.log(cfg.id, text) },
-      cfg.autoApprove
-    )
+    const registry = activeProcessRegistry()
+    registry?.beginStep({ ...ids, cwd: stepCwd, startedAt: Date.now() })
+    this.stallWatchdog?.start(ids)
+    const finishWatch = () => {
+      this.stallWatchdog?.finish(step.id, turn.stopped || turn.stoppedSteps.has(step.id) || turn.abortedProfile === cfg.id)
+      registry?.endStep(step.id)
+    }
+    let handle: RunHandle
+    try {
+      handle = runAgent(
+        {
+          ref: ids,
+          cfg,
+          model,
+          prompt,
+          promptWithoutThreadHistory: acp && recap.readable ? () => {
+            const fallback = budgetedHandoff(entries, budget, !resume, false)
+            return this.prompt(turn, step, fallback.text, !!resume, handoffPreview, stepCwd, cfg, readOnly, relays).prompt
+          } : undefined,
+          freshPrompt: resume && (acp || cfg.kind === 'kiro') ? (hasHistory = !!threadHistory) => {
+            const freshEntries = unseenTranscript(numberedTranscript, cfg.id, false)
+            const freshRecap = budgetedHandoff(freshEntries, budget, true, hasHistory && !!threadHistory)
+            return this.prompt(turn, step, freshRecap.text, false, handoffPreview, stepCwd, cfg, readOnly, relays).prompt
+          } : undefined,
+          system,
+          freshSystem: cfg.kind === 'kiro' ? fixed ?? undefined : undefined,
+          cwd: stepCwd,
+          attachments: turn.attachments,
+          images: caps.supportsImageInput ? turn.attachments.filter((a) => a.isImage && /\.(png|jpe?g|gif|webp)$/i.test(a.absPath)).map((a) => a.absPath) : [],
+          resume,
+          outDir: turn.outDir,
+          threadHistory,
+          capabilities: capabilityPlan,
+          planFirst: turn.req.planFirst === true && turn.req.mode !== 'handoff' && step.kind === 'own' && step.profileId === turn.req.driver.profileId,
+          readOnly
+        },
+        emit,
+        (text) => { if (turn.abortedProfile !== cfg.id) this.log(cfg.id, text) },
+        cfg.autoApprove
+      )
+    } catch (error) {
+      finishWatch()
+      throw error
+    }
 
     const runningEntry = turn.running.get(step.id)
     if (runningEntry) {
@@ -1814,6 +1972,7 @@ export class Orchestrator {
     }
 
     const r = await handle.done.finally(async () => {
+      finishWatch()
       try {
         await history?.dispose()
       } catch (error) {
@@ -1904,10 +2063,12 @@ export class Orchestrator {
       }
     }
 
+    let relayAfter: Map<string, string> | undefined
     // Fallback disk snapshot for files changed on disk but not reported by CLI events
     if (!worktreeIsolated) {
       outputFilter = createOutputFilter(stepCwd, { allowDirs })
       const after = await snapshot(stepCwd, allowDirs, outputFilter)
+      relayAfter = after
       let extra = 0
       for (const [p, sig] of after) {
         if (before.get(p) === sig || reported.has(p) || extra >= 30) continue
@@ -1931,12 +2092,31 @@ export class Orchestrator {
     if (pendingText === '<') this.emit({ kind: 'agent', ...ids, event: { t: 'text', delta: pendingText } })
     const marks = readMarks(step.text)
     const reply = stripMarks(step.text)
+    let changesCount = 0
+    if (r.ok && !wasStepStopped && options.collectChanges) {
+      try { changesCount = await options.collectChanges() }
+      catch (error) {
+        // As before this refactor: a failed collection must fail the step, never drop its changes silently.
+        this.log(cfg.id, `[worktree] ${String(error)}\n`)
+        throw error
+      }
+    }
+    step.verification = verifyExecution({ stepId: step.id, reply, activities: runs.values(),
+      outputsCount: step.outputs.length + changesCount, redact: redactCommand }) ?? undefined
+    if (step.verification) {
+      try { atomicWrite(join(turn.runDir, `step-${step.n}.verify.json`), JSON.stringify(step.verification, null, 2)) }
+      catch (error) { this.log(cfg.id, `[sentinel] ${String(error)}\n`) }
+    }
     try {
       await writeFile(join(turn.runDir, `step-${step.n}.md`), reply)
       await writeFile(join(turn.runDir, `step-${step.n}.files.json`), JSON.stringify(step.outputs, null, 2))
     } catch {
       /* ignore */
     }
+
+    const verdict = r.ok && !wasStepStopped && step.review ? verdictOf(reply) : null
+    await this.finishStepRelay(turn, step, { profile: cfg, model: resolveRunModel(cfg, r.model, step.model) || model,
+      before, after: relayAfter, stepCwd, error: r.error, verdict })
 
     if (wasStepStopped) {
       return { status: 'stopped', reply, marks, verdict: null, error: null, rateLimited: r.rateLimited }
@@ -1946,7 +2126,6 @@ export class Orchestrator {
       return { status: 'error', reply, marks, verdict: null, error: r.error, rateLimited: r.rateLimited }
     }
 
-    const verdict = step.review ? verdictOf(reply) : null
     if (step.review && !verdict) this.emit({ kind: 'agent', ...ids, event: { t: 'notice', message: t('main.noVerdict') } })
     return { status: 'done', reply, marks, verdict, error: null, rateLimited: false }
   }

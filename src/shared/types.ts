@@ -1,3 +1,5 @@
+import type { RelayRef } from './relay'
+import type { ExecutionVerification, StallState } from './sentinel'
 import type { Locale } from './i18n'
 import type { TranscriptEntry } from './transcript'
 import type { ReplyMarks } from './markers'
@@ -751,6 +753,7 @@ export interface HistoryStat {
 }
 
 export interface HistoryThread {
+  sourcePath?: string
   entry: HistoryEntry
   messages: HistoryMessage[]
   /** Set when the session could only be partly read (shown as a notice, never an error). */
@@ -801,7 +804,9 @@ export type ChatEvent =
     }
   | { kind: 'step-start'; threadId: string; turnId: string; stepId: string; worktreeIsolated?: boolean }
   | { kind: 'agent'; threadId: string; turnId: string; stepId: string; event: AgentEvent }
-  | { kind: 'step-end'; threadId: string; turnId: string; stepId: string; status: StepStatus; marks?: ReplyMarks; verdict?: { status: 'PASS' | 'REJECT'; reason: string } }
+  | { kind: 'step-end'; threadId: string; turnId: string; stepId: string; status: StepStatus; verification?: ExecutionVerification; relay?: RelayRef; marks?: ReplyMarks; verdict?: { status: 'PASS' | 'REJECT'; reason: string } }
+  | { kind: 'relay-consumed'; threadId: string; turnId: string; stepId: string; relay: RelayRef }
+  | ({ kind: 'sentinel-stall' } & StallState)
   | { kind: 'batch-merge'; threadId: string; turnId: string; report: DispatchBatchMergeReport }
   | { kind: 'paused'; threadId: string; turnId: string; reason: string }
   /** Handoff document written (mode 'handoff', or exported from the transcript). */
@@ -928,6 +933,7 @@ export interface ActiveProcEntry {
   startedAt: number
   /** Executable basename / trusted entry only (no args, prompts or secrets). Used to verify before killing. */
   commandHint: string
+  cwd?: string
 }
 
 export interface PullRequest {
@@ -1130,7 +1136,34 @@ export const IPC = {
   attachRegister: 'attach:register',
   attachRead: 'attach:read',
   chatStoreOpen: 'chat:storeOpen',
+  chatDiagnoseContext: 'chat:diagnoseContext',
   chatLoadThread: 'chat:loadThread',
+  sentinelProcesses: 'sentinel:processes',
+  sentinelCleanOrphans: 'sentinel:cleanOrphans',
+  sentinelRoutines: 'sentinel:routines',
+  sentinelSaveRoutine: 'sentinel:saveRoutine',
+  sentinelDeleteRoutine: 'sentinel:deleteRoutine',
+  sentinelRunRoutine: 'sentinel:runRoutine',
+  sentinelReceipts: 'sentinel:receipts',
+  sentinelChanged: 'sentinel:changed',
+  sentinelRestartStep: 'sentinel:restartStep',
+  sentinelSetAlerts: 'sentinel:setAlerts',
+  sentinelLaunchRoutine: 'sentinel:launchRoutine',
+  sentinelRoutineLaunched: 'sentinel:routineLaunched',
+  projectContinuity: 'project:continuity',
+  projectRevealArtifact: 'project:revealArtifact',
+  relayRead: 'relay:read',
+  relayUpdate: 'relay:update',
+  relayBuildThread: 'relay:buildThread',
+  vaultStats: 'vault:stats',
+  vaultSnapshots: 'vault:snapshots',
+  vaultSnapshot: 'vault:snapshot',
+  vaultPrepareRestore: 'vault:prepareRestore',
+  vaultReconcile: 'vault:reconcile',
+  vaultPrepareRecovery: 'vault:prepareRecovery',
+  vaultExport: 'vault:export',
+  vaultImport: 'vault:import',
+  vaultNotices: 'vault:notices',
   chatLoadPage: 'chat:loadPage',
   chatVerifyLegacyBackup: 'chat:verifyLegacyBackup',
   chatLoadActivityDetail: 'chat:loadActivityDetail',
@@ -1793,4 +1826,15 @@ export interface OnboardingState {
   completed: boolean
   /** userData had no config yet when this run started (a brand-new install). */
   firstRun: boolean
+}
+
+/** Main asks the renderer to open a background chat and send a routine's prompt in it. */
+export interface RoutineLaunchRequest {
+  requestId: string
+  threadId: string
+  turnId: string
+  projectDir: string
+  title: string
+  prompt: string
+  driver: { profileId: ProfileId; kind: ProfileKind; name: string; model: string | null }
 }

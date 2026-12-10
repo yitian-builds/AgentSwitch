@@ -92,3 +92,37 @@ describe('ProcessRegistry', () => {
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual([])
   })
 })
+
+describe('Sentinel leftover collection', () => {
+  it('reports observed descendants only and vetoes a changed identity or unrelated group member', async () => {
+    const now = Date.now()
+    const step = { threadId: 'example', stepId: 'example-step', cwd: '/fixtures/project', startedAt: now - 5000 }
+    const root = { ...entry, ...step, startedAt: now - 3600 }
+    const parent = { ...leader, startedAt: Math.floor(root.startedAt / 1000) * 1000, ppid: 10 }
+    const child = { pid: 3500, pgid: entry.pgid, command: 'example-server', ppid: entry.pid, startedAt: now - 3000 }
+    const tooOld = { ...child, pid: 3600, startedAt: now - 100_000 }
+    const user = { ...child, pid: 4000, pgid: 4000, command: 'user-server', ppid: 1 }
+    let snapshot = [parent, child, tooOld, user]
+    const signal = vi.fn((_target: number, sig: NodeJS.Signals | 0) => sig !== 0)
+    const workingDirs = async (pids: number[]) => new Map(pids.map((pid) => [pid, '/Volumes/Fixture/example']))
+    const registry = new ProcessRegistry(dir, { inspect: async () => snapshot, signal, workingDirs })
+    registry.beginStep(step)
+    registry.register(root)
+    await registry.scanLeftovers()
+    const detached = { ...child, pgid: child.pid, ppid: 1 }
+    snapshot = [detached, { ...tooOld, pgid: tooOld.pid, ppid: 1 }, user]
+    registry.unregister(root)
+    registry.endStep(step.stepId, now)
+    await registry.scanLeftovers()
+    expect(registry.processes(new Set())).toEqual([expect.objectContaining({ pid: child.pid, status: 'orphan', isExternalVolume: true })])
+    expect(signal).not.toHaveBeenCalled()
+    snapshot = [{ ...detached, command: 'new process' }, user]
+    expect(await registry.cleanOrphans([child.pid, user.pid])).toBe(0)
+    snapshot = [detached, { ...user, pgid: detached.pgid }]
+    expect(await registry.cleanOrphans([child.pid])).toBe(0)
+    expect(signal).not.toHaveBeenCalled()
+    snapshot = [detached, user]
+    expect(await registry.cleanOrphans([child.pid, user.pid])).toBe(1)
+    expect(signal.mock.calls).toEqual([[-child.pid, 'SIGTERM'], [-child.pid, 0]])
+  })
+})

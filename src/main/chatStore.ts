@@ -1,3 +1,4 @@
+import type { ContextPayloadSize } from '@shared/contextDoctor'
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { lstat, mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises'
@@ -5,17 +6,20 @@ import { ChatSearchIndex } from './chatSearchIndex'
 import { chatMetadata } from './chatSummary'
 import { limitConcurrency } from './ioLimit'
 import { isAutoApprove } from './autoApprove'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { storedThread, type ChatChanges, type ChatIndex, type ChatSaveResult, type ChatSearchHit, type ChatSearchRequest, type ChatState, type ChatThreadPatch, type Thread, type Message, type OpenChats, type OutputFileRef, type QueuedMessage, type StoredThread, type ThreadWorktree } from '@shared/chat'
 import { sanitizeReviewNotes } from '@shared/reviewNotes'
 import { parseStoredPullRequest } from './pullRequestParse'
+import { SessionVault } from './sessionVault'
+import { hasExternalizablePayload, hydrateThread, hydrateThreadAsync, pruneThreadBlobs,
+  serializeThreadForDisk, serializeThreadForDiskAsync } from './vaultBlobs'
 
 const INDEX = 'index.json'
 const BACKUP = 'legacy-localstorage-backup.json'
 const chatIo = limitConcurrency(2)
 const chatFile = (name: string) => /^(?:[a-z0-9_-]{1,160}|~[a-f0-9]{64})\.json$/.test(name) && name !== INDEX && name !== BACKUP
 
-function threadFile(id: string): string {
+export function threadFile(id: string): string {
   // Use a distinct namespace for imported IDs that may collide on a case-insensitive filesystem.
   if (/^[a-z0-9_-]{1,160}$/.test(id) && !/^(index|legacy-localstorage-backup|con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(id)) {
     return id + '.json'
@@ -23,10 +27,11 @@ function threadFile(id: string): string {
   return '~' + createHash('sha256').update(JSON.stringify(id)).digest('hex') + '.json'
 }
 
-function atomicWrite(path: string, data: string): void {
+export function atomicWrite(path: string, data: string): void {
   const tmp = path + '.' + randomUUID() + '.tmp'
   try {
     writeFileSync(tmp, data, { encoding: 'utf8', flag: 'wx', mode: 0o600, flush: true })
+    JSON.parse(data)
     renameSync(tmp, path)
   } catch (error) {
     try { rmSync(tmp, { force: true }) } catch { /* Preserve the original write error. */ }
@@ -177,10 +182,14 @@ export function parseThread(value: unknown): StoredThread {
   })
 }
 
-function readThread(path: string, name: string): StoredThread {
-  const thread = parseThread(JSON.parse(readFileSync(path, 'utf8')))
+function parseThreadFile(raw: string, name: string): StoredThread {
+  const thread = parseThread(JSON.parse(raw))
   if (threadFile(thread.id) !== name) throw new Error('Chat ID does not match its file')
   return thread
+}
+
+function readThread(path: string, name: string): StoredThread {
+  return hydrateThread(parseThreadFile(readFileSync(path, 'utf8'), name), dirname(path))
 }
 
 function healInterruptedThread(thread: StoredThread): StoredThread {
@@ -218,8 +227,8 @@ function projectThread(thread: StoredThread): StoredThread {
         if (!detail) return activity
         return { ...activity, detailDeferred: true, detail: { tool: detail.tool, exitCode: detail.exitCode } }
       }),
-      others: (message.others ?? []).map(({ kind, payload }) => ({
-        kind, payload: '', payloadLength: typeof payload === 'string' ? payload.length : 0
+      others: (message.others ?? []).map(({ kind, payload, payloadLength }) => ({
+        kind, payload: '', payloadLength: payloadLength ?? (typeof payload === 'string' ? payload.length : 0)
       }))
     })
   }
@@ -316,9 +325,7 @@ async function optional<T>(operation: Promise<T>): Promise<T | null> {
 }
 
 async function readThreadAsync(path: string, name: string): Promise<StoredThread> {
-  const thread = parseThread(JSON.parse(await readFile(path, 'utf8')))
-  if (threadFile(thread.id) !== name) throw new Error('Chat ID does not match its file')
-  return thread
+  return hydrateThreadAsync(parseThreadFile(await readFile(path, 'utf8'), name), dirname(path))
 }
 
 function summarize(thread: StoredThread, count = thread.messages.length): Thread {
@@ -348,6 +355,7 @@ async function stageWrite(path: string, data: string): Promise<string> {
     } finally {
       await file.close()
     }
+    JSON.parse(data)
     return temp
   } catch (error) {
     await rm(temp, { force: true }).catch(() => {})
@@ -355,12 +363,13 @@ async function stageWrite(path: string, data: string): Promise<string> {
   }
 }
 
-async function atomicWriteAsync(path: string, data: string): Promise<void> {
+export async function atomicWriteAsync(path: string, data: string): Promise<void> {
   const temp = await stageWrite(path, data)
   try { await rename(temp, path) } finally { await rm(temp, { force: true }).catch(() => {}) }
 }
 
 export class ChatStore {
+  readonly vault: SessionVault
   private readonly dir: string
   private session = 0
   private revision = 0
@@ -377,6 +386,7 @@ export class ChatStore {
     private readonly log: ChatStoreLog = () => {}
   ) {
     this.dir = join(userData, 'chats')
+    this.vault = new SessionVault(userData, (id) => this.loadThread(id, true), hasActiveTurn)
   }
 
   private reportFailure(event: string, error: unknown, threadId?: string): Extract<ChatSaveResult, { ok: false }> {
@@ -407,7 +417,7 @@ export class ChatStore {
     }
   }
 
-  private async readChats(full: boolean): Promise<{ state: ChatState; index: DiskIndex | null }> {
+  private async readChats(full: boolean, repair = true): Promise<{ state: ChatState; index: DiskIndex | null }> {
     const index = await this.readIndex()
     const cached = new Map(index?.summaries?.filter((entry) => entry && typeof entry.file === 'string')
       .map((entry) => [entry.file, entry]))
@@ -429,17 +439,27 @@ export class ChatStore {
             this.searchIndex.updateMetadata(old.summary, name, info.mtimeMs, info.size)
             return
           }
-          const metadata = full ? null : await chatMetadata(createReadStream(path, { encoding: 'utf8' }) as AsyncIterable<string>)
-          const thread = parseThread(JSON.parse(metadata?.json ?? await readFile(path, 'utf8')))
-          if (threadFile(thread.id) !== name) throw new Error('Chat ID does not match its file')
+          let metadata = null
+          let thread: StoredThread | null
+          let fingerprint: NonNullable<ReturnType<typeof lstatSync>> = info
+          try {
+            metadata = full ? null : await chatMetadata(createReadStream(path, { encoding: 'utf8' }) as AsyncIterable<string>)
+            thread = metadata ? parseThreadFile(metadata.json, name) : await readThreadAsync(path, name)
+          } catch (error) {
+            if (!repair || (error as ChatFault).code) throw error
+            thread = this.recoverDamagedThread(path, name, info)
+            if (!thread) throw error
+            fingerprint = lstatSync(path)!
+          }
+          if (!thread) return
           if (thread.preview) return
           const summary = summarize(thread, metadata?.messageCount)
-          summaries.set(thread.id, { file: name, bytes: info.size, mtime: info.mtimeMs, summary })
+          summaries.set(thread.id, { file: name, bytes: fingerprint.size, mtime: fingerprint.mtimeMs, summary })
           threads.set(thread.id, full ? thread : summary)
           if (full || !metadata) {
-            this.searchIndex.indexThread(thread, name, info.mtimeMs, info.size)
+            this.searchIndex.indexThread(thread, name, fingerprint.mtimeMs, fingerprint.size)
           } else {
-            this.searchIndex.updateMetadata(summary, name, info.mtimeMs, info.size)
+            this.searchIndex.updateMetadata(summary, name, fingerprint.mtimeMs, fingerprint.size)
           }
         } catch {
           console.warn('[chatStore] skipping unreadable chat file', name)
@@ -460,10 +480,14 @@ export class ChatStore {
 
   /** Full read for offline verification and compatibility tests. */
   async load(): Promise<ChatState> {
-    return (await this.readChats(true)).state
+    return this.runSerial(async () => (await this.readChats(true)).state)
   }
 
-  async listSummaries(): Promise<ChatState> {
+  listSummaries(): Promise<ChatState> {
+    return this.runSerial(() => this.readSummaries())
+  }
+
+  private async readSummaries(): Promise<ChatState> {
     const { state, index } = await this.readChats(false)
     if (this.summaries.size && (index?.summaries?.length !== this.summaries.size ||
         index.summaries.some((entry) => this.summaries.get(entry?.summary?.id) !== entry))) {
@@ -490,7 +514,7 @@ export class ChatStore {
         console.warn('[chatStore] could not complete legacy migration', (error as ChatFault).code ?? (error as ChatFault).name)
       }
 
-      const { state: loaded, index } = await this.readChats(full)
+      const { state: loaded, index } = await this.readChats(full, legacy === null || migrationComplete)
       this.legacyDeleted = new Set(index?.legacyDeleted)
       this.migrationPending = legacy !== null && !migrationComplete && !(aliasOnly && hasBackup)
       this.selection = { order: loaded.threads.map((thread) => thread.id), activeId: loaded.activeId }
@@ -507,8 +531,46 @@ export class ChatStore {
     })
   }
 
+  /** In-memory summaries (no disk scan), as last saved by the renderer. */
+  getSummariesSnapshot(): Thread[] {
+    return [...this.summaries.values()].map((entry) => entry.summary)
+  }
+
+  /** Read-only diagnosis path. Recovery, migration and blob hydration belong to normal chat reads. */
+  async readContextSource(id: string): Promise<StoredThread | null> {
+    const name = threadFile(id)
+    const path = join(this.dir, name)
+    return chatIo(async () => {
+      if (!(await optional(lstat(path)))?.isFile()) return null
+      const raw = await optional(readFile(path, 'utf8'))
+      return raw === null ? null : parseThreadFile(raw, name)
+    })
+  }
+
+  async payloadSizes(threadId: string, source?: StoredThread): Promise<ContextPayloadSize[]> {
+    const thread = source ?? await this.readContextSource(threadId)
+    const sizes: ContextPayloadSize[] = []
+    for (const message of thread?.messages ?? []) {
+      if (message.role !== 'assistant') continue
+      message.activity.forEach((entry, index) => {
+        sizes.push({ messageId: message.id, turnId: message.turnId, index, kind: 'activity',
+          tool: entry.detail?.tool ?? entry.type,
+          bytes: entry.blobRef?.bytes ?? (entry.detail ? Buffer.byteLength(JSON.stringify(entry.detail)) : 0) })
+      })
+      message.others?.forEach((entry, index) => {
+        sizes.push({ messageId: message.id, turnId: message.turnId, index, kind: 'other', tool: entry.kind,
+          bytes: entry.blobRef?.bytes ?? Math.max(Buffer.byteLength(entry.payload ?? ''), entry.payloadLength ?? 0) })
+      })
+    }
+    return sizes
+  }
+
   loadThread(id: string, full = false): Promise<StoredThread | null> {
     return this.runSerial(() => this.readThreadBody(id, full, true))
+  }
+
+  private needsRecovery(id: string, thread: StoredThread): boolean {
+    return !!this.hasActiveTurn && !this.hasActiveTurn(id) && healInterruptedThread(thread) !== thread
   }
 
   private readThreadBody(id: string, full: boolean, heal = false): Promise<StoredThread | null> {
@@ -518,18 +580,32 @@ export class ChatStore {
       for (;;) {
         const info = await optional(lstat(path))
         if (!info?.isFile()) return null
-        const thread = await optional(readThreadAsync(path, name))
-        if (!thread) return null
-        let fingerprint = info
-        const healed = heal && this.hasActiveTurn && !this.hasActiveTurn(id) ? healInterruptedThread(thread) : thread
-        if (healed !== thread) {
+        const raw = await optional(readFile(path, 'utf8'))
+        if (raw === null) return null
+        let disk: StoredThread
+        try {
+          disk = parseThreadFile(raw, name)
+        } catch {
+          if (!this.sameFile(path, info)) continue
+          const recovered = this.recoverDamagedThread(path, name, info)
+          if (!recovered) return null
+          continue
+        }
+        const needsHeal = heal && this.needsRecovery(id, disk)
+        const migrate = heal && info.size > 2 * 1024 * 1024 && hasExternalizablePayload(disk)
+        const thread = await hydrateThreadAsync(disk, this.dir, !full && !needsHeal && !migrate)
+        let fingerprint: NonNullable<ReturnType<typeof lstatSync>> = info
+        const healed = needsHeal ? healInterruptedThread(thread) : thread
+        if (needsHeal || migrate) {
           try {
             // A synchronous renderer flush can publish during the async read. Re-read the
             // replacement before committing a repair and keep the check and rename synchronous.
-            const current = lstatSync(path)
-            if (current.ino !== info.ino || current.mtimeMs !== info.mtimeMs || current.size !== info.size) continue
-            atomicWrite(path, JSON.stringify(healed))
-            fingerprint = lstatSync(path)
+            if (!this.sameFile(path, info)) continue
+            if (migrate) this.vault.snapshotThread(thread, 'pre-recovery')
+            const data = serializeThreadForDisk(healed, this.dir)
+            atomicWrite(path, data)
+            this.pruneBlobs(data)
+            fingerprint = lstatSync(path)!
             this.summaries.set(id, { file: name, bytes: fingerprint.size, mtime: fingerprint.mtimeMs, summary: summarize(healed) })
             atomicWrite(join(this.dir, INDEX), this.serializeIndex(this.selection))
           } catch (error) {
@@ -538,10 +614,33 @@ export class ChatStore {
             if (fingerprint === info) return full ? healed : projectThread(healed)
           }
         }
+        if (!this.sameFile(path, fingerprint)) continue
         this.searchIndex.indexThread(healed, name, fingerprint.mtimeMs, fingerprint.size)
         return full ? healed : projectThread(healed)
       }
     })
+  }
+
+  private sameFile(path: string, previous: NonNullable<ReturnType<typeof lstatSync>>): boolean {
+    const current = lstatSync(path, { throwIfNoEntry: false })
+    return !!current && current.ino === previous.ino && current.mtimeMs === previous.mtimeMs && current.size === previous.size
+  }
+
+  private recoverDamagedThread(path: string, name: string, info: NonNullable<ReturnType<typeof lstatSync>>): StoredThread | null {
+    if (!this.sameFile(path, info)) return null
+    const result = this.vault.quarantine(name)
+    if (!result) return null
+    atomicWrite(path, serializeThreadForDisk(result.thread, this.dir))
+    this.vault.recordRestore(result.thread.id, result.snapshotId)
+    return result.thread
+  }
+
+  private pruneBlobs(data: string): void {
+    pruneThreadBlobs(JSON.parse(data) as StoredThread, this.dir)
+  }
+
+  private prunePublishedBlobs(path: string): void {
+    try { this.pruneBlobs(readFileSync(path, 'utf8')) } catch { /* Cleanup is best effort. */ }
   }
 
   async detail(threadId: string, messageId: string, index: number, type: 'activity' | 'other') {
@@ -623,7 +722,7 @@ export class ChatStore {
           threadId = thread.id
           const name = threadFile(thread.id)
           const stored = storedThread(thread)
-          atomicWrite(join(this.dir, name), JSON.stringify(stored))
+          atomicWrite(join(this.dir, name), serializeThreadForDisk(stored, this.dir))
           flushedThreads.push({ thread: stored, file: name })
         }
       }
@@ -634,7 +733,7 @@ export class ChatStore {
         const prior = fileExists(path) ? readThread(path, name) : null
         if (!prior) throw new ChatSaveError('E_PATCH_BASE_MISSING', 'cannot apply a chat patch without its original file', patch.fields.id)
         const merged = mergePatch(prior, patch)
-        atomicWrite(path, JSON.stringify(merged))
+        atomicWrite(path, serializeThreadForDisk(merged, this.dir))
         flushedThreads.push({ thread: merged, file: name })
       }
       threadId = undefined
@@ -659,6 +758,11 @@ export class ChatStore {
       atomicWrite(join(this.dir, INDEX), this.serializeIndex(this.selection))
       // Changed files will be re-indexed on the next open via the file fingerprint.
       this.revision = revision as number
+      // A synchronous quit flush can overtake a staged save. Wait for that save to
+      // publish or withdraw before using the final on-disk references for cleanup.
+      if (flushedThreads.length) void this.runSerial(async () => {
+        for (const { file } of flushedThreads) this.prunePublishedBlobs(join(this.dir, file))
+      })
       return { ok: true }
     } catch (error) {
       return this.reportFailure('chat flush failed', error, threadId)
@@ -709,7 +813,8 @@ export class ChatStore {
         const file = threadFile(thread.id)
         const target = join(this.dir, file)
         try {
-          const temp = await stageWrite(target, JSON.stringify(thread))
+          const data = await serializeThreadForDiskAsync(thread, this.dir)
+          const temp = await stageWrite(target, data)
           staged.push({ temp, target })
           const { size, mtimeMs } = await lstat(temp)
           summaries.push({ file, bytes: size, mtime: mtimeMs, summary: summarize(thread) })
@@ -766,12 +871,15 @@ export class ChatStore {
     for (const { temp, target } of staged) renameSync(temp, target)
     for (const id of changes.deletes) {
       rmSync(join(this.dir, threadFile(id)), { force: true })
+      this.vault.archiveDeletedThread(id)
       this.summaries.delete(id)
       this.searchIndex.removeThread(id)
     }
     for (const entry of summaries) this.summaries.set(entry.summary.id, entry)
     for (const item of stagedThreads) this.searchIndex.indexThread(item.thread, item.file, item.mtime, item.bytes)
     if (changes.index) this.selection = changes.index
+    // A rebase may have published a different file. Prune only from its final references.
+    for (const { target } of staged) this.prunePublishedBlobs(target)
   }
 
   private serializeIndex(selection: ChatIndex, summaries = this.summaries, deleted = this.legacyDeleted): string {
@@ -783,7 +891,7 @@ export class ChatStore {
     if (!Array.isArray(legacy?.threads)) throw new Error('Invalid legacy chats')
     const indexPath = join(this.dir, INDEX)
     const priorIndex = await this.readIndex()
-    const prior = (await this.readChats(false)).state
+    const prior = (await this.readChats(false, false)).state
     const deleted = new Set(priorIndex?.legacyDeleted)
     await mkdir(this.dir, { recursive: true })
 
@@ -801,7 +909,7 @@ export class ChatStore {
           if (!info.isFile()) throw new Error('Expected a regular file')
           await readThreadAsync(path, name)
         } else {
-          const data = JSON.stringify(thread)
+          const data = await serializeThreadForDiskAsync(thread, this.dir)
           await atomicWriteAsync(path, data)
           if (await readFile(path, 'utf8') !== data) throw new Error('Chat read-back failed')
         }

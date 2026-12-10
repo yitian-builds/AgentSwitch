@@ -828,7 +828,64 @@ export function claudePath(entry: HistoryEntry): string | null {
   return meta ? meta[0] : null
 }
 
-export async function openHistory(key: string): Promise<HistoryThread> {
+/** Open a session already bound to a local chat, even when the history list hides it. */
+async function openBoundHistory(profile: ProfileConfig, sessionId: string): Promise<HistoryThread> {
+  const kind = profile.kind
+  const unavailable = () => Object.assign(new Error(t('main.historyMissing')), { code: 'ENOENT' })
+  if (!/^[a-zA-Z0-9_-]{1,200}$/.test(sessionId)) throw unavailable()
+  const home = expandHome(profile.configDir)
+  let sourcePath: string | null = null
+  let messages: HistoryMessage[]
+  if (kind === 'claude') {
+    const projects = join(home, 'projects')
+    for (const dir of await readdir(projects, { withFileTypes: true })) {
+      if (!dir.isDirectory()) continue
+      const path = join(projects, dir.name, sessionId + '.jsonl')
+      if (await stat(path).then((info) => info.isFile(), () => false)) {
+        sourcePath = path
+        break
+      }
+    }
+    if (!sourcePath) throw unavailable()
+    messages = await parseClaude(sourcePath)
+  } else if (kind === 'codex') {
+    sourcePath = await codexRollout(profile, sessionId)
+    if (!sourcePath || !(await stat(sourcePath).then((info) => info.isFile(), () => false))) {
+      sourcePath = null
+      const root = join(home, 'sessions')
+      const pending = [root]
+      while (pending.length && !sourcePath) {
+        const dir = pending.pop()!
+        for (const item of await readdir(dir, { withFileTypes: true })) {
+          if (item.isDirectory()) pending.push(join(dir, item.name))
+          if (item.isFile() && (item.name === sessionId + '.jsonl' || item.name.endsWith('-' + sessionId + '.jsonl'))) {
+            sourcePath = join(dir, item.name)
+            break
+          }
+        }
+      }
+    }
+    if (!sourcePath) throw unavailable()
+    messages = await parseCodex(sourcePath)
+  } else if (kind === 'gemini') {
+    sourcePath = agyConversationDb(profile, sessionId)
+    if (!(await stat(sourcePath)).isFile()) throw unavailable()
+    messages = await parseAgy(profile, sessionId)
+  } else {
+    throw unavailable()
+  }
+  const info = await stat(sourcePath)
+  return {
+    entry: { key: profile.id + ':' + sessionId, profileId: profile.id, kind, nativeId: sessionId,
+      title: '', cwd: null, createdAt: info.birthtimeMs, updatedAt: info.mtimeMs },
+    messages,
+    notice: messages.length ? null : t('main.parsePartial'),
+    sourcePath
+  }
+}
+
+export async function openHistory(key: string, bound?: { profile: ProfileConfig; sessionId: string }): Promise<HistoryThread> {
+  if (bound) return openBoundHistory(bound.profile, bound.sessionId)
   let entry = (cache?.entries ?? (await listHistory())).find((e) => e.key === key)
   if (!entry) entry = (await listHistory(true)).find((e) => e.key === key)
   if (!entry) throw new Error(t('main.historyMissing'))

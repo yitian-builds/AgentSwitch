@@ -1,3 +1,5 @@
+import { openRoutineSentinel } from './RoutineSentinel'
+import { openSessionVault } from './SessionVault'
 import { SettingsCard, SettingsKbd, SettingsRow, SettingsSection } from './SettingsPrimitives'
 import { UiModeControl } from './UiModeControl'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
@@ -803,6 +805,7 @@ function ThresholdRow({ title }: { title: ReactNode }) {
 const TransferActions = createContext<{ openExport: () => void; openImport: () => void; busy: boolean } | null>(null)
 
 function TransferBlock({ title }: { title: ReactNode }) {
+  const { uiMode } = useSettings()
   const actions = useContext(TransferActions)
   const chatStatus = useChatStatus()
   const disabled = !actions || actions.busy || chatStatus === 'loading' || chatStatus === 'loadFailed'
@@ -815,6 +818,10 @@ function TransferBlock({ title }: { title: ReactNode }) {
         <button className={btn} disabled={disabled} onClick={actions?.openImport}>
           {t('set.importChats')}
         </button>
+        {uiMode === 'developer' && <button className={btn} disabled={disabled} onClick={() => openSessionVault()}>
+          {t('vault.title')}
+        </button>}
+        {uiMode === 'developer' && <button className={btn} onClick={openRoutineSentinel}>{t('sentinel.title')}</button>}
       </div>
     </SettingsRow>
   )

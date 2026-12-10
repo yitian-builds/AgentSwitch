@@ -1,4 +1,10 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { diagnoseThreadContext } from './contextDoctor'
+import { buildThreadRelay, readRelayPacket, relaySourceFromHistory, resolveRelayPath, updateRelayPacket } from './relayPacket'
+import type { RelayReason } from '@shared/relay'
+import { redactCommand as redactEvidenceCommand } from './extensions'
+import { parseRoutineSpec, RoutineScheduler, StallWatchdog } from './routineSentinel'
+import { activeProcessRegistry } from './processRegistry'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, powerSaveBlocker, shell } from 'electron'
 import {
   IPC,
   KINDS,
@@ -137,7 +143,8 @@ import { clearAccountRateLimitState, clearAccountUsageCache, getAccountQuotaRate
 import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from './requestLog'
 import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind, setKiroModelsListener } from './models'
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
-import { clearGitCommandLog, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags, invalidateGitStatus, redactGitSecrets } from './gitOps'
+import { clearGitCommandLog, git, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags, invalidateGitStatus, isInside, parseStatus, redactGitSecrets } from './gitOps'
+import { ProjectContinuity } from './projectContinuity'
 import { GitMetaWatcher } from './gitMetaWatcher'
 import { broadcastGitRepoChanged, gitWindowManager } from './gitWindowManager'
 import { windowZoomController } from './windowZoom'
@@ -149,10 +156,11 @@ import { WorkspaceCacheStore } from './workspaceCache'
 import { WorkspaceTextSearcher } from './workspaceSearch'
 import type { EditorActionResult, EditorListDirRequest, EditorReadRequest, EditorSaveRequest, EditorStatRequest, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
 import { constants, existsSync, realpathSync, statSync } from 'node:fs'
-import { mkdir, open, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, sep } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
-import type { AttachmentText, FileSearchRequest, OnboardingState, RunRequest, WorktreeSetupResult } from '@shared/types'
+import type { AttachmentText, FileSearchRequest, OnboardingState, RoutineLaunchRequest, RunRequest, WorktreeSetupResult } from '@shared/types'
+import type { RoutineTaskSpec } from '@shared/sentinel'
 import { findOnPath, getBaseEnv, realHome, refreshRuntimePaths, shellEnvStatus } from './shellEnv'
 import { cliNodeRuntime } from './runtime'
 import { isTranscriptEntry } from '@shared/transcript'
@@ -189,6 +197,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   orchestrator: Orchestrator
   editorWatcher: EditorFileWatcher
   workspaceWatcher: WorkspaceSingleWatcher
+  sentinel: RoutineScheduler
   broadcastAll: () => void
 } {
   const send = (channel: string, payload: unknown): void => {
@@ -308,11 +317,37 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     onStateChange: () => broadcast()
   })
 
+  const registry = activeProcessRegistry()
+  let routineScheduler: RoutineScheduler | undefined
+  const sentinelChanged = () => send(IPC.sentinelChanged, null)
+  const sentinelThreshold = readSettings().sentinelStallMs
+  const stallWatchdog = new StallWatchdog(
+    (state) => {
+      const event = { kind: 'sentinel-stall' as const, ...state }
+      routineScheduler?.observe(event)
+      chatEvents.flushPrefix(state.threadId)
+      chatEvents.push(event, false)
+      sentinelChanged()
+    },
+    () => {
+      if (readSettings().sentinelAlerts !== false) {
+        void notifyDesktopCi(t('sentinel.title'), t('sentinel.stall.simple')).catch(() => {})
+      }
+    },
+    typeof sentinelThreshold === 'number' && Number.isFinite(sentinelThreshold) && sentinelThreshold >= 15_000 ? sentinelThreshold : undefined,
+    Date.now,
+    () => { void registry?.scanLeftovers() }
+  )
+  registry?.onSentinelChange(sentinelChanged)
   const orchestrator = new Orchestrator(
     (e) => {
+      routineScheduler?.observe(e)
       const bounded = capChatProcessEvent(e)
       if (bounded) {
-        if (bounded.kind === 'turn-end') chatEvents.flushPrefix(bounded.threadId)
+        if (bounded.kind === 'turn-end') {
+          chatEvents.flushPrefix(bounded.threadId)
+          chatStore.vault.scheduleSnapshot(bounded.threadId)
+        }
         chatEvents.push(bounded, isChatDelta(bounded))
       }
       if (e.kind === 'agent' && e.event.t === 'permission') {
@@ -323,7 +358,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     (pid, text) => ptys.log(`run:${pid}`, text),
     () => broadcast(),
     undefined,
-    (pid) => ptys.clearRateLimit(pid)
+    (pid) => ptys.clearRateLimit(pid),
+    stallWatchdog
   )
   const onCliUpdated = createCliUpdateHandler({
     invalidateCliPathCache,
@@ -800,6 +836,41 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   let stageCleanup: ReturnType<typeof setTimeout> | undefined
   let worktreePruneScheduled = false
   let searchSequence = 0
+  const vault = chatStore.vault
+  const vaultId = (id: unknown): string => {
+    if (typeof id !== 'string' || !id || id.length > 1024 || /[\x00-\x1f]/.test(id)) throw new Error('Invalid chat ID')
+    return id
+  }
+  ipcMain.handle(IPC.vaultStats, (_e, id: unknown) => vault.stats(vaultId(id)))
+  ipcMain.handle(IPC.vaultSnapshots, (_e, id: unknown) => vault.snapshots(vaultId(id)))
+  ipcMain.handle(IPC.vaultSnapshot, (_e, id: unknown) => vault.takeSnapshot(vaultId(id), 'manual'))
+  ipcMain.handle(IPC.vaultPrepareRestore, async (e, id: unknown, snapshotId: unknown) => {
+    if (typeof snapshotId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(snapshotId)) throw new Error('Invalid snapshot ID')
+    return chatTransport.encode(e.sender.id, await vault.prepareRestore(vaultId(id), snapshotId))
+  })
+  ipcMain.handle(IPC.vaultReconcile, async (_e, id: unknown) => {
+    const threadId = vaultId(id)
+    const thread = await chatStore.loadThread(threadId)
+    return thread ? vault.reconcileThread(threadId, thread) : null
+  })
+  ipcMain.handle(IPC.vaultPrepareRecovery, (_e, id: unknown) => vault.prepareRecovery(vaultId(id)))
+  ipcMain.handle(IPC.vaultNotices, () => vault.recoveryNotices())
+  ipcMain.handle(IPC.vaultExport, async (_e, ids: unknown) => {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 1000) throw new Error('Invalid chat selection')
+    const threadIds = ids.map(vaultId)
+    const w = getWindow()
+    const options = { defaultPath: 'AgentSwitch-vault.zip', filters: [{ name: 'ZIP', extensions: ['zip'] }, { name: 'JSON', extensions: ['json'] }] }
+    const result = w ? await dialog.showSaveDialog(w, options) : await dialog.showSaveDialog(options)
+    if (result.canceled || !result.filePath) return false
+    await vault.exportVault(threadIds, result.filePath)
+    return true
+  })
+  ipcMain.handle(IPC.vaultImport, async () => {
+    const w = getWindow()
+    const options: Electron.OpenDialogOptions = { properties: ['openFile'], filters: [{ name: 'ZIP / JSON', extensions: ['zip', 'json'] }] }
+    const result = w ? await dialog.showOpenDialog(w, options) : await dialog.showOpenDialog(options)
+    return result.canceled || !result.filePaths[0] ? null : vault.importVault(result.filePaths[0])
+  })
   ipcMain.handle(IPC.chatStoreOpen, async (_e, legacy: unknown, aliasOnly: unknown) => {
     if ((legacy !== null && typeof legacy !== 'string') || typeof aliasOnly !== 'boolean') throw new Error('bad request')
     const opened = await chatStore.open(legacy, aliasOnly)
@@ -834,6 +905,16 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     if (typeof id !== 'string' || id.length > 1024) throw new Error('bad chat id')
     const thread = await chatStore.loadThread(id, full === true)
     return thread ? chatTransport.encode(e.sender.id, thread) : null
+  })
+  ipcMain.handle(IPC.chatDiagnoseContext, (_e, id: unknown) => {
+    if (typeof id !== 'string' || !id || id.length > 1024) throw new Error('bad chat id')
+    return diagnoseThreadContext(chatStore, id, {
+      profiles: listConfigs,
+      isHealthy: (cfg, now) => !!kindBinaryPath(cfg.kind) && isLoggedIn(cfg.id) &&
+        !ptys.sessionMode(cfg.id) && !orchestrator.isRunning(cfg.id) &&
+        !orchestrator.getRateLimit(cfg.id, now) && !ptys.getRateLimit(cfg.id, now) &&
+        !getAccountQuotaRateLimit(cfg, now)
+    })
   })
   ipcMain.handle(IPC.chatLoadPage, (e, cursor: unknown) => {
     if (typeof cursor !== 'string') throw new Error('bad chat cursor')
@@ -1120,6 +1201,49 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     const args = worktreeArgs(threadId, projectDir)
     await discardThreadWorktree(threadWorktreesRoot(), args.threadId, args.projectDir, { deleteBranch: deleteBranch === true })
   })
+  const relayWorkspace = async (cwd: unknown): Promise<string | null> => {
+    if (cwd === null) return null
+    if (typeof cwd !== 'string' || !isAbsolute(cwd)) throw new Error('Invalid relay workspace')
+    const canonical = await realpath(cwd).catch(() => null)
+    const root = await realpath(app.getPath('userData'))
+    if (!canonical || !(isAllowedEditorWorkspace(canonical) || isInside(root, canonical))) throw new Error('Relay workspace unavailable')
+    return canonical
+  }
+  ipcMain.handle(IPC.relayRead, async (_e, cwd: unknown, packetPath: unknown) => {
+    if (typeof packetPath !== 'string' || packetPath.length > 1024) throw new Error('Invalid relay path')
+    const target = await resolveRelayPath(await relayWorkspace(cwd), packetPath, app.getPath('userData'))
+    return readRelayPacket(target.path)
+  })
+  ipcMain.handle(IPC.relayUpdate, async (_e, cwd: unknown, packetPath: unknown, patch: unknown) => {
+    if (typeof packetPath !== 'string' || packetPath.length > 1024) throw new Error('Invalid relay path')
+    return updateRelayPacket(await relayWorkspace(cwd), packetPath, patch, app.getPath('userData'), i18nState().locale)
+  })
+  ipcMain.handle(IPC.relayBuildThread, async (_e, threadId: unknown, to: unknown, reason: unknown, historyKey?: unknown) => {
+    const target = to as { profileId?: unknown } | null
+    if (typeof threadId !== 'string' || threadId.length > 1024 || !target || !hasProfile(target.profileId) ||
+        typeof reason !== 'string' || !['manual', 'cache-reset', 'context-doctor', 'cross-model', 'worktree'].includes(reason) ||
+        (historyKey !== undefined && (typeof historyKey !== 'string' || !historyKey || historyKey.length > 1024))) {
+      throw new Error('Invalid thread relay request')
+    }
+    const thread = await chatStore.loadThread(threadId)
+    const profile = getConfig(target.profileId)
+    const destination = { profileId: profile.id, kind: profile.kind }
+    const locale = i18nState().locale
+    const userData = app.getPath('userData')
+    if (!thread || thread.preview) {
+      if (typeof historyKey !== 'string') throw new Error('Conversation unavailable')
+      const history = await openHistory(historyKey)
+      const workdir = await relayWorkspace(history.entry.cwd).catch(() => null)
+      return buildThreadRelay(relaySourceFromHistory(history), destination, reason as RelayReason, workdir ?? userData,
+        { storageRoot: userData, locale })
+    }
+    const workdir = await relayWorkspace(threadCwd(threadId, thread.projectDir)).catch(() => null)
+    const project = await relayWorkspace(thread.projectDir).catch(() => null)
+    const storageRoot = project ?? (workdir && isInside(await realpath(userData), workdir) ? workdir : userData)
+    return buildThreadRelay(thread, destination, reason as RelayReason, workdir ?? storageRoot,
+      { storageRoot, refRoot: project ?? userData, locale })
+  })
+
   ipcMain.handle(IPC.chatExportHandoff, (_e, threadId: unknown, turnId: unknown, projectDir: unknown, markdown: unknown) => {
     if (typeof threadId !== 'string' || typeof turnId !== 'string' || typeof markdown !== 'string') throw new Error('bad request')
     const cwd = threadCwd(threadId, typeof projectDir === 'string' ? projectDir : null)
@@ -1744,6 +1868,146 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   ipcMain.handle(IPC.updateCancel, () => appUpdater.cancelDownload())
   ipcMain.handle(IPC.updateInstall, shutdown.installUpdate)
   ipcMain.handle(IPC.updateRevealInstaller, () => appUpdater.revealDownloadedInstaller())
+
+  // ---- Routine Sentinel: scheduled routines run as background chats opened by the renderer ----
+  // Keeps the Mac awake while any routine is in flight (one blocker shared by all tokens).
+  const routineAwake = (() => {
+    const tokens = new Set<string>()
+    let blockerId: number | null = null
+    const sync = (): void => {
+      if (tokens.size && blockerId === null) blockerId = powerSaveBlocker.start('prevent-app-suspension')
+      else if (!tokens.size && blockerId !== null) {
+        if (powerSaveBlocker.isStarted(blockerId)) powerSaveBlocker.stop(blockerId)
+        blockerId = null
+      }
+    }
+    return {
+      acquire: (token: string) => { tokens.add(token); sync() },
+      release: (token: string) => { tokens.delete(token); sync() }
+    }
+  })()
+  const pendingRoutineLaunches = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>()
+  const launchRoutine = (spec: RoutineTaskSpec, threadId: string, turnId: string): Promise<void> => {
+    const profile = snapshot().profiles.find((entry) => entry.id === spec.profileId && entry.loggedIn)
+    if (!profile) return Promise.reject(new Error('Routine account is unavailable'))
+    const w = getWindow()
+    if (!w || w.isDestroyed()) return Promise.reject(new Error('Routine needs the app window'))
+    const request: RoutineLaunchRequest = {
+      requestId: randomUUID(), threadId, turnId, projectDir: spec.projectDir, title: 'Routine · ' + spec.name, prompt: spec.prompt,
+      driver: { profileId: profile.id, kind: profile.kind, name: profile.name, model: spec.model ?? (profile.defaultModel || null) }
+    }
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingRoutineLaunches.delete(request.requestId)
+        reject(new Error('Routine launch timed out'))
+      }, 30_000)
+      pendingRoutineLaunches.set(request.requestId, { resolve, reject, timer })
+      w.webContents.send(IPC.sentinelLaunchRoutine, request)
+    })
+  }
+  ipcMain.handle(IPC.sentinelRoutineLaunched, (_e, requestId: unknown, error: unknown) => {
+    const pending = typeof requestId === 'string' ? pendingRoutineLaunches.get(requestId) : undefined
+    if (!pending) return
+    pendingRoutineLaunches.delete(requestId as string)
+    clearTimeout(pending.timer)
+    if (typeof error === 'string' && error) pending.reject(new Error(error))
+    else pending.resolve()
+  })
+  const sentinel = new RoutineScheduler(app.getPath('userData'), {
+    launch: async (spec, threadId, turnId) => {
+      if (shutdown.sendsPaused() || !(await stat(spec.projectDir).catch(() => null))?.isDirectory()) {
+        throw new Error('Routine workspace unavailable')
+      }
+      allowRoot(spec.projectDir)
+      await launchRoutine(spec, threadId, turnId)
+    },
+    acquire: (token) => routineAwake.acquire(token),
+    release: (token) => routineAwake.release(token),
+    alert: (receipt, name) => {
+      const outcome = receipt.outcome
+      void notifyDesktopCi(name, t(`sentinel.outcome.${outcome}`)).catch(() => {})
+    },
+    changed: sentinelChanged,
+    stopPaused: (threadId) => orchestrator.stop(threadId),
+    orphanCleanedCount: (threadId) => registry?.cleanedCount(threadId) ?? 0,
+    redact: redactEvidenceCommand
+  })
+  routineScheduler = sentinel
+  sentinel.start()
+  const sentinelId = (input: unknown): string => {
+    if (typeof input !== 'string' || !/^[\w-]{1,128}$/.test(input)) throw new Error('Invalid Sentinel ID')
+    return input
+  }
+  ipcMain.handle(IPC.sentinelProcesses, async () => {
+    await registry?.scanLeftovers()
+    const stalls = stallWatchdog.current()
+    return { entries: registry?.processes(new Set(stalls.map((s) => s.stepId))) ?? [], stalls, alerts: readSettings().sentinelAlerts !== false }
+  })
+  ipcMain.handle(IPC.sentinelCleanOrphans, (_e, pids: unknown) => {
+    if (!Array.isArray(pids) || pids.length > 128 || pids.some((pid) => !Number.isSafeInteger(pid) || pid <= 1)) {
+      throw new Error('Invalid process list')
+    }
+    return registry?.cleanOrphans(pids) ?? 0
+  })
+  ipcMain.handle(IPC.sentinelRoutines, () => sentinel.routines())
+  ipcMain.handle(IPC.sentinelSaveRoutine, async (_e, input: unknown) => {
+    const spec = parseRoutineSpec(input)
+    if (!hasProfile(spec.profileId) || !(await stat(spec.projectDir).catch(() => null))?.isDirectory()) throw new Error('Invalid routine account or workspace')
+    return sentinel.save(spec)
+  })
+  ipcMain.handle(IPC.sentinelDeleteRoutine, (_e, id: unknown) => sentinel.remove(sentinelId(id)))
+  ipcMain.handle(IPC.sentinelRunRoutine, (_e, id: unknown) => sentinel.run(sentinelId(id)))
+  ipcMain.handle(IPC.sentinelReceipts, (_e, id: unknown) => sentinel.receipts(sentinelId(id)))
+  ipcMain.handle(IPC.sentinelRestartStep, (_e, threadId: unknown, stepId: unknown) =>
+    orchestrator.restartStalledStep(sentinelId(threadId), sentinelId(stepId)))
+  // Project Continuity: computed only for the project the renderer is showing, on request.
+  const continuity = new ProjectContinuity({
+    summaries: () => chatStore.getSummariesSnapshot(),
+    loadThread: (id) => chatStore.loadThread(id),
+    isRunning: (threadId) => orchestrator.hasActiveTurn(threadId),
+    git: async (projectDir) => {
+      const status = await gitStatus(projectDir, true)
+      if (!status.ok || !status.repo) return null
+      const [log, porcelainOutput] = await Promise.all([
+        gitLog(projectDir, 5),
+        status.dirty ? git(status.repoPath, ['status', '--porcelain=v1', '-z', '--untracked-files=all']).catch(() => null) : Promise.resolve('')
+      ])
+      const files = porcelainOutput === null ? null : parseStatus(porcelainOutput)
+      return {
+        branch: status.branch,
+        recentCommits: log.ok ? log.commits.map((commit) => ({ sha: commit.shortHash, subject: commit.subject, authoredAt: commit.timestamp })) : [],
+        // Count files, not states: `unstaged` already includes untracked files and an `MM` file is both staged and unstaged.
+        dirtyFilesCount: files ? files.length : Math.max(status.staged, status.unstaged),
+        dirtySample: (files ?? []).slice(0, 5).map((file) => ({ path: file.path, status: file.xy.trim() || file.xy }))
+      }
+    },
+    processes: async () => {
+      const stalls = stallWatchdog.current()
+      return registry?.processes(new Set(stalls.map((s) => s.stepId))) ?? []
+    },
+    routines: () => sentinel.routines(),
+    receipts: (id) => { try { return sentinel.receipts(id) } catch { return [] } },
+    missingTurns: (threadId) => vault.knownMissingTurns(threadId),
+    exists: (path) => existsSync(path)
+  })
+  const continuityDir = (input: unknown): string => {
+    if (typeof input !== 'string' || input.length > 4096 || !isAbsolute(input)) throw new Error('Invalid project folder')
+    try { if (statSync(input).isDirectory()) return input } catch { /* Reported below. */ }
+    throw new Error('Project folder unavailable')
+  }
+  ipcMain.handle(IPC.projectContinuity, (_e, projectDir: unknown, force: unknown) =>
+    continuity.snapshot(continuityDir(projectDir), force === true))
+  ipcMain.handle(IPC.projectRevealArtifact, (_e, projectDir: unknown, path: unknown) => {
+    // Only a path the latest overview listed for this project can be revealed.
+    if (typeof path !== 'string' || !continuity.isShownArtifact(continuityDir(projectDir), path)) throw new Error('Unknown artifact')
+    shell.showItemInFolder(path)
+  })
+  ipcMain.handle(IPC.sentinelSetAlerts, (_e, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') throw new Error('Invalid alert preference')
+    writeSettings({ sentinelAlerts: enabled })
+    sentinelChanged()
+  })
+
   ipcMain.handle(IPC.appInfo, (): AppInfo => {
     const s = shellEnvStatus()
     return {
@@ -1763,7 +2027,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     }
   })
 
-  return { ptys, orchestrator, editorWatcher, workspaceWatcher, broadcastAll: broadcast }
+  return { ptys, orchestrator, editorWatcher, workspaceWatcher, sentinel, broadcastAll: broadcast }
 }
 
 const setupIO = { read: readSettings, write: writeSettings }

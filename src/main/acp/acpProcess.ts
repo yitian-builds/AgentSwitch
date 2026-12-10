@@ -46,7 +46,7 @@ export async function startAcpProcess(opts: StartOptions): Promise<AcpProcess> {
   const startedAt = Date.now()
   const child = spawn(opts.bin, opts.args, { env: opts.env, cwd: opts.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
   const group = opts.profileKind && trackAgentProcess(child.pid, opts.bin, {
-    profileKind: opts.profileKind, startedAt, threadId: null, stepId: null
+    profileKind: opts.profileKind, startedAt, threadId: null, stepId: null, cwd: opts.cwd
   }, 1000)
   const redact = opts.redact ?? ((text: string) => text)
   const log = (text: string) => opts.onLog(redact(sanitize(text, opts.env.HOME)))

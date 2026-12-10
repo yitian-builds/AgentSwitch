@@ -1,3 +1,6 @@
+import type { RelayRef } from './relay'
+import type { ExecutionVerification } from './sentinel'
+import type { VaultBlobRef } from './vault'
 import type { ActivityDetail, ActivityType, AutoApprove, DispatchAccess, DispatchBatchMergeReport, DispatchMode, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, ThreadWorktree, Usage } from './types'
 export type { ThreadWorktree } from './types'
 import type { ReplyMarks } from './markers'
@@ -83,7 +86,9 @@ export interface QueuedMessage extends MessageInput {
 }
 
 export interface UserMessage {
+  relay?: RelayRef
   role: 'user'
+  recovered?: { source: 'vault'; engineSessionId: string }
   id: string
   turnId: string
   text: string
@@ -104,6 +109,7 @@ export interface UserMessage {
 }
 
 export interface Activity {
+  blobRef?: VaultBlobRef
   id?: string
   type: ActivityType
   target: string
@@ -134,7 +140,10 @@ export interface Thinking {
 export type AssistantMessageStatus = 'queued' | 'streaming' | 'done' | 'stopped' | 'error' | 'interrupted'
 
 export interface AssistantMessage {
+  relay?: RelayRef
+  verification?: ExecutionVerification
   role: 'assistant'
+  recovered?: { source: 'vault'; engineSessionId: string }
   id: string
   turnId: string
   agent: AgentRef
@@ -154,7 +163,7 @@ export interface AssistantMessage {
   thinking: Thinking | null
   usage: Usage | null
   /** Structured CLI events no adapter rule handles (kept visible, never dropped). */
-  others: { kind: string; payload: string; payloadLength?: number }[]
+  others: { kind: string; payload: string; payloadLength?: number; blobRef?: VaultBlobRef }[]
   /** Absolute paths of files this step produced. */
   outputs: string[]
   outputFiles?: OutputFileRef[]
@@ -233,7 +242,7 @@ export interface Thread {
   messageCount?: number
   historyState?: 'loading' | 'error'
   /** Handoff document waiting to be injected into the target account's first message. */
-  handoff?: { to: ProfileId; path: string; from: string } | null
+  handoff?: { to: ProfileId; path: string; from: string; relay?: RelayRef } | null
   /** Handoff generation failed for this target (offer the export fallback). */
   handoffFailed?: { to: ProfileId; error: string } | null
   /** Accounts the user chose to switch to without a handoff. */

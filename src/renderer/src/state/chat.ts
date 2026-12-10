@@ -1,5 +1,6 @@
+import type { RelayReason, RelayRef } from '@shared/relay'
 import { useSyncExternalStore } from 'react'
-import type { AutoApprove, ChatEvent, ChatFlushRequest, HistoryEntry, HistoryMessage, HistoryStat, HistoryThread, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, RunAttachment } from '@shared/types'
+import type { AutoApprove, ChatEvent, RoutineLaunchRequest, ChatFlushRequest, HistoryEntry, HistoryMessage, HistoryStat, HistoryThread, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, RunAttachment } from '@shared/types'
 import { isProfileRateLimited } from '@shared/rateLimit'
 import { CHAT_CLOSE_EVENT, type ChatCloseDecision } from '@shared/chat'
 import type { Activity, AgentRef, AssistantMessage, Attachment, ChatSaveResult, ChatState, Message, MessageInput, MessageQuote, QueuedMessage, SystemMessage, Thinking, Thread, UserMessage } from '@shared/chat'
@@ -11,6 +12,7 @@ import { t as tr } from './i18n'
 import { cleanTitle, fallbackTaskSummary, readMarks, stripMarks } from '@shared/markers'
 import { toTranscript } from '@shared/transcript'
 import { addPermission, isPendingPermission, reconcilePermissions, resolvePermission } from './permissionState'
+import { reduceVaultChatAction, type VaultChatAction } from '@shared/vaultReducer'
 import { dequeueMessage, enqueueMessage, shouldAutoSendQueued } from './messageQueue'
 import { clearThreadTurnBookmarks } from '../lib/turnNavigator'
 import { markProjectDirty } from './workspaceIoGate'
@@ -445,6 +447,18 @@ export function newThread(init: Pick<Thread, 'projectDir' | 'participants' | 'dr
   return t.id
 }
 
+/** Opens a background chat for a scheduled routine (never selected) and sends its prompt under the given turn. */
+export function launchRoutineThread(req: RoutineLaunchRequest): boolean {
+  if (state.threads.some((t) => t.id === req.threadId)) return false
+  const driver: AgentRef = { ...req.driver }
+  const t: Thread = {
+    id: req.threadId, title: req.title, titleLocked: true, projectDir: req.projectDir, workdir: req.projectDir,
+    participants: [driver.profileId], driver: { profileId: driver.profileId, model: driver.model }, messages: [], activeTurn: null, pause: null, createdAt: now(), updatedAt: now()
+  }
+  set({ threads: [t, ...state.threads], activeId: state.activeId })
+  return sendNow(req.threadId, { text: req.prompt, attachments: [], driver, mentions: [], projectDir: req.projectDir, participants: [driver.profileId] }, undefined, req.turnId)
+}
+
 export async function continueInNewThread(threadId: string, driver: Thread['driver'], participants: ProfileId[]): Promise<void> {
   const source = await fullThreadForExport(threadId)
   if (!source || source.activeTurn) return
@@ -558,6 +572,22 @@ export function chatMarkdown(t: Thread): string {
 /** Saved with the chat; the next turn sends it to the main process. `null` follows the account setting. */
 export function setThreadAutoApprove(id: string, mode: AutoApprove | null): void {
   patchThread(id, (t) => (t.autoApprove === (mode ?? undefined) ? t : { ...t, autoApprove: mode ?? undefined }))
+}
+
+export async function applyVaultAction(id: string, snapshotId?: string): Promise<void> {
+  await ensureThreadLoaded(id)
+  await flushChatsForExport()
+  const initial = getThread(id)
+  if (!initial || initial.preview || initial.activeTurn || initial.pause || writes.hasPending(id)) throw new Error(tr('vault.failed'))
+  const vault = window.agentswitch.vault
+  const action: VaultChatAction = snapshotId
+    ? { kind: 'vault-restore-snapshot', snapshot: await vault.prepareRestore(id, snapshotId), at: now() }
+    : { kind: 'vault-insert-messages', messages: (await vault.prepareRecovery(id)).messages, at: now() }
+  // Do not replace changes made while the plan was being prepared, including remote turns.
+  if (getThread(id) !== initial) throw new Error(tr('vault.failed'))
+  patchThread(id, (thread) => reduceVaultChatAction(thread, action))
+  await flushChatsForExport()
+  if (writes.hasPending(id)) throw new Error(tr('vault.failed'))
 }
 
 export const patchThreadState = (id: string, patch: Partial<Thread>) => patchThread(id, (t) => ({ ...t, ...patch }))
@@ -765,10 +795,10 @@ async function sendNextQueued(threadId: string, confirmBusy?: () => Promise<bool
   if (next) sendNow(threadId, next.message, next.remaining)
 }
 
-function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[]): boolean {
+function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[], fixedTurnId?: string): boolean {
   const thread = state.threads.find((t) => t.id === threadId)
   if (!thread || thread.activeTurn) return false
-  const turnId = uid() + uid()
+  const turnId = fixedTurnId ?? uid() + uid()
   const mode = input.handoffTo ? 'handoff' : 'chat'
   if (input.handoffTo && input.newThreadOnHandoff) handoffToNewThread.add(threadId)
   else if (input.handoffTo) handoffToNewThread.delete(threadId)
@@ -786,6 +816,7 @@ function sendNow(threadId: string, input: SendInput, remaining?: QueuedMessage[]
     ...(mode === 'handoff' ? { kind: 'handoff' as const } : {}),
     ...(input.quote ? { quote: input.quote } : {}),
     ...(mode === 'chat' && input.reviewNotes?.length ? { reviewNotes: input.reviewNotes } : {}),
+    ...(doc?.relay ? { relay: doc.relay } : {}),
     ...(doc ? { note: tr('chat.handoffSynced', { name: [input.driver, ...input.mentions].find((a) => a.profileId === doc.to)?.name ?? '' }) } : {})
   }
   const firstTurn = !threadMessages(thread).some((m) => m.role === 'user')
@@ -1043,6 +1074,17 @@ function onEvent(e: ChatEvent) {
       if (ev.t === 'session' || ev.t === 'permission' || ev.t === 'permission_resolved') persistNow()
       return
     }
+    case 'relay-consumed': {
+      patchThread(e.threadId, (t) => {
+        const raw = t.messages.find((m) => m.id === e.stepId)
+        if (raw?.role !== 'assistant' || raw.turnId !== e.turnId || raw.relay) return t
+        return { ...t, messages: t.messages.map((m) => m === raw ? { ...raw, relay: e.relay } : m) }
+      })
+      persistNow()
+      return
+    }
+    case 'sentinel-stall':
+      return
     case 'step-end': {
       const endedAt = now()
       patchThread(e.threadId, (t) => {
@@ -1053,7 +1095,9 @@ function onEvent(e: ChatEvent) {
         const content = marks.title || marks.next || marks.task ? body.trimEnd() : body
         const summary = e.status === 'done' ? marks.task ?? fallbackTaskSummary(content) : null
         const markTitle = marks.title && !nativeTitleTurns.has(`${e.threadId}:${e.turnId}`) ? marks.title : null
-        const reply = { ...raw, content, phase: null, status: e.status, endedAt, verdict: e.verdict ?? null, thinking: endThinking(raw.thinking) }
+        const reply = { ...raw, content, phase: null, status: e.status, endedAt, verdict: e.verdict ?? null, thinking: endThinking(raw.thinking),
+          ...(e.verification ? { verification: e.verification } : {}),
+          ...(e.relay && !raw.relay ? { relay: e.relay } : {}) }
         return {
           ...t,
           messages: t.messages.map((m) => m === raw ? reply : m),
@@ -1175,6 +1219,15 @@ if (!isStandaloneGitWindow) {
         }
       }] })
     persistNow()
+  })
+  window.agentswitch.sentinel?.onLaunchRoutine?.((req) => {
+    let error: string | null = null
+    try {
+      if (!launchRoutineThread(req)) error = 'Could not start routine'
+    } catch (e) {
+      error = String(e instanceof Error ? e.message : e)
+    }
+    void window.agentswitch.sentinel.routineLaunched(req.requestId, error)
   })
   window.agentswitch.chat.onEvent((event) => {
     if (eventsDuringLoad) eventsDuringLoad.push(event)
@@ -1323,37 +1376,32 @@ export async function toAttachment(file: File | { isDirectory: true, path: strin
 
 // ---- handoff ---------------------------------------------------------------------------------
 
-/** Fallback when the source account can't write one: the recent conversation, as a document. */
-export async function exportHandoff(threadId: string, to: AgentRef, toNewThread = false): Promise<void> {
-  const t = state.threads.find((x) => x.id === threadId)
-  if (!t) return
-  const lines: string[] = [`# 交接文档（AgentSwitch 从最近对话导出）`, '', `> 原模型暂不可用，以下是这个对话最近的记录，交给 ${to.name} 继续。`, '']
-  if (t.workdir || t.projectDir) lines.push(`项目目录：${t.workdir ?? t.projectDir}`, '')
-  lines.push('## 最近对话', '')
-  for (const m of threadMessages(t).slice(-30)) {
-    if (m.role === 'system') continue
-    if (m.role === 'user') {
-      if (m.kind === 'handoff') continue
-      lines.push(`### 用户`, m.text, '')
-    } else if (m.content.trim() || m.activity.length) {
-      lines.push(`### ${m.agent.name}`, m.content.length > 3000 ? m.content.slice(0, 3000) + '\n…（已截断）' : m.content)
-      const files = [...new Set(m.activity.filter((a) => a.type === 'write').map((a) => a.target))]
-      if (files.length) lines.push('', '改动的文件：', ...files.map((f) => `- ${f}`))
-      lines.push('')
-    }
-  }
-  const path = await window.agentswitch.chat.exportHandoff(threadId, uid() + uid(), t.projectDir, lines.join('\n'))
+/** Prepare a local handoff through the existing next-turn document flow. */
+export async function exportHandoff(threadId: string, to: AgentRef, toNewThread = false, reason: RelayReason = 'manual'): Promise<void> {
+  const thread = await ensureThreadLoaded(threadId)
+  if (!thread) return
+  await flushChatsForExport()
+  const destination = { profileId: to.profileId, model: to.model }
+  const { path, ref } = thread.preview && thread.imported
+    ? await window.agentswitch.relay.buildThread(threadId, destination, reason, thread.imported.key)
+    : await window.agentswitch.relay.buildThread(threadId, destination, reason)
+  const handoff = { to: to.profileId, path, from: tr('chat.exportedFrom'), relay: ref }
+  if (!getThread(threadId)) return
   if (toNewThread) {
-    patchThread(threadId, (x) => ({ ...x, handoffFailed: null }))
-    newThread({
-      projectDir: t.projectDir,
-      participants: t.participants,
-      driver: { profileId: to.profileId, model: t.driver.profileId === to.profileId ? t.driver.model : null },
-      handoff: { to: to.profileId, path, from: tr('chat.exportedFrom') }
-    })
+    patchThread(threadId, (current) => ({ ...current, handoffFailed: null }))
+    newThread({ projectDir: thread.projectDir, participants: thread.participants,
+      driver: { profileId: to.profileId, model: to.model }, handoff })
     return
   }
-  patchThread(threadId, (x) => ({ ...x, handoff: { to: to.profileId, path, from: tr('chat.exportedFrom') }, handoffFailed: null }))
+  patchThread(threadId, (current) => ({ ...current, handoff, handoffFailed: null }))
+}
+
+export function updateMessageRelay(threadId: string, messageId: string, relay: RelayRef): void {
+  patchThread(threadId, (thread) => ({
+    ...thread,
+    messages: thread.messages.map((message) => message.role !== 'system' && message.id === messageId &&
+      message.relay?.packetPath === relay.packetPath ? { ...message, relay } : message)
+  }))
 }
 
 export const skipHandoff = (threadId: string, to: ProfileId) => patchThread(threadId, (t) => ({ ...t, handoffSkip: [...new Set([...(t.handoffSkip ?? []), to])], handoffFailed: null }))
@@ -1385,6 +1433,21 @@ export async function compactContext(threadId: string, profileIds: string[], mes
   })
   if (ok) persist()
   return ok
+}
+
+export async function applyContextRelay(threadId: string, to: AgentRef, trim: boolean, messageId: string, userTurns: number): Promise<boolean> {
+  const thread = getThread(threadId)
+  if (!thread || isThreadBusy(thread) || thread.pause) return false
+  if (trim && !await compactContext(threadId, [to.profileId], messageId, userTurns)) return false
+  await exportHandoff(threadId, to, !trim, 'context-doctor')
+  return true
+}
+
+export function dismissContextCost(threadId: string, messageId: string, userTurns: number): void {
+  patchThread(threadId, (thread) => ({
+    ...thread, contextCostDismissed: { messageId, userTurns,
+      compacted: thread.contextCostDismissed?.messageId === messageId && thread.contextCostDismissed.compacted }
+  }))
 }
 
 // ---- cross-machine thread export / import -----------------------------------------------------
