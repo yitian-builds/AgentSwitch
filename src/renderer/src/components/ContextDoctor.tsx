@@ -13,6 +13,11 @@ export function showContextCost(diagnosis: ContextDiagnosis | null, legacyCostly
   return diagnosis ? simple && diagnosis.health === 'critical' : legacyCostly
 }
 
+/** Native compaction stays one click away unless a diagnosis action already compacts the same thread. */
+export function showCompactAction(diagnosis: ContextDiagnosis | null, canCompact: boolean): boolean {
+  return canCompact && !diagnosis?.actions.some((action) => action.type === 'trim-tool-logs')
+}
+
 export function useContextDiagnosis(threadId: string | null, revision: string, busy: boolean) {
   const [response, setResponse] = useState<{ threadId: string; data: ContextDiagnosis | null } | null>(null)
   const sequence = useRef(0)
@@ -69,6 +74,9 @@ export function ContextDoctorPopover({ anchor, diagnosis, resolved, disabled, ca
         </ul>
       )}
       <div className="flex flex-wrap gap-1 border-t border-editor-hairline px-1 pt-1">
+        {showCompactAction(diagnosis, canCompact) && (
+          <button type="button" className={actionButton} disabled={disabled} onClick={onCompact}>{t('wb.compactBtn')}</button>
+        )}
         {diagnosis?.actions.map((action) => {
           const name = action.type === 'switch-account' ? accountName(action.targetProfileId) : undefined
           if (action.type === 'switch-account' && !name) return null
@@ -77,9 +85,6 @@ export function ContextDoctorPopover({ anchor, diagnosis, resolved, disabled, ca
           return <button type="button" key={action.type} className={actionButton}
             disabled={disabled || (action.type === 'trim-tool-logs' && !canCompact)} onClick={() => onAction(action)}>{label}</button>
         })}
-        {!diagnosis?.actions.length && canCompact && (
-          <button type="button" className={actionButton} disabled={disabled} onClick={onCompact}>{t('wb.compactBtn')}</button>
-        )}
       </div>
     </AnchoredPopover>
   )

@@ -9,7 +9,7 @@ vi.hoisted(() => {
 })
 import type { ContextDiagnosis } from '@shared/contextDoctor'
 import { CTX_COST_REDISPLAY_TURNS } from '../lib/compactCommand'
-import { showContextCost } from './ContextDoctor'
+import { showCompactAction, showContextCost } from './ContextDoctor'
 
 const diagnosis = (health: ContextDiagnosis['health']): ContextDiagnosis =>
   ({ threadId: 't', health, latestContext: 120_000, cacheHitRate: 0.4, causes: [], actions: [] })
@@ -32,5 +32,22 @@ describe('showContextCost', () => {
     expect(showContextCost(diagnosis('critical'), true, true, dismissed, 'm1', 5)).toBe(false)
     expect(showContextCost(diagnosis('critical'), true, true, dismissed, 'm2', 5 + CTX_COST_REDISPLAY_TURNS - 1)).toBe(false)
     expect(showContextCost(diagnosis('critical'), true, true, dismissed, 'm2', 5 + CTX_COST_REDISPLAY_TURNS)).toBe(true)
+  })
+})
+
+describe('showCompactAction', () => {
+  const withActions = (actions: ContextDiagnosis['actions']): ContextDiagnosis => ({ ...diagnosis('critical'), actions })
+  it('keeps compaction available next to other prescriptions', () => {
+    expect(showCompactAction(null, true)).toBe(true)
+    expect(showCompactAction(diagnosis('healthy'), true)).toBe(true)
+    expect(showCompactAction(withActions([
+      { type: 'relay-new-thread', label: { key: 'doctor.action.relay' } },
+      { type: 'manage-mcp', idleCount: 8 }
+    ] as unknown as ContextDiagnosis['actions']), true)).toBe(true)
+  })
+
+  it('hides it when compaction is unavailable or a trim action already compacts', () => {
+    expect(showCompactAction(diagnosis('critical'), false)).toBe(false)
+    expect(showCompactAction(withActions([{ type: 'trim-tool-logs', label: { key: 'doctor.action.trim' } }] as unknown as ContextDiagnosis['actions']), true)).toBe(false)
   })
 })
