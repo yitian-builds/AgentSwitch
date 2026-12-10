@@ -291,9 +291,11 @@ function SentinelPanel({ close }: { close: () => void }) {
         </form>
       ) : <>
         {!items.length && <p className="text-ink-2">{t('sentinel.noRoutines')}</p>}
-        <ul className="divide-y divide-editor-hairline">
-          {items.map((spec) => <li key={spec.id} className="flex min-w-0 items-center gap-1 py-1.5">
-            <button type="button" aria-pressed={selected === spec.id} title={spec.projectDir} className="min-w-0 flex-1 truncate py-1 text-left focus-visible:outline-accent"
+        <ul className="space-y-0.5">
+          {items.map((spec) => <li key={spec.id} className={'-mx-2 flex min-w-0 items-center gap-1 rounded-md px-2 py-1.5 transition-colors duration-150 ease-[cubic-bezier(0.2,0,0,1)]' +
+            (selected === spec.id ? ' bg-fill' : '')}>
+            <button type="button" aria-pressed={selected === spec.id} title={spec.projectDir}
+              className={'min-w-0 flex-1 truncate py-1 text-left focus-visible:outline-accent ' + (selected === spec.id ? 'font-medium text-ink' : 'text-ink-2 hover:text-ink')}
               onClick={() => select(spec.id)}>{spec.name}</button>
             <button type="button" className={actionClass} onClick={() => edit(spec)}>{t('sentinel.edit')}</button>
             <button type="button" className={actionClass} disabled={running.has(spec.id)} onClick={() => void run(spec.id)}>
