@@ -357,8 +357,32 @@ export function getEffectiveDefaultModel(id: ProfileId): string | null {
   return model
 }
 
+export function getAvailableModelsSync(cfg: ProfileConfig): ModelOption[] {
+  const cached = loadCache()[cfg.id]?.models
+  if (cached?.length) return cached
+  switch (cfg.kind) {
+    case 'claude': {
+      if (cfg.apiKey?.provider === 'deepseek' || cfg.apiKey?.provider === 'custom') {
+        return (cfg.apiKey.models ?? []).map((id) => ({ id, label: displayModel(id), group: 'main' as const }))
+      }
+      return claudeCatalog(cfg)?.models ?? staticList(cfg)
+    }
+    case 'codex':
+      return codexCacheFile(cfg) ?? staticList(cfg)
+    case 'reasonix':
+      return reasonixCatalog(cfg).models
+    case 'gemini':
+    case 'kiro':
+      return staticList(cfg)
+  }
+}
+
 export function resolveRunModel(cfg: ProfileConfig, runtime?: string | null, explicit?: string | null): string | null {
-  return cleanModelName(runtime) ?? cleanModelName(explicit) ?? cleanModelName(cfg.defaultModel)
+  const pick = (value?: string | null): string | null => {
+    const cleaned = cleanModelName(value)
+    return cleaned && cleaned.toLowerCase() !== 'auto' ? cleaned : null
+  }
+  return pick(runtime) ?? pick(explicit) ?? pick(cfg.defaultModel)
     ?? (hasProfile(cfg.id) ? getEffectiveDefaultModel(cfg.id) : resolveEffectiveDefaultModel(cfg))
 }
 

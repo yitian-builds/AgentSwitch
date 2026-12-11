@@ -1,5 +1,6 @@
 import type { RelayRef } from './relay'
 import type { ExecutionVerification } from './sentinel'
+import type { AutoRouteMeta } from './modelRouter'
 import type { VaultBlobRef } from './vault'
 import type { ActivityDetail, ActivityType, AutoApprove, DispatchAccess, DispatchBatchMergeReport, DispatchMode, PermissionEvent, PermissionResolution, ProfileId, ProfileKind, ThreadWorktree, Usage } from './types'
 export type { ThreadWorktree } from './types'
@@ -149,6 +150,8 @@ export interface AssistantMessage {
   agent: AgentRef
   /** Model the CLI reported it actually used. */
   actualModel: string | null
+  /** Set when Auto sub-model routing selected the model for this step. */
+  autoRouted?: AutoRouteMeta
   /** Set when this reply was dispatched by the driver rather than asked directly. */
   dispatchedBy: AgentRef | null
   status: AssistantMessageStatus

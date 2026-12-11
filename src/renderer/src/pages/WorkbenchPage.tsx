@@ -1,4 +1,5 @@
 import type { DoctorAction } from '@shared/contextDoctor'
+import { AUTO_MODEL_ID, isAutoModel, pickModelForTier, supportsAutoRouting } from '@shared/modelRouter'
 import { ContextDoctorPopover, showContextCost, useContextDiagnosis } from '../components/ContextDoctor'
 import { RelayCard } from '../components/RelayCard'
 import type { RelayReason } from '@shared/relay'
@@ -700,6 +701,18 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   // the newest turn's replies start expanded; older long replies start folded
   const lastReplyId = useMemo(() => [...messages].reverse().find((m) => m.role === 'assistant')?.id ?? null, [messages])
   const latestTurnId = useMemo(() => [...messages].reverse().find((m) => m.role === 'assistant')?.turnId ?? null, [messages])
+  const lockedAutoModel = useMemo(() => {
+    if (!driverP || !isAutoModel(effectiveModel(driverModel, driverP))) return null
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]
+      if (m.role === 'system' && (!m.kind || m.kind === 'compact')) break
+      if (m.role === 'assistant' && m.agent.profileId === driverP.id && !m.dispatchedBy) {
+        const resolved = (m.actualModel || m.agent.model || '').trim()
+        if (resolved && !isAutoModel(resolved)) return resolved
+      }
+    }
+    return null
+  }, [driverP, driverModel, messages])
   const [parallelFoldState, setParallelFoldState] = useState<ParallelFoldState>(() => ({
     foldedBatches: {},
     stepFoldOverrides: {}
@@ -1082,6 +1095,27 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     if (!q) return
     setQuoteSeed((prev) => ({ seq: (prev?.seq ?? 0) + 1, quote: q }))
   }, [])
+
+  const retryWithFlagship = (msg: AssistantMessage) => {
+    if (!thread || isThreadBusy(thread)) return
+    const account = byId(msg.agent.profileId)
+    if (!account) return
+    const userMsg = [...messages].reverse().find((m): m is UserMessage => m.role === 'user' && m.turnId === msg.turnId && m.kind !== 'handoff')
+    if (!userMsg) return
+    const flagship = pickModelForTier(account.kind, getModelList(account.id)?.models ?? [], 'deep', { defaultModel: account.defaultModel })
+    if (!flagship) return
+    setDriver(account.id, flagship)
+    engageAutoScroll()
+    void send(thread.id, {
+      text: userMsg.text,
+      attachments: userMsg.attachments,
+      quote: userMsg.quote ?? null,
+      driver: ref(account, flagship),
+      mentions: [],
+      participants,
+      projectDir: ctx.projectDir
+    }, confirmExternalBusy)
+  }
 
   // turns continued elsewhere (terminal, another app) merged into the open chat: a short notice
   const [synced, setSynced] = useState<{ n: number; seq: number } | null>(null)
@@ -1472,6 +1506,13 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                         : !!(m.batchId && parallelFoldState.foldedBatches[m.batchId])
                       const stepFolded = isParallelStep ? isParallelStepFolded(parallelFoldState, m) : false
                       const isLatestTurnReply = (m.turnId === latestTurnId || m.id === lastReplyId || flashingMessageId === m.id) && !stepFolded
+                      const flagshipModel = (() => {
+                        if (m.id !== lastReplyId || threadBusy || m.dispatchedBy || !m.autoRouted) return null
+                        if (m.autoRouted.tier !== 'fast' && m.autoRouted.tier !== 'balanced') return null
+                        const acc = byId(m.agent.profileId)
+                        if (!acc) return null
+                        return pickModelForTier(acc.kind, getModelList(acc.id)?.models ?? [], 'deep', { defaultModel: acc.defaultModel })
+                      })()
                       return (
                         <div
                           key={m.id}
@@ -1496,9 +1537,11 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                             stepFolded={stepFolded}
                             onToggleStepFold={isParallelStep ? () => toggleStepFold(m.id, stepFolded) : undefined}
                             onQuote={m.content.trim() ? onQuote : undefined}
+                            flagshipModel={flagshipModel}
+                            onRetryWithFlagship={flagshipModel ? retryWithFlagship : undefined}
                             checkpoint={checkpoint}
                             threadId={activeThreadId}
-                            threadBusy={checkpoint ? threadBusy : false}
+                            threadBusy={threadBusy}
                             onCheckpointChange={checkpoint ? onCheckpointChange : undefined}
                           />
                           {thread && m.relay && <RelayCard threadId={thread.id} messageId={m.id} reference={m.relay}
@@ -1538,6 +1581,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
         {!showWizard && <Composer
           driver={driverP ?? null}
           driverModel={driverModel}
+          lockedAutoModel={lockedAutoModel}
           onDriver={setDriver}
           participants={participants}
           busy={isThreadBusy(thread)}
@@ -2911,7 +2955,21 @@ export function SpeakerLine({
         <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />
         <span className="truncate">{simple ? t(getSimpleEngineNameKey(msg.agent.kind)) : msg.agent.name}</span>
       </span>
+      {simple && msg.autoRouted && model && (
+        <span className="min-w-0 truncate text-[11.5px] text-ink-3">{modelLabel(model, msg.agent.profileId)}</span>
+      )}
       {!simple && <span className="min-w-0 break-all text-[12px] text-ink-3 tabular-nums">{model || t('wb.defaultModel')}</span>}
+      {!simple && msg.autoRouted && (
+        <span
+          className="rounded-md border border-editor-hairline bg-surface-2 px-1.5 py-px text-[10.5px] font-medium text-ink-2"
+          title={t('model.autoTooltip', {
+            tier: t(`model.autoTier.${msg.autoRouted.tier}`),
+            reason: t(`model.autoReason.${msg.autoRouted.reason}`)
+          })}
+        >
+          {t('model.auto')}
+        </span>
+      )}
       {msg.dispatchedBy && <span className="rounded-full bg-black/[0.045] px-2 py-0.5 text-[11px] text-ink-2">{t('wb.dispatchedBy', { name: msg.dispatchedBy.name })}</span>}
       {msg.access && (
         <span className="rounded-full bg-black/[0.045] px-2 py-0.5 text-[11px] text-ink-2 dark:bg-white/[0.07]">
@@ -3021,6 +3079,8 @@ export const AssistantBlock = memo(function AssistantBlock({
   stepFolded,
   onToggleStepFold,
   onQuote,
+  flagshipModel,
+  onRetryWithFlagship,
   checkpoint,
   threadId,
   threadBusy = false,
@@ -3033,6 +3093,8 @@ export const AssistantBlock = memo(function AssistantBlock({
   stepFolded?: boolean
   onToggleStepFold?: () => void
   onQuote?: (msg: AssistantMessage) => void
+  flagshipModel?: string | null
+  onRetryWithFlagship?: (msg: AssistantMessage) => void
   checkpoint?: CheckpointStatus
   threadId?: string | null
   threadBusy?: boolean
@@ -3170,6 +3232,16 @@ export const AssistantBlock = memo(function AssistantBlock({
               <button onClick={() => onQuote(msg)} className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-ink-3 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]">
                 <IconQuote size={14} />
                 {t('quote.action')}
+              </button>
+            )}
+            {latest && !threadBusy && onRetryWithFlagship && flagshipModel && msg.autoRouted && (msg.autoRouted.tier === 'fast' || msg.autoRouted.tier === 'balanced') && flagshipModel !== (msg.actualModel || msg.agent.model) && (
+              <button
+                onClick={() => onRetryWithFlagship(msg)}
+                title={t('wb.retryWithFlagshipHint', { model: modelLabel(flagshipModel, msg.agent.profileId) })}
+                className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-ink-3 transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07]"
+              >
+                <IconSparkle size={13} />
+                {t('wb.retryWithFlagship')}
               </button>
             )}
             <AssistantUsageLine msg={msg} />
@@ -3332,7 +3404,7 @@ function ModelRow({ m, active, hot, onClick, onHover }: { m: { id: string; label
 }
 
 /** Sub-model capsule: 默认 / account's live model list (+ effort) / custom name. */
-function ModelCapsule({ account, model, onPick }: { account: ProfileState; model: string | null; onPick: (m: string | null) => void }) {
+function ModelCapsule({ account, model, lockedModel, onPick }: { account: ProfileState; model: string | null; lockedModel?: string | null; onPick: (m: string | null) => void }) {
   const [open, setOpen] = useState(false)
   const [custom, setCustom] = useState('')
   const [more, setMore] = useState(false)
@@ -3343,8 +3415,10 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
   const cur = resolveSpec(eff, account.id)
   const picked = resolveSpec(model, account.id).model
   const all = list?.models ?? []
+  const canAuto = supportsAutoRouting(account.kind, all)
+  const autoActive = isAutoModel(eff)
   const known = new Set(all.map((m) => m.id))
-  const extra = [...new Set([account.defaultModel, model].map((m) => resolveSpec(m, account.id).model).filter((m): m is string => !!m && !known.has(m)))].map((id) => ({
+  const extra = [...new Set([account.defaultModel, model].map((m) => resolveSpec(m, account.id).model).filter((m): m is string => !!m && !isAutoModel(m) && !known.has(m)))].map((id) => ({
     id,
     label: id,
     group: 'main' as const
@@ -3361,14 +3435,21 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
     <ModelRow key={m.id} m={m} active={picked === m.id} onClick={() => pick(withEffort('efforts' in m ? m : null, m.id, cur.effort))} />
   )
   const SOURCE = { catalog: t('wb.srcCatalog'), command: t('wb.srcCommand'), cache: t('wb.srcCache'), static: t('wb.srcStatic') }
+  const triggerLabel = autoActive
+    ? (lockedModel ? `${t('model.auto')} · ${modelLabel(lockedModel, account.id)}` : t('model.auto'))
+    : model
+      ? modelLabel(model, account.id)
+      : defaultModel
+        ? t('wb.defaultResolved', { model: modelLabel(defaultModel, account.id) })
+        : t('common.default')
   return (
     <div className="relative min-w-0 shrink">
       <button ref={trigger} aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         className={`flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md px-2 text-[12.5px] font-medium whitespace-nowrap transition-colors hover:bg-black/[0.05] hover:text-ink dark:hover:bg-white/[0.07] ${open ? 'bg-black/[0.05] text-ink dark:bg-white/[0.07]' : 'text-ink-2'}`}
-        title={model || defaultModel || t('wb.subModelHint')}
+        title={autoActive && lockedModel ? t('model.autoLocked', { model: lockedModel }) : (model || defaultModel || t('wb.subModelHint'))}
       >
-        <span className="min-w-0 max-w-[84px] truncate @min-[560px]/chat-pane:max-w-[160px] @min-[720px]/chat-pane:max-w-[260px]">{model ? modelLabel(model, account.id) : defaultModel ? t('wb.defaultResolved', { model: modelLabel(defaultModel, account.id) }) : t('common.default')}</span>
+        <span className="min-w-0 max-w-[84px] truncate @min-[560px]/chat-pane:max-w-[160px] @min-[720px]/chat-pane:max-w-[260px]">{triggerLabel}</span>
         <IconChevronDown size={12} className="shrink-0 text-ink-3" />
       </button>
       {open && (
@@ -3382,10 +3463,21 @@ function ModelCapsule({ account, model, onPick }: { account: ProfileState; model
           </div>
           <EffortBar reasonix={getProviderCapabilities(account.kind).supportsDisabledEffort} opt={cur.opt} effort={cur.effort} onChange={(e) => cur.model && onPick(withEffort(cur.opt, cur.model, e))} />
           <div className="max-h-[min(330px,46dvh)] overflow-y-auto">
+            {canAuto && (
+              <button onClick={() => pick(AUTO_MODEL_ID)} className={`flex w-full items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left transition-colors ${isAutoModel(model) ? 'bg-accent/10' : 'hover:bg-black/[0.04]'}`}>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[14px] leading-5 text-ink">{t('model.auto')}</span>
+                  <span className="block truncate text-[10.5px] leading-4 text-ink-3" title={lockedModel ? t('model.autoLocked', { model: lockedModel }) : t('model.autoDesc')}>
+                    {autoActive && lockedModel ? t('model.autoLocked', { model: modelLabel(lockedModel, account.id) }) : t('model.autoDesc')}
+                  </span>
+                </span>
+                {isAutoModel(model) && <IconCheck size={15} className="text-accent" />}
+              </button>
+            )}
             <button onClick={() => pick(null)} className={`flex w-full items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left transition-colors ${!model ? 'bg-accent/10' : 'hover:bg-black/[0.04]'}`}>
               <span className="min-w-0 flex-1">
                 <span className="block text-[14px] leading-5 text-ink">{t('common.default')}</span>
-                <span className="block truncate text-[10.5px] leading-4 text-ink-3" title={defaultModel}>{account.defaultModel ? t('wb.accountDefault', { model: account.defaultModel }) : defaultHint(account.kind, list?.defaultModel)}</span>
+                <span className="block truncate text-[10.5px] leading-4 text-ink-3" title={defaultModel}>{account.defaultModel ? t('wb.accountDefault', { model: modelLabel(account.defaultModel, account.id) }) : defaultHint(account.kind, list?.defaultModel)}</span>
               </span>
               {!model && <IconCheck size={15} className="text-accent" />}
             </button>
@@ -3600,6 +3692,7 @@ interface FileRefSeed {
 function Composer({
   driver,
   driverModel,
+  lockedAutoModel,
   onDriver,
   participants,
   busy,
@@ -3631,6 +3724,7 @@ function Composer({
 }: {
   driver: ProfileState | null
   driverModel: string | null
+  lockedAutoModel?: string | null
   onDriver: (id: ProfileId, model: string | null) => void
   participants: ProfileId[]
   busy: boolean
@@ -4763,7 +4857,7 @@ function Composer({
           <ComposerToolbar
             driverPicker={<DriverPicker driver={driver} onPick={(id) => onDriver(id, null)} />}
             quotaDot={<QuotaDot driver={driver} model={driverModel} onSwitch={(id) => onDriver(id, null)} />}
-            modelCapsule={driver && <ModelCapsule account={driver} model={driverModel} onPick={(m) => onDriver(driver.id, m)} />}
+            modelCapsule={driver && <ModelCapsule account={driver} model={driverModel} lockedModel={lockedAutoModel} onPick={(m) => onDriver(driver.id, m)} />}
             quickSkills={
               <QuickSkillsButton
                 uiMode="developer"

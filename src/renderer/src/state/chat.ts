@@ -965,6 +965,7 @@ function onEvent(e: ChatEvent) {
         turnId: e.turnId,
         agent: { profileId: e.profileId, name: e.name, kind: e.profileKind, model: e.model },
         actualModel: null,
+        ...(e.autoRouted ? { autoRouted: e.autoRouted } : {}),
         dispatchedBy: e.dispatchedBy ? { profileId: e.dispatchedBy.profileId, name: e.dispatchedBy.name, kind: e.dispatchedBy.profileKind, model: null } : null,
         batchId: e.batchId ?? null,
         batchMode: e.batchMode ?? null,

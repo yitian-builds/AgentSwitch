@@ -1,5 +1,6 @@
 import type { RelayRef } from './relay'
 import type { ExecutionVerification, StallState } from './sentinel'
+import type { AutoRouteMeta } from './modelRouter'
 import type { Locale } from './i18n'
 import type { TranscriptEntry } from './transcript'
 import type { ReplyMarks } from './markers'
@@ -792,6 +793,7 @@ export type ChatEvent =
       name: string
       profileKind: ProfileKind
       model: string | null
+      autoRouted?: AutoRouteMeta
       dispatchedBy: { profileId: ProfileId; name: string; profileKind: ProfileKind } | null
       retry: number
       review: boolean

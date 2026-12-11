@@ -87,7 +87,7 @@ describe('diagnoseThreadContext', () => {
 
   it('flags the 200k redline even in a short conversation, without reading capabilities', async () => {
     const chat = thread([user(1), reply(1, 300_000), user(2), reply(2, 300_000)])
-    await new ChatStore(root).upsertDirect(chat)
+    await upsertThread(new ChatStore(root), chat)
     const capabilities = vi.fn(noCapabilities)
     const diagnosis = await diagnoseThreadContext(new ChatStore(root), chat.id, accounts, epoch, capabilities)
     expect(diagnosis?.health).toBe('critical')

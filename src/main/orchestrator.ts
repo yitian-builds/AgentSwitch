@@ -39,6 +39,8 @@ import { codexAppServerPool } from './provider/codexAppServer/pool'
 import { claudeStreamPool } from './provider/claudeStream/pool'
 import { FileBaseline } from './fileBaseline'
 import { resolveRunModel } from './models'
+import { isAutoModel, type AutoRouteMeta } from '@shared/modelRouter'
+import { routeModel } from './modelRouter'
 import { clearAccountRateLimitState, recordLimited, recordQuota, recordRun, refreshPostRunQuota } from './usage'
 import { mapStatusCode, recordRequestLog, resolveProviderLabel } from './requestLog'
 import { allowRoot, isAllowedEditorWorkspace } from './fileProtocol'
@@ -120,6 +122,7 @@ interface Step {
   n: number
   profileId: ProfileId
   model: string | null
+  autoRouted?: AutoRouteMeta
   task: string
   kind: StepKind
   dispatchedBy: ProfileId | null
@@ -326,7 +329,11 @@ async function snapshot(root: string, extra: string[], filter: ReturnType<typeof
 
 // ---- prompt building & dispatch parsing -----------------------------------------------------
 
-const modelText = (cfg: ProfileConfig, model: string | null): string => model || (cfg.defaultModel ? cfg.defaultModel : '默认模型')
+const concreteDefaultModel = (cfg: ProfileConfig): string | null =>
+  cfg.defaultModel && !isAutoModel(cfg.defaultModel) ? cfg.defaultModel : null
+
+const modelText = (cfg: ProfileConfig, model: string | null): string =>
+  (model && !isAutoModel(model) ? model : concreteDefaultModel(cfg)) ?? '默认模型'
 
 function verdictOf(text: string): { status: 'PASS' | 'REJECT'; reason: string } | null {
   const blocks = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map((m) => m[1])
@@ -548,10 +555,25 @@ export class Orchestrator {
     const previous = loadSessions(threadId)
     const activeEntries = Object.entries(previous.sessions ?? {}).filter(([id, sid]) => !!sid && shouldUnbind(id))
     const hasModelsToClear = Object.keys(previous.models ?? {}).some(shouldUnbind)
-    if (!activeEntries.length && !hasModelsToClear) return false
+    const prefix = `${threadId}:`
+    let clearedLocks = false
+    for (const key of [...this.sessionMcp.keys()]) {
+      if (key.startsWith(prefix) && shouldUnbind(key.slice(prefix.length))) {
+        this.sessionMcp.delete(key)
+        clearedLocks = true
+      }
+    }
+    for (const key of [...this.sessionModel.keys()]) {
+      if (key.startsWith(prefix) && shouldUnbind(key.slice(prefix.length))) {
+        this.sessionModel.delete(key)
+        clearedLocks = true
+      }
+    }
+    if (!activeEntries.length && !hasModelsToClear) return clearedLocks
     for (const [id, sid] of activeEntries) {
       this.sentSystem.delete(sid)
       this.sessionMcp.delete(`${threadId}:${id}`)
+      this.sessionModel.delete(`${threadId}:${id}`)
     }
     const next = clearActiveSessions(previous, shouldUnbind)
     mkdirSync(join(f, '..'), { recursive: true })
@@ -887,6 +909,86 @@ export class Orchestrator {
 
   // ---- internals ---------------------------------------------------------------------------
 
+  private resolveStepAutoModel(
+    turn: Turn,
+    s: Pick<Step, 'profileId' | 'model' | 'autoRouted' | 'task' | 'kind' | 'access' | 'files'>
+  ): { model: string | null; autoRouted?: AutoRouteMeta } {
+    const cfg = getConfig(s.profileId)
+    if (s.autoRouted && (!s.model || !isAutoModel(s.model))) {
+      return { model: s.model, autoRouted: s.autoRouted }
+    }
+    const isColdDispatch = s.kind === 'dispatch'
+    const driverAuto =
+      isAutoModel(turn.req.driver.model) ||
+      (!turn.req.driver.model && hasProfile(turn.req.driver.profileId) && isAutoModel(getConfig(turn.req.driver.profileId).defaultModel))
+    const wantsAuto =
+      isAutoModel(s.model) ||
+      (!s.model && isAutoModel(cfg.defaultModel)) ||
+      (isColdDispatch && !s.model && driverAuto)
+    const sessionKey = `${turn.req.threadId}:${cfg.id}`
+
+    if (!wantsAuto) {
+      const explicit = s.model && !isAutoModel(s.model) ? s.model : null
+      if (!isColdDispatch && explicit) this.sessionModel.delete(sessionKey)
+      return { model: explicit }
+    }
+
+    if (isColdDispatch) {
+      const decision = routeModel({
+        cfg,
+        text: s.task || turn.req.text,
+        stepKind: 'dispatch',
+        access: s.access,
+        files: s.files,
+        hasAttachments: false,
+        lockedModel: null,
+        resuming: false
+      })
+      return {
+        model: decision.model,
+        autoRouted: { tier: decision.tier, reason: decision.reason }
+      }
+    }
+
+    const sessions = loadSessions(turn.req.threadId)
+    const previousDriver = [...turn.req.transcript].reverse().find((entry) => entry.driverId)?.driverId
+    const ranThisTurn = turn.steps.some((previous) => previous.profileId === cfg.id && previous.status === 'done')
+    const takingOver = cfg.id === turn.req.driver.profileId && !!previousDriver && previousDriver !== cfg.id && !ranThisTurn
+    const memLocked = this.sessionModel.get(sessionKey)
+    const diskLocked =
+      !memLocked &&
+      sessions.scope === turn.req.sessionScope &&
+      sessions.sessions?.[cfg.id] &&
+      sessions.models?.[cfg.id] &&
+      !isAutoModel(sessions.models[cfg.id])
+        ? sessions.models[cfg.id]!
+        : null
+    const lockedCandidate = memLocked?.model ?? diskLocked
+    const canKeepLock =
+      !turn.req.handoffDoc &&
+      !!lockedCandidate &&
+      (ranThisTurn ||
+        (sessions.scope === turn.req.sessionScope &&
+          !!canResume(sessions, cfg.id, cfg.kind, lockedCandidate, turn.req.transcript, takingOver)))
+
+    const decision = routeModel({
+      cfg,
+      text: s.task || turn.req.text,
+      stepKind: s.kind,
+      access: s.access,
+      files: s.files,
+      hasAttachments: turn.attachments.length > 0,
+      lockedModel: canKeepLock ? lockedCandidate : null,
+      resuming: canKeepLock
+    })
+    const autoRouted: AutoRouteMeta =
+      decision.locked && memLocked ? memLocked.autoRouted : { tier: decision.tier, reason: decision.reason }
+    if (decision.model && !isAutoModel(decision.model)) {
+      this.sessionModel.set(sessionKey, { model: decision.model, autoRouted })
+    }
+    return { model: decision.model, autoRouted }
+  }
+
   private add(
     turn: Turn,
     s: Omit<Step, 'id' | 'n' | 'review' | 'retry' | 'feedback' | 'status' | 'text' | 'outputs'> & {
@@ -896,6 +998,7 @@ export class Orchestrator {
     },
     at?: number
   ): Step {
+    const routed = this.resolveStepAutoModel(turn, s)
     const step: Step = {
       id: uid(),
       n: ++turn.counter,
@@ -905,7 +1008,9 @@ export class Orchestrator {
       status: 'queued',
       text: '',
       outputs: [],
-      ...s
+      ...s,
+      model: routed.model,
+      ...(routed.autoRouted ? { autoRouted: routed.autoRouted } : {})
     } as Step
     if (at === undefined) turn.steps.push(step)
     else turn.steps.splice(at, 0, step)
@@ -919,7 +1024,8 @@ export class Orchestrator {
       profileId: step.profileId,
       name: cfg.name,
       profileKind: cfg.kind,
-      model: step.model || cfg.defaultModel || null,
+      model: step.model || concreteDefaultModel(cfg),
+      ...(step.autoRouted ? { autoRouted: step.autoRouted } : {}),
       dispatchedBy: by ? { profileId: by.id, name: by.name, profileKind: by.kind } : null,
       retry: step.retry,
       review: step.review,
@@ -998,6 +1104,8 @@ export class Orchestrator {
   private sentSystem = new Map<string, { fixed: string; turns: number }>()
   /** MCP allowlist locked at session creation (`${threadId}:${profileId}`) to protect prompt prefix cache. */
   private sessionMcp = new Map<string, string[]>()
+  /** Auto-routed sub-model locked at session creation (`${threadId}:${profileId}`) to protect prompt cache. */
+  private sessionModel = new Map<string, { model: string; autoRouted: AutoRouteMeta }>()
 
   private prompt(turn: Turn, step: Step, recap: string, resuming: boolean, handoffPreview: string, effectiveCwd: string, cfg: ProfileConfig, readOnly: boolean, relays?: ReadonlyMap<string, RelayDocument>): StepPrompt {
     const caps = getProviderCapabilities(cfg.kind)
@@ -1278,6 +1386,7 @@ export class Orchestrator {
       {
         profileId: parentStep.profileId,
         model: parentStep.model,
+        ...(parentStep.autoRouted ? { autoRouted: parentStep.autoRouted } : {}),
         task: '',
         kind: 'summary',
         dispatchedBy: null,
@@ -1747,7 +1856,8 @@ export class Orchestrator {
     const reported = new Set<string>()
     const written = new Set<string>()
     const { transcript, threadId, sessionScope } = turn.req
-    const model = step.model || cfg.defaultModel || null
+    const rawStepModel = step.model || cfg.defaultModel || null
+    const model = rawStepModel && !isAutoModel(rawStepModel) ? rawStepModel : null
     const sessions = loadSessions(threadId)
     const previousDriver = [...transcript].reverse().find((entry) => entry.driverId)?.driverId
     const stepIndex = turn.steps.indexOf(step)

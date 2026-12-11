@@ -6,6 +6,7 @@ import { KIND_META, btnGhost, btnPrimary, btnSecondary, inputCls } from '../lib/
 import { Modal, ModalBody, ModalFooter, ProfileAvatar, Segmented } from './common'
 import { ChangeKeyModal } from './dialogs'
 import { IconFolder } from './icons'
+import { AUTO_MODEL_ID, isAutoModel, supportsAutoRouting } from '@shared/modelRouter'
 import { modelLabel, resolveSpec, withEffort } from '../lib/models'
 import { EffortBar } from './EffortBar'
 import { useModels } from '../state/models'
@@ -242,13 +243,21 @@ export function ProfileConfigModal({ profile, userData, onClose, onDelete }: Pro
         >
           <input className={mono} value={form.defaultModel ?? ''} onChange={(e) => set('defaultModel', e.target.value)} title={!defSpec.model ? models?.defaultModel : undefined} placeholder={models?.defaultModel ? t('cfg.defaultModelResolved', { model: models.defaultModel }) : t('cfg.defaultModelPlaceholder')} />
           <div className="mt-2 flex flex-wrap gap-1.5">
-            {['', ...(models?.models ?? []).filter((m) => m.group === 'main').map((m) => m.id)].map((m) => (
+            {[
+              '',
+              ...(supportsAutoRouting(profile.kind, models?.models ?? []) ? [AUTO_MODEL_ID] : []),
+              ...(models?.models ?? []).filter((m) => m.group === 'main').map((m) => m.id)
+            ].map((m) => (
               <button
                 key={m || '_'}
                 className={`h-7 rounded-full px-3 text-[12px] font-medium transition-colors ${
                   (defSpec.model ?? '') === m ? 'bg-accent-solid text-white' : 'bg-fill text-ink-2 hover:bg-fill-hover hover:text-ink'
                 }`}
                 onClick={() => {
+                  if (isAutoModel(m)) {
+                    set('defaultModel', AUTO_MODEL_ID)
+                    return
+                  }
                   const opt = models?.models.find((x) => x.id === m) ?? null
                   set('defaultModel', m ? (withEffort(opt, m, defSpec.effort) ?? '') : '')
                 }}

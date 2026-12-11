@@ -1,4 +1,5 @@
 import type { ModelOption, ProfileKind, ProfileState } from '@shared/types'
+import { AUTO_MODEL_ID, isAutoModel } from '@shared/modelRouter'
 import { EFFORT_LABEL, joinSpec, splitSpec } from '@shared/modelSpec'
 import { findModel, getModelList } from '../state/models'
 import { t } from '../state/i18n'
@@ -10,6 +11,7 @@ const reasonixKind = (profileId?: string): 'reasonix' | undefined => profileId?.
 
 /** Display name for a model spec (`model` or `model:effort`), e.g. `Gemini 4 Neon · High`. */
 export const modelLabel = (spec: string | null | undefined, profileId?: string): string => {
+  if (isAutoModel(spec)) return t('model.auto')
   const { model, effort } = splitSpec(spec, reasonixKind(profileId))
   if (!model) {
     const configured = profileId && reasonixKind(profileId) ? getModelList(profileId)?.defaultModel : null
@@ -26,6 +28,7 @@ export const modelLabel = (spec: string | null | undefined, profileId?: string):
  * (`gemini-4-neon-high` → base `gemini-4-neon` + `high`).
  */
 export function resolveSpec(spec: string | null | undefined, profileId?: string): { model: string | null; effort: string | null; opt: ModelOption | null } {
+  if (isAutoModel(spec)) return { model: AUTO_MODEL_ID, effort: null, opt: null }
   const { model, effort } = splitSpec(spec, reasonixKind(profileId))
   if (!model) return { model: null, effort: null, opt: null }
   const f = findModel(model, profileId)

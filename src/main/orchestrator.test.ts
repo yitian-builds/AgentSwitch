@@ -30,8 +30,16 @@ vi.mock('./threadHistoryConfig', async (original) => {
   return { ...actual, upsertPersistentThreadHistory: vi.fn(actual.upsertPersistentThreadHistory) }
 })
 vi.mock('./profiles', () => ({
-  KIND_LABEL: { codex: 'Codex', gemini: 'Gemini' },
+  KIND_LABEL: { codex: 'Codex', gemini: 'Gemini', claude: 'Claude' },
   getConfig,
+  getKindConfig: (kind: string) => ({
+    models:
+      kind === 'claude'
+        ? ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5']
+        : kind === 'gemini'
+          ? ['gemini-3-pro', 'gemini-3-flash']
+          : ['gpt-5.4']
+  }),
   hasProfile: () => true,
   listConfigs: () => [],
   claudeDirs: () => [],
@@ -899,3 +907,144 @@ it('refreshes an isolated step Relay with its parallel merge conflicts before th
     })
   } finally { create.mockRestore() }
 })
+
+describe('Auto sub-model routing', () => {
+  it('routes Turn 1 dynamically, locks the model across warm resumed turns, and re-routes after unbindSessions', async () => {
+    getConfig.mockImplementation((id: string) => ({ id, kind: 'claude', name: id, defaultModel: 'auto' }))
+    const events: ChatEvent[] = []
+    let turnDone: (() => void) | null = null
+    const orchestrator = new Orchestrator((event) => {
+      events.push(event)
+      if (event.kind === 'turn-end') turnDone?.()
+    }, vi.fn(), vi.fn())
+
+    runAgent.mockImplementation((spec: RunSpec, emit: (event: AgentEvent) => void) => {
+      emit({ t: 'session', id: 'sess-claude-1', model: spec.model ?? null })
+      emit({ t: 'text', delta: 'ok' })
+      return { done: Promise.resolve({ ok: true }), kill: vi.fn() }
+    })
+
+    const runTurn = (req: RunRequest) => new Promise<void>((resolve) => {
+      turnDone = resolve
+      orchestrator.start(req)
+    })
+
+    // Turn 1: lightweight translation task -> fast (haiku)
+    await runTurn({
+      ...request([]),
+      threadId: 'auto-thread-1',
+      turnId: 'turn-1',
+      text: '帮我把这几条 i18n 词条翻译成英文',
+      driver: { profileId: 'a', model: 'auto' },
+      participants: ['a']
+    })
+    const spec1 = runAgent.mock.calls[0][0] as RunSpec
+    expect(spec1.model).toBeTruthy()
+    expect(spec1.model).not.toBe('auto')
+    expect(spec1.model).toMatch(/haiku/i)
+    const add1 = events.find((e) => e.kind === 'step-add' && e.turnId === 'turn-1')
+    expect(add1 && 'autoRouted' in add1 ? add1.autoRouted : null).toEqual({
+      tier: 'fast',
+      reason: 'lightweight_task'
+    })
+
+    // Turn 2: warm resume with deep architecture keywords -> MUST stay locked to Turn 1 model
+    await runTurn({
+      ...request([]),
+      threadId: 'auto-thread-1',
+      turnId: 'turn-2',
+      text: '现在帮我做一次完整的架构设计和并发死锁根因排查',
+      driver: { profileId: 'a', model: 'auto' },
+      participants: ['a']
+    })
+    const spec2 = runAgent.mock.calls[1][0] as RunSpec
+    expect(spec2.resume).toBe('sess-claude-1')
+    expect(spec2.model).toBe(spec1.model)
+    const add2 = events.find((e) => e.kind === 'step-add' && e.turnId === 'turn-2')
+    expect(add2 && 'autoRouted' in add2 ? add2.autoRouted : null).toEqual({
+      tier: 'fast',
+      reason: 'lightweight_task'
+    })
+
+    // Unbind sessions (e.g., after compaction) -> Turn 3 re-routes freshly to deep (opus)
+    orchestrator.compactThreadSessions('auto-thread-1', ['a'])
+    await runTurn({
+      ...request([]),
+      threadId: 'auto-thread-1',
+      turnId: 'turn-3',
+      text: '现在帮我做一次完整的架构设计和并发死锁根因排查',
+      driver: { profileId: 'a', model: 'auto' },
+      participants: ['a']
+    })
+    const spec3 = runAgent.mock.calls[2][0] as RunSpec
+    expect(spec3.resume).toBeFalsy()
+    expect(spec3.model).toMatch(/opus/i)
+    const add3 = events.find((e) => e.kind === 'step-add' && e.turnId === 'turn-3')
+    expect(add3 && 'autoRouted' in add3 ? add3.autoRouted : null).toEqual({
+      tier: 'deep',
+      reason: 'deep_reasoning'
+    })
+  })
+
+  it('routes cold-start dispatch subtasks independently and reuses lead locked model for summary', async () => {
+    getConfig.mockImplementation((id: string) => ({ id, kind: 'claude', name: id, defaultModel: 'auto' }))
+    const events: ChatEvent[] = []
+    runAgent.mockImplementation((spec: RunSpec, emit: (event: AgentEvent) => void) => {
+      if (runAgent.mock.calls.length === 1) {
+        emit({ t: 'session', id: 'sess-lead', model: spec.model ?? null })
+        emit({
+          t: 'text',
+          delta: 'Lead plan\n```agentswitch:dispatch\n{"mode":"serial","tasks":[{"account":"b","access":"read","task":"查找所有引用"},{"account":"b","access":"write","files":["a.ts","b.ts","c.ts","d.ts","e.ts"],"task":"批量修改这 5 个文件"}]}\n```'
+        })
+      } else {
+        emit({ t: 'text', delta: `done ${spec.cfg.id}` })
+      }
+      return { done: Promise.resolve({ ok: true }), kill: vi.fn() }
+    })
+
+    await start({
+      ...request([]),
+      threadId: 'auto-thread-2',
+      text: '给按钮组件加一个 tooltip 并补两条测试，确保样式对齐设计规范和深浅色主题切换正常。',
+      driver: { profileId: 'a', model: 'auto' },
+      participants: ['a', 'b']
+    }, (e) => events.push(e))
+
+    expect(runAgent.mock.calls.length).toBe(4)
+    const leadSpec = runAgent.mock.calls[0][0] as RunSpec
+    const readSpec = runAgent.mock.calls[1][0] as RunSpec
+    const writeSpec = runAgent.mock.calls[2][0] as RunSpec
+    const summarySpec = runAgent.mock.calls[3][0] as RunSpec
+
+    expect(leadSpec.model).toMatch(/sonnet/i)
+    expect(readSpec.model).toMatch(/haiku/i)
+    expect(writeSpec.model).toMatch(/opus/i)
+    expect(summarySpec.model).toBe(leadSpec.model)
+    for (const call of runAgent.mock.calls) {
+      expect((call[0] as RunSpec).model).not.toBe('auto')
+    }
+  })
+
+  it('bypasses auto routing when an explicit concrete model is selected', async () => {
+    getConfig.mockImplementation((id: string) => ({ id, kind: 'claude', name: id, defaultModel: 'auto' }))
+    const events: ChatEvent[] = []
+    runAgent.mockImplementation((_spec: RunSpec, emit: (event: AgentEvent) => void) => {
+      emit({ t: 'text', delta: 'ok' })
+      return { done: Promise.resolve({ ok: true }), kill: vi.fn() }
+    })
+
+    await start({
+      ...request([]),
+      threadId: 'auto-thread-3',
+      text: '帮我翻译一句文案',
+      driver: { profileId: 'a', model: 'claude-opus-4-6' },
+      participants: ['a']
+    }, (e) => events.push(e))
+
+    const spec = runAgent.mock.calls[0][0] as RunSpec
+    expect(spec.model).toBe('claude-opus-4-6')
+    const add = events.find((e) => e.kind === 'step-add')
+    expect(add && 'autoRouted' in add ? add.autoRouted : undefined).toBeUndefined()
+  })
+})
+
