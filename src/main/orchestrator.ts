@@ -3,6 +3,8 @@ import { buildStepRelay, formatRelayForPrompt, readRelayPacket, relayDiffStats, 
 import type { RelayDocument, RelayRef } from '@shared/relay'
 import { redactCommand } from './extensions'
 import { collectRunActivity, verifyExecution } from '@shared/executionVerify'
+import { DISPATCH_LIMITS, DispatchGuard, dispatchCapText, type DispatchCap } from './dispatchGuard'
+import { readSettings } from './appSettings'
 import type { ExecutionVerification } from '@shared/sentinel'
 import { atomicWrite } from './chatStore'
 import { activeProcessRegistry } from './processRegistry'
@@ -62,6 +64,7 @@ import { SNAPSHOT_MAX_FILES } from './checkpointFiles'
 import { isInside } from './gitOps'
 import { invalidateFileIndex } from './fileSearch'
 import { createOutputFilter } from './outputFilter'
+import { normalizeCapabilityName } from '@shared/capabilities'
 import { buildCapabilityContext, planRunCapabilities, type RunCapabilityPlan } from './capabilities/runtime'
 import {
   DispatchConcurrencyPool,
@@ -133,7 +136,10 @@ interface Step {
   batchMode?: DispatchMode | null
   access?: DispatchAccess | null
   files?: string[]
+  mcp?: string[]
   worktreeIsolated?: boolean
+  /** A dispatched step stopped by its hard ceiling (tool calls / context); handed to the summary as partial. */
+  capped?: DispatchCap
   verification?: ExecutionVerification
   relayInput?: StepRelayInput
   relayFile?: string
@@ -342,6 +348,7 @@ export interface ParsedDispatchTask {
   task: string
   access: DispatchAccess
   files: string[]
+  mcp?: string[]
 }
 
 export interface ParsedDispatchSpec {
@@ -384,12 +391,18 @@ export function parseDispatchSpec(text: string, maxTasks = MAX_DISPATCH): Parsed
       if (typeof x.account !== 'string' || typeof x.task !== 'string' || !x.task.trim()) continue
       const isExplicitRead = x.access === 'read'
       if (!isExplicitRead) allExplicitRead = false
+      const mcp = Array.isArray(x.mcp)
+        ? x.mcp.filter((v): v is string => typeof v === 'string' && !!v.trim()).map((v) => v.trim()).slice(0, 20)
+        : typeof x.mcp === 'string' && x.mcp.trim()
+          ? [x.mcp.trim()]
+          : []
       tasks.push({
         account: x.account.trim(),
         ...(typeof x.model === 'string' && x.model.trim() ? { model: x.model.trim() } : {}),
         task: x.task.trim(),
         access: isExplicitRead ? 'read' : 'write',
-        files: normalizeTaskFiles(x.files)
+        files: normalizeTaskFiles(x.files),
+        ...(mcp.length ? { mcp } : {})
       })
       if (tasks.length >= limit) break
     }
@@ -536,7 +549,10 @@ export class Orchestrator {
     const activeEntries = Object.entries(previous.sessions ?? {}).filter(([id, sid]) => !!sid && shouldUnbind(id))
     const hasModelsToClear = Object.keys(previous.models ?? {}).some(shouldUnbind)
     if (!activeEntries.length && !hasModelsToClear) return false
-    for (const [, sid] of activeEntries) this.sentSystem.delete(sid)
+    for (const [id, sid] of activeEntries) {
+      this.sentSystem.delete(sid)
+      this.sessionMcp.delete(`${threadId}:${id}`)
+    }
     const next = clearActiveSessions(previous, shouldUnbind)
     mkdirSync(join(f, '..'), { recursive: true })
     writeFileSync(f, JSON.stringify(next, null, 2))
@@ -980,6 +996,8 @@ export class Orchestrator {
    * turns ago it was sent (resent now and then: context compaction may have dropped it).
    */
   private sentSystem = new Map<string, { fixed: string; turns: number }>()
+  /** MCP allowlist locked at session creation (`${threadId}:${profileId}`) to protect prompt prefix cache. */
+  private sessionMcp = new Map<string, string[]>()
 
   private prompt(turn: Turn, step: Step, recap: string, resuming: boolean, handoffPreview: string, effectiveCwd: string, cfg: ProfileConfig, readOnly: boolean, relays?: ReadonlyMap<string, RelayDocument>): StepPrompt {
     const caps = getProviderCapabilities(cfg.kind)
@@ -1024,6 +1042,9 @@ export class Orchestrator {
         '1. 当多个子任务互不依赖或用户要求同时执行时，必须在同一个 agentswitch:dispatch 代码块中以 `"mode": "parallel"` 一次性派发，禁止拆成多轮逐个调用；',
         '2. 纯调研/代码审查/分析类子任务标注 `"access": "read"`；需要修改代码的子任务标注 `"access": "write"`，并通过 `"files"` 尽量划清互不重叠的文件或目录范围；',
         '3. 存在严格前后依赖的子任务使用 `"mode": "serial"`。',
+        '4. `task` 写明目标与精确文件路径/行号，勿把无关大模块或全量审查打包进一次派发；',
+        '5. 子任务改后先跑相关文件的定向测试/类型检查，勿反复全量构建或全量测试；',
+        '6. 翻译、简单局部修改、信息检索等轻任务用 `model` 指定轻量子模型（如 Sonnet/Flash/Mini）。',
         '调度方法：先简要说明你的安排，然后在回复最后输出一个代码块（系统执行完毕后会把所有子任务结果交回给你汇总）：',
         '```agentswitch:dispatch',
         '{"mode": "parallel", "tasks": [{"account": "<account>", "model": "<可选子模型>", "task": "<交给它的具体任务>", "access": "write", "files": ["src/..."]}, {"account": "<account>", "task": "<只读调研或审查任务>", "access": "read"}]}',
@@ -1052,7 +1073,9 @@ export class Orchestrator {
       for (const s of prev) {
         const c = hasProfile(s.profileId) ? getConfig(s.profileId) : null
         const accountName = c ? `${c.name}（${modelText(c, s.model)}）` : s.profileId
-        const statusTag = s.status === 'error'
+        const statusTag = s.capped
+          ? ` [状态：触顶中止 · ${dispatchCapText(s.capped)} · 未完成，改动未经验证${s.worktreeIsolated ? '（worktree 隔离，改动未自动合并，diff 与副本已保存在交接目录）' : ''}]`
+          : s.status === 'error'
           ? ` [状态：失败${s.error ? ` · ${s.error}` : ''}]`
           : s.status === 'stopped'
             ? ' [状态：已单独中止]'
@@ -1066,7 +1089,14 @@ export class Orchestrator {
           `### 第 ${s.n} 步 · ${accountName}${statusTag}${s.task && s.kind !== 'own' ? `：${s.task}` : ''}`,
           body || (s.status === 'error' ? `（执行出错：${s.error || '未知错误'}）` : s.status === 'stopped' ? '（该子任务已被用户中止）' : '（无文字输出）')
         )
-        if (!packet && s.outputs.length) parts.push('产出与改动文件：', ...s.outputs.map((p) => `- ${relative(turn.cwd, p) || p}`))
+        const cappedFiles = s.capped
+          ? (s.outputs.length ? s.outputs.map((p) => relative(turn.cwd, p) || p) : (s.relayFiles ?? []).map((f) => `${f.path} (${f.status})`))
+          : []
+        if (s.capped) {
+          parts.push(cappedFiles.length ? '触顶前已改文件：' : '触顶前已改文件：无', ...cappedFiles.map((p) => `- ${p}`))
+        } else if (!packet && s.outputs.length) {
+          parts.push('产出与改动文件：', ...s.outputs.map((p) => `- ${relative(turn.cwd, p) || p}`))
+        }
         parts.push('')
       }
       if (turn.batchMerges.length) {
@@ -1077,9 +1107,9 @@ export class Orchestrator {
             parts.push(`已无冲突落盘文件（${report.appliedFiles.length} 个）：${report.appliedFiles.join(', ')}`)
           }
           if (report.conflicts.length) {
-            parts.push('检测到写冲突（未覆盖主工作区文件，各子任务副本与 diff 已保存在交接目录）：')
+            parts.push('检测到写冲突或未验证改动（未覆盖主工作区文件，各子任务副本与 diff 已保存在交接目录）：')
             for (const c of report.conflicts) {
-              const reasonText = c.reason === 'overlap' ? '多个并行写任务修改了同一文件' : '执行期间主工作区该文件被外部修改'
+              const reasonText = c.reason === 'overlap' ? '多个并行写任务修改了同一文件' : c.reason === 'capped' ? '子任务触顶中止，改动未经验证，未自动合并' : '执行期间主工作区该文件被外部修改'
               const copies = c.savedCopies
                 .map((sc) => `${sc.accountName}: diff=${rel(sc.diffPath)}${sc.copyPath ? `, copy=${rel(sc.copyPath)}` : ''}`)
                 .join('；')
@@ -1211,11 +1241,12 @@ export class Orchestrator {
               model: d.model?.trim() || turn.named.find((r) => r.profileId === id)?.model || null,
               task: d.task.trim(),
               access: d.access,
-              files: d.files
+              files: d.files,
+              ...(d.mcp?.length ? { mcp: d.mcp } : {})
             }
           : null
       })
-      .filter((x): x is { id: string; model: string | null; task: string; access: DispatchAccess; files: string[] } => !!x)
+      .filter((x): x is { id: string; model: string | null; task: string; access: DispatchAccess; files: string[]; mcp?: string[] } => !!x)
       .slice(0, MAX_DISPATCH)
 
     if (!items.length) return
@@ -1236,7 +1267,8 @@ export class Orchestrator {
           batchId,
           batchMode,
           access: d.access,
-          files: d.files
+          files: d.files,
+          ...(d.mcp?.length ? { mcp: d.mcp } : {})
         },
         at++
       )
@@ -1393,6 +1425,7 @@ export class Orchestrator {
               worktreeIsolated: isolated,
               collectChanges: isolated && worktreeBatch ? async () => {
                 const changes = await worktreeBatch.collectStepChanges(step.id, getConfig(step.profileId).name)
+                if (step.capped) changes.unverified = true
                 collectedChanges.push(changes)
                 step.relayFiles = changes.changes.slice(0, 30).map(({ path, status }) => ({ path, status }))
                 return new Set(changes.changes.map((change) => change.path)).size
@@ -1729,21 +1762,24 @@ export class Orchestrator {
     const acp = caps.supportsInteractiveTransport && cfg.agyTransport === 'acp' && !agyAcpPool.disabled(cfg.id)
     const historySupported = supportsThreadHistory(cfg.kind, acp ? 'acp' : undefined)
     const budget = contextBudgetFor(reportedContextWindow(transcript, cfg.id, model, cfg.kind) ?? defaultContextWindowFor(cfg.kind, model))
+    // P0-2: Independent-session dispatch sub-tasks run in slim mode (no external MCPs unless
+    // mentioned/declared, no threadHistory MCP, no cross-CLI global rules; native tools + project rules stay).
+    const slimDispatch = step.kind === 'dispatch' && (isolateSession || worktreeIsolated || !resume)
     // A warm app-server keeps the thread (and its history MCP server) loaded across turns, so the
     // history file must live at a stable path instead of a per-turn temp dir.
     const codexWarm = (cfg.kind === 'codex' && cfg.codexTransport === 'app-server' && !codexAppServerPool.disabled(cfg.id))
       || (cfg.kind === 'claude' && cfg.claudeTransport === 'stream' && !claudeStreamPool.disabled(cfg.id))
     let threadHistory: ThreadHistoryConfig | undefined
-    if ((acp || codexWarm) && historySupported) {
+    if (!slimDispatch && (acp || codexWarm) && historySupported) {
       try {
         threadHistory = await upsertPersistentThreadHistory(cfg.id, threadId, transcript)
       } catch (error) {
         this.log(cfg.id, `[thread history] ${String(error)}\n`)
       }
     }
-    let recap = budgetedHandoff(entries, budget, !resume, acp ? !!threadHistory : historySupported)
+    let recap = budgetedHandoff(entries, budget, !resume, !slimDispatch && (acp ? !!threadHistory : historySupported))
     let history: Awaited<ReturnType<typeof createThreadHistory>> | undefined
-    if (!acp && !threadHistory && recap.readable) {
+    if (!slimDispatch && !acp && !threadHistory && recap.readable) {
       try {
         history = await createThreadHistory(threadId, transcript)
         threadHistory = history.config
@@ -1785,14 +1821,26 @@ export class Orchestrator {
     this.busy.set(cfg.id, (this.busy.get(cfg.id) ?? 0) + 1)
     this.onState()
     const { prompt, system: baseFixed } = this.prompt(turn, step, recap.text, !!resume, handoffPreview, stepCwd, cfg, readOnly, relays)
-    // Global capability library: the same enabled MCP / hooks / rules / skills for every account and CLI.
+    // Global capability library: tiered MCP loading locked at session creation + slim dispatch workers.
     let baseFixedExtra = ''
     let capabilityPlan: RunCapabilityPlan | undefined
     let invokedContext = ''
     try {
-      capabilityPlan = planRunCapabilities(cfg, stepCwd, { acp: acp || cfg.kind === 'kiro' })
-      const rulesContext = buildCapabilityContext(capabilityPlan, '', { includeRules: true })
-      invokedContext = buildCapabilityContext(capabilityPlan, `${turn.req.text}\n${step.task ?? ''}`, { includeRules: false })
+      const sessionMcpKey = `${threadId}:${cfg.id}`
+      const lockedMcpNames = !slimDispatch && resume ? this.sessionMcp.get(sessionMcpKey) : undefined
+      const turnPromptText = `${turn.req.text}\n${step.task ?? ''}`
+      capabilityPlan = planRunCapabilities(cfg, stepCwd, {
+        acp: acp || cfg.kind === 'kiro',
+        mode: slimDispatch ? 'slim' : 'default',
+        prompt: slimDispatch ? step.task : turnPromptText,
+        explicitMcp: step.mcp,
+        lockedMcpNames
+      })
+      if (!slimDispatch && !isolateSession && !worktreeIsolated && !resume) {
+        this.sessionMcp.set(sessionMcpKey, capabilityPlan.mcp.map((s) => normalizeCapabilityName(s.name)))
+      }
+      const rulesContext = buildCapabilityContext(capabilityPlan, '', { includeRules: !slimDispatch })
+      invokedContext = buildCapabilityContext(capabilityPlan, turnPromptText, { includeRules: false })
       if (capabilityPlan.skipped.length) this.log(cfg.id, `[capabilities] skipped MCP: ${capabilityPlan.skipped.map((s) => `${s.name} (${s.reason})`).join(', ')}\n`)
       if (rulesContext) baseFixedExtra = rulesContext
     } catch (error) {
@@ -1822,8 +1870,22 @@ export class Orchestrator {
     }
 
     const runs: Parameters<typeof collectRunActivity>[0] = new Map()
+    // Hard ceiling only for dispatched workers: never the driver's own step or the summary.
+    const guard = step.kind === 'dispatch' && readSettings().dispatchGuard !== false
+      ? new DispatchGuard(DISPATCH_LIMITS[readOnly ? 'read' : 'write'])
+      : null
+    let guardHandle: RunHandle | null = null
     const emit = (event: AgentEvent): void => {
       if (turn.abortedProfile === cfg.id) return
+      const cap = guard?.observe(event)
+      if (cap) {
+        step.capped = cap
+        this.log(cfg.id, `[dispatch guard] ${dispatchCapText(cap)}, stopping the sub-step\n`)
+        this.emit({ kind: 'agent', ...ids, event: { t: 'notice', message: cap.reason === 'tools'
+          ? t('main.dispatchCappedTools', { count: cap.tools, limit: cap.limit })
+          : t('main.dispatchCappedContext', { context: `${Math.round(cap.context / 1000)}k`, limit: `${Math.round(cap.limit / 1000)}k` }) } })
+        guardHandle?.kill()
+      }
       this.stallWatchdog?.touch(step.id, event)
       collectRunActivity(runs, event)
       if (event.t === 'session' && caps.supportsResume && !isolateSession && !worktreeIsolated &&
@@ -1967,7 +2029,8 @@ export class Orchestrator {
     if (runningEntry) {
       runningEntry.handle = handle
     }
-    if (turn.stopped || turn.stoppedSteps.has(step.id)) {
+    guardHandle = handle
+    if (turn.stopped || turn.stoppedSteps.has(step.id) || step.capped) {
       handle.kill()
     }
 
@@ -1981,7 +2044,10 @@ export class Orchestrator {
     })
     await fileUpdates
 
-    const wasStepStopped = r.stopped || turn.stopped || turn.stoppedSteps.has(step.id) || turn.abortedProfile === cfg.id
+    const capped = !!step.capped
+    const userStopped = turn.stopped || turn.stoppedSteps.has(step.id) || turn.abortedProfile === cfg.id
+    // A guard-capped step was killed by us, not the user: it still reports its partial work to the summary.
+    const wasStepStopped = userStopped || (r.stopped && !capped)
     this.busy.set(cfg.id, Math.max(0, (this.busy.get(cfg.id) ?? 1) - 1))
     if (r.ok && !wasStepStopped) {
       this.clearRateLimit(cfg.id)
@@ -2093,7 +2159,7 @@ export class Orchestrator {
     const marks = readMarks(step.text)
     const reply = stripMarks(step.text)
     let changesCount = 0
-    if (r.ok && !wasStepStopped && options.collectChanges) {
+    if ((r.ok || capped) && !wasStepStopped && options.collectChanges) {
       try { changesCount = await options.collectChanges() }
       catch (error) {
         // As before this refactor: a failed collection must fail the step, never drop its changes silently.
@@ -2114,13 +2180,15 @@ export class Orchestrator {
       /* ignore */
     }
 
-    const verdict = r.ok && !wasStepStopped && step.review ? verdictOf(reply) : null
+    const verdict = r.ok && !wasStepStopped && !capped && step.review ? verdictOf(reply) : null
     await this.finishStepRelay(turn, step, { profile: cfg, model: resolveRunModel(cfg, r.model, step.model) || model,
       before, after: relayAfter, stepCwd, error: r.error, verdict })
 
     if (wasStepStopped) {
       return { status: 'stopped', reply, marks, verdict: null, error: null, rateLimited: r.rateLimited }
     }
+    // Capped: 'done' so the batch and the summary go on, with the cap tag in the summary prompt.
+    if (capped) return { status: 'done', reply, marks, verdict: null, error: null, rateLimited: false }
     if (!r.ok) {
       if (r.error) this.emit({ kind: 'agent', ...ids, event: { t: 'error', message: r.error } })
       return { status: 'error', reply, marks, verdict: null, error: r.error, rateLimited: r.rateLimited }

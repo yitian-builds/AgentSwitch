@@ -7,6 +7,8 @@ import { t } from '../../i18n'
 import { resolveRunModel } from '../../models'
 import { codexTurnUsage, type CodexTotals } from '../../usageDelta'
 import { codexRunPolicy, copyCodexGeneratedImages, resolveCodexFallbackModel } from '../codex'
+import { codexCompactLimit, codexProjectDocMaxBytes, codexTopKeys } from '../../compactGuard'
+import { readSettings } from '../../appSettings'
 import { codexMcpOverride } from '../../capabilities/runtime'
 import { capJson, capText, emitLimitError, full, IMAGE_RE, MAX_IN, RATE_LIMIT_RE, unwrapShell } from '../stream'
 import type { Emit, Log, RunHandle, RunResult, RunSpec } from '../types'
@@ -67,6 +69,12 @@ export function codexThreadParams(spec: RunSpec, codexHome: string): Fields {
   const picked = splitSpec(spec.model)
   const config: Fields = { model_reasoning_summary: 'detailed' }
   if (picked.effort) config.model_reasoning_effort = picked.effort
+  const topKeys = codexTopKeys(codexHome)
+  const guardEnabled = readSettings().compactGuard !== false
+  const compactLimit = codexCompactLimit(topKeys, guardEnabled)
+  if (compactLimit) config.model_auto_compact_token_limit = compactLimit
+  const projectDocMax = codexProjectDocMaxBytes(topKeys, guardEnabled)
+  if (projectDocMax) config.project_doc_max_bytes = projectDocMax
   const history = spec.threadHistory
   if (spec.capabilities) {
     // One table replaces config.toml's servers for this thread: the global set plus history.

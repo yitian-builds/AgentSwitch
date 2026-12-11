@@ -3,10 +3,10 @@ import { createHash } from 'node:crypto'
 import { cpSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import {
-  capabilityId, isHostPrivateMcp, isInsidePath, isValidMcpName, mcpFingerprint, normalizeCapabilityName, normalizeMcpConfig, parseMcpServersJson,
+  capabilityId, DEFAULT_MCP_PROFILE, isHostPrivateMcp, isInsidePath, isValidMcpName, mcpFingerprint, normalizeCapabilityName, normalizeMcpConfig, parseMcpServersJson,
   THREAD_HISTORY_MCP_NAME,
   type CapabilityCatalog, type CapabilityDetail, type CapabilityItem, type CapabilityKind, type CapabilityMcpTestResult, type CapabilityMutation,
-  type CapabilityOrigin, type CapabilityPackSummary, type CapabilityTransport, type CapabilitySource, type McpConfig, type McpDraft,
+  type CapabilityOrigin, type CapabilityPackSummary, type CapabilityTransport, type CapabilitySource, type McpConfig, type McpDraft, type McpProfile,
   type RemoteStoreProvider, type RuntimeHook, type RuntimeMcpServer, type StoreCatalog, type StoreEntry
 } from '@shared/capabilities'
 import type { Locale } from '@shared/i18n'
@@ -231,6 +231,7 @@ function build(cwd: string | null, locale: Locale): Built {
         ? state.enabled === true && !!state.trusted && state.trusted === projectExecHash(kind, seen, cwd)
         : state.enabled ?? (own ? true : !hostPrivate && seen.some((s) => s.defaultEnabled)),
       pinned: state.pinned ?? false,
+      ...(kind === 'rule' && state.syncCrossCli ? { syncCrossCli: true } : {}),
       ...(own && seen.length ? { overridden: true } : {}),
       ...(kind === 'mcp' ? {
         mcp: mcpConfig ? redact(mcpConfig) : {
@@ -318,11 +319,14 @@ function packs(items: CapabilityItem[]): CapabilityPackSummary[] {
 
 export function getCatalog(cwd: string | null, locale: Locale, refresh = false): CapabilityCatalog {
   const b = built(cwd, locale, refresh)
+  const registry = readRegistry()
   return {
     items: b.items,
     packs: packs(b.items),
     project: cwd ? tilde(cwd) : null,
     libraryDir: tilde(dirname(managedDir('skills'))),
+    mcpProfile: registry.mcpProfile ?? DEFAULT_MCP_PROFILE,
+    syncCrossCliRules: registry.syncCrossCliRules === true,
     errors: b.errors,
     untranslatedCount: b.pending.size,
     hasTranslations: b.hasTranslations,
@@ -348,6 +352,32 @@ function findItem(id: string, cwd: string | null = null): { item: CapabilityItem
 
 export function mutate(mutation: CapabilityMutation, cwd: string | null = null): void {
   if (mutation.op === 'remove') return removeCapability(mutation.id)
+  if (mutation.op === 'set-mcp-profile') {
+    updateRegistry((state) => {
+      state.mcpProfile = mutation.profile
+    })
+    changeListener?.()
+    return
+  }
+  if (mutation.op === 'set-rule-sync') {
+    updateRegistry((state) => {
+      if (mutation.id) {
+        const entry = (state.items[mutation.id] ??= {})
+        if (mutation.enabled) entry.syncCrossCli = true
+        else delete entry.syncCrossCli
+      } else {
+        state.syncCrossCliRules = mutation.enabled
+      }
+    })
+    if (mutation.id) {
+      for (const b of cache.values()) {
+        const index = b.items.findIndex((x) => x.id === mutation.id)
+        if (index >= 0) b.items[index] = { ...b.items[index], ...(mutation.enabled ? { syncCrossCli: true } : { syncCrossCli: undefined }) }
+      }
+    }
+    changeListener?.()
+    return
+  }
   let trustHash: string | null | undefined
   if (mutation.op === 'enable') {
     const { item, b } = findItem(mutation.id, cwd)
@@ -724,6 +754,8 @@ export interface RuntimeText {
   name: string
   path: string
   sourcePaths: string[]
+  managed?: boolean
+  syncCrossCli?: boolean
 }
 
 export interface RuntimeCapabilities {
@@ -732,6 +764,8 @@ export interface RuntimeCapabilities {
   rules: RuntimeText[]
   skills: RuntimeText[]
   agents: RuntimeText[]
+  mcpProfile: McpProfile
+  syncCrossCliRules: boolean
 }
 
 /** Transports each engine's runtime channel accepts (used for UI compatibility notes). */
@@ -748,7 +782,16 @@ export function runtimeTransports(kind: ProfileKind): CapabilityTransport[] {
 /** The enabled global set for one run, with raw configs resolved (same for every account and CLI). */
 export function resolveRuntimeCapabilities(cwd: string | null): RuntimeCapabilities {
   const b = built(cwd, 'en')
-  const runtime: RuntimeCapabilities = { mcp: [], hooks: [], rules: [], skills: [], agents: [] }
+  const registry = readRegistry()
+  const runtime: RuntimeCapabilities = {
+    mcp: [],
+    hooks: [],
+    rules: [],
+    skills: [],
+    agents: [],
+    mcpProfile: registry.mcpProfile ?? DEFAULT_MCP_PROFILE,
+    syncCrossCliRules: registry.syncCrossCliRules === true
+  }
   const chain = projectChain(cwd)
   for (const item of b.items) {
     if (!item.enabled) continue
@@ -764,7 +807,18 @@ export function resolveRuntimeCapabilities(cwd: string | null): RuntimeCapabilit
         if (config) break
         config = s.path ? resolveRawMcp(s.path, s.name, cwd) : null
       }
-      if (config) runtime.mcp.push({ id: item.id, name: item.name, config, sourcePaths })
+      if (config) {
+        runtime.mcp.push({
+          id: item.id,
+          name: item.name,
+          config,
+          sourcePaths,
+          pinned: item.pinned,
+          project: item.origin === 'project' || seen.some((s) => s.project),
+          managed: !!own,
+          explicitlyEnabled: registry.items[item.id]?.enabled === true
+        })
+      }
     } else if (item.kind === 'hook') {
       const s = execSightings('hook', seen)[0]
       if (!s?.hook || !s.path) continue
@@ -774,7 +828,14 @@ export function resolveRuntimeCapabilities(cwd: string | null): RuntimeCapabilit
     } else if (item.sourcePath) {
       // Project files of other projects never apply; this project's are listed with their folder.
       if (item.origin === 'project' && !chain.length) continue
-      const entry = { id: item.id, name: item.name, path: item.sourcePath, sourcePaths: own ? [own.path!] : sourcePaths }
+      const entry: RuntimeText = {
+        id: item.id,
+        name: item.name,
+        path: item.sourcePath,
+        sourcePaths: own ? [own.path!] : sourcePaths,
+        managed: !!own,
+        syncCrossCli: registry.items[item.id]?.syncCrossCli === true
+      }
       if (item.kind === 'rule') {
         if (item.rule?.scope === 'project') continue
         runtime.rules.push(entry)

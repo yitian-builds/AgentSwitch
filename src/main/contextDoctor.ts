@@ -42,7 +42,7 @@ export async function diagnoseThreadContext(
     const usage = message.usage && !message.usage.contextWindow && kind
       ? { ...message.usage, contextWindow: defaultContextWindowFor(kind, actualModel ?? agent.model) }
       : message.usage
-    messages.push({ role, turnId, agent, actualModel, startedAt, endedAt, usage })
+    messages.push({ role, turnId, agent, actualModel, startedAt, endedAt, usage, toolCalls: message.activity?.length ?? 0 })
     activeReplies.add(message.id)
   }
 
@@ -60,6 +60,7 @@ export async function diagnoseThreadContext(
     ...input,
     payloadSizes: (await store.payloadSizes(threadId, thread)).filter((entry) => activeReplies.has(entry.messageId)),
     enabledMcp: runtime.mcp.map((entry) => entry.name),
+    mcpProfile: runtime.mcpProfile,
     rulesBytes: ruleSizes.reduce((sum, size) => sum + size, 0),
     healthyAlternatives: profiles.filter((profile) => profile.id !== driver && accounts.isHealthy(profile, now))
       .map((profile): ProfileId => profile.id)

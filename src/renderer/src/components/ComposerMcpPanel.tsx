@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { mcpBrief, type CapabilityItem } from '@shared/capabilities'
+import { DEFAULT_MCP_PROFILE, MCP_PROFILES, mcpBrief, type CapabilityItem, type McpProfile } from '@shared/capabilities'
 import { useEscape } from '../lib/escStack'
 import { matchesExtensionSearch } from '../lib/slashTrigger'
 import { useAppActions } from '../state/AppContext'
-import { setCapabilityEnabled, setCapabilityPinned, useCapabilities } from '../state/capabilities'
+import { setCapabilityEnabled, setCapabilityPinned, setMcpProfile, useCapabilities } from '../state/capabilities'
 import { t } from '../state/i18n'
 import { Switch } from './common'
 import { IconPlus, IconSearch } from './icons'
@@ -186,8 +186,30 @@ export function ComposerMcpPanel({ projectDir, onInsert, onManage, onAdd, onCanc
         )}
       </div>
 
-      <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-t border-hairline px-3">
-        <span className="min-w-0 truncate text-[11.5px] text-ink-3 @max-[420px]/mcp-panel:hidden">{t('cap.composer.mcpHint')}</span>
+      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-t border-hairline px-3">
+        <div
+          role="radiogroup"
+          aria-label={t('cap.mcpProfile.label')}
+          title={t('cap.mcpProfile.hint')}
+          className="inline-flex shrink-0 items-center rounded-md bg-fill p-0.5"
+        >
+          {MCP_PROFILES.map((profile: McpProfile) => {
+            const active = (data?.mcpProfile ?? DEFAULT_MCP_PROFILE) === profile
+            return (
+              <button
+                key={profile}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void setMcpProfile(profile).catch(fail)}
+                className={`h-5 rounded px-1.5 text-[11px] font-medium whitespace-nowrap transition-colors ${active ? 'bg-elevated text-ink' : 'text-ink-3 hover:text-ink-2'}`}
+              >
+                {t(`cap.mcpProfile.${profile}`)}
+              </button>
+            )
+          })}
+        </div>
         <button
           type="button"
           data-skill-manage

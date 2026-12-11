@@ -1,6 +1,8 @@
 import type { RateLimitState } from '@shared/rateLimit'
 import { app } from 'electron'
 import { sharedToolCacheEnv } from './profileCaches'
+import { agyCompactEnv, claudeCompactEnv } from './compactGuard'
+import { readSettings } from './appSettings'
 import { execFile, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -1268,6 +1270,12 @@ export function buildSpawnSpec(id: ProfileId, mode: Exclude<PtyMode, 'install'>,
     ? { ...stripCredentials('reasonix', cfg.extraEnv), ...isolation }
     : { ...accountKeyEnv(cfg), ...extra, ...isolation }
   Object.assign(added, sharedToolCacheEnv(added.HOME, realHome, { ...base, ...added }))
+  if (mode === 'run' && (cfg.kind === 'claude' || cfg.kind === 'gemini')) {
+    const guard = readSettings().compactGuard !== false
+    Object.assign(added, cfg.kind === 'claude'
+      ? claudeCompactEnv({ ...base, ...added }, readJson(join(dir, 'settings.json')), guard)
+      : agyCompactEnv({ ...base, ...added }, guard))
+  }
   const env = { ...stripCredentials(cfg.kind, base), ...added }
   const injected = maskEnv(added)
   const cwd = realHome

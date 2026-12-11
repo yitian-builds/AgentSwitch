@@ -180,4 +180,33 @@ describe('DispatchWorktreeBatch physical isolation & wave merge gate', () => {
     expect(existsSync(wt1)).toBe(false)
     expect(existsSync(wt2)).toBe(false)
   })
+
+  it('keeps unverified (capped) step changes out of the main workspace and saves diff/copy under conflicts/', async () => {
+    const repo = makeRepo()
+    const runDir = join(repo, '.agentswitch', 'runs', 'turn-capped')
+    mkdirSync(runDir, { recursive: true })
+    const batch = await DispatchWorktreeBatch.create('turn-capped', repo)
+    expect(batch).not.toBeNull()
+    if (!batch) return
+
+    const prep1 = await batch.prepareStepWorktree('step-capped')
+    const prep2 = await batch.prepareStepWorktree('step-ok')
+    writeFileSync(join(prep1.stepCwd, 'src', 'a.ts'), 'export const a = 999 // partial capped edit\n')
+    writeFileSync(join(prep2.stepCwd, 'src', 'b.ts'), 'export const b = 2 // verified edit\n')
+
+    const changes1 = await batch.collectStepChanges('step-capped', 'Claude')
+    changes1.unverified = true
+    const changes2 = await batch.collectStepChanges('step-ok', 'Codex')
+
+    const { report } = await batch.mergeWave('batch-capped', 'parallel', [changes1, changes2], runDir)
+    expect(report.appliedFiles).toEqual(['src/b.ts'])
+    expect(report.conflicts).toHaveLength(1)
+    expect(report.conflicts[0]).toMatchObject({ path: 'src/a.ts', reason: 'capped', accounts: ['Claude'] })
+    expect(readFileSync(join(repo, 'src', 'a.ts'), 'utf8')).toBe('export const a = 1\n')
+    expect(readFileSync(join(repo, 'src', 'b.ts'), 'utf8')).toBe('export const b = 2 // verified edit\n')
+    expect(existsSync(report.conflicts[0].savedCopies[0].diffPath)).toBe(true)
+    expect(existsSync(report.conflicts[0].savedCopies[0].copyPath!)).toBe(true)
+
+    await batch.cleanup()
+  })
 })

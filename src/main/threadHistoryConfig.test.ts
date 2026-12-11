@@ -54,7 +54,8 @@ describe('thread history launch arguments', () => {
 
   it('keeps global MCP secrets out of the Codex command line and hands them over through the process env', () => {
     const capabilities = {
-      kind: 'codex' as const, hooks: [], skipped: [], nativeRoots: [], context: { rules: [], skills: [], agents: [] },
+      kind: 'codex' as const, mode: 'default' as const, mcpProfile: 'project' as const, syncCrossCliRules: false,
+      hooks: [], skipped: [], nativeRoots: [], context: { rules: [], skills: [], agents: [] },
       mcp: [
         { id: 'mcp:github', name: 'github', sourcePaths: [], config: { transport: 'stdio' as const, command: 'gh-mcp', env: { GITHUB_TOKEN: 'ghp_secret' } } },
         { id: 'mcp:figma', name: 'figma', sourcePaths: [], config: { transport: 'http' as const, url: 'https://mcp.figma.com/mcp', headers: { Authorization: 'Bearer figma_secret' } } }

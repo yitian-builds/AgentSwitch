@@ -52,6 +52,57 @@ export interface ClaudeAdapterOptions {
   interactive?: boolean
 }
 
+interface ClaudeResultUsage {
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_input_tokens?: number
+  cache_creation_input_tokens?: number
+  cache_creation?: { ephemeral_1h_input_tokens?: number }
+  output_tokens_details?: { thinking_tokens?: number }
+}
+
+interface ClaudeModelUsage {
+  inputTokens?: number
+  outputTokens?: number
+  cacheReadInputTokens?: number
+  cacheCreationInputTokens?: number
+}
+
+export function mergeClaudeResultUsage(
+  resultUsage: ClaudeResultUsage | null | undefined,
+  streamedTotal: Usage | null,
+  modelUsage: Record<string, ClaudeModelUsage> | null | undefined,
+  costUsd: number | undefined
+): Usage {
+  const max = (reported: number | undefined, streamed: number | undefined): number | undefined =>
+    Math.max(Number(reported) || 0, streamed ?? 0) || undefined
+  const usage: Usage = {
+    input: max(resultUsage?.input_tokens, streamedTotal?.input),
+    output: max(resultUsage?.output_tokens, streamedTotal?.output),
+    cacheRead: max(resultUsage?.cache_read_input_tokens, streamedTotal?.cacheRead),
+    cacheWrite: max(resultUsage?.cache_creation_input_tokens, streamedTotal?.cacheWrite),
+    cacheWrite1h: max(resultUsage?.cache_creation?.ephemeral_1h_input_tokens, streamedTotal?.cacheWrite1h),
+    reasoning: max(resultUsage?.output_tokens_details?.thinking_tokens, streamedTotal?.reasoning)
+  }
+  if (!(costUsd && costUsd > 0) || Object.values(usage).some(Boolean)) return usage
+
+  // modelUsage can include prior turns on resume. Only use it when this run reported no tokens.
+  const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  for (const [model, tokens] of Object.entries(modelUsage ?? {})) {
+    if (model === '<synthetic>') continue
+    totals.input += Number(tokens?.inputTokens) || 0
+    totals.output += Number(tokens?.outputTokens) || 0
+    totals.cacheRead += Number(tokens?.cacheReadInputTokens) || 0
+    totals.cacheWrite += Number(tokens?.cacheCreationInputTokens) || 0
+  }
+  return {
+    input: totals.input || undefined,
+    output: totals.output || undefined,
+    cacheRead: totals.cacheRead || undefined,
+    cacheWrite: totals.cacheWrite || undefined
+  }
+}
+
 export function claudeAdapter(s: RunSpec, runStartedAt = Date.now(), opts: ClaudeAdapterOptions = {}): StreamAdapter {
   let session: string | null = null
   let model: string | null = null
@@ -65,7 +116,7 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now(), opts: Claud
   let costBefore: number | null = opts.costBefore ?? null
   /** The CLI's cumulative total from this run's `result`: the next warm turn's starting point. */
   let lastTotalCost: number | null = null
-  /** Per-message usage, reported instead when the run ends without its `result` (stopped / killed). */
+  /** Per-message usage, including child requests and messages preceding compaction. */
   const streamed = new MessageUsage()
   let streamMsg: string | null = null
   /** Per-API-call telemetry for Request Log. */
@@ -327,17 +378,12 @@ export function claudeAdapter(s: RunSpec, runStartedAt = Date.now(), opts: Claud
           model = cleanModelName(d.model) ?? cleanModelName(d.usage?.model) ?? (usedModels.length === 1 ? usedModels[0] : model)
           if (Array.isArray(d.permission_denials) && d.permission_denials.length)
             emit({ t: 'notice', message: deniedText(d.permission_denials.map((x: any) => x?.tool_name ?? 'tool'), s.cfg.autoApprove) })
-          const u = d.usage ?? {}
+          const costUsd = runCost(d.total_cost_usd, costBefore)
           emit({
             t: 'usage',
             usage: {
-              input: u.input_tokens,
-              output: u.output_tokens,
-              cacheRead: u.cache_read_input_tokens,
-              cacheWrite: u.cache_creation_input_tokens,
-              cacheWrite1h: u.cache_creation?.ephemeral_1h_input_tokens,
-              reasoning: u.output_tokens_details?.thinking_tokens,
-              costUsd: runCost(d.total_cost_usd, costBefore),
+              ...mergeClaudeResultUsage(d.usage, streamed.total(), d.modelUsage, costUsd),
+              costUsd,
               context: lastContext || undefined
             }
           })

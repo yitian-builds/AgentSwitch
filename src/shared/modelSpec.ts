@@ -47,3 +47,11 @@ export function cleanModelName(value: unknown): string | null {
   const name = value.trim()
   return name && !/^unknown$/i.test(name) ? name : null
 }
+
+/** Converts agy's CLI effort suffix to the stored model spec format. */
+export function normalizeAgyModel(id: string | null | undefined): string | null {
+  const model = cleanModelName(id)
+  if (!model || model.includes(':')) return model
+  const match = EFFORT_SUFFIX_RE.exec(model)
+  return match ? joinSpec(match[1], match[2]) : model
+}

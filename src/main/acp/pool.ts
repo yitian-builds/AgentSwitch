@@ -29,6 +29,8 @@ interface SessionState {
   hasThreadHistory: boolean
   threadHistoryPath?: string
   options: AcpFields[]
+  /** Last legacy model alias written on this session and the value the agent reported after it. */
+  appliedModel?: { requested: string; current: unknown }
   revision: number
   turns: number
   lastPromptAt?: number

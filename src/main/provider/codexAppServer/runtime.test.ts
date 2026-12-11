@@ -414,6 +414,8 @@ describe('codex app-server runtime', () => {
       config: {
         model_reasoning_summary: 'detailed',
         model_reasoning_effort: 'low',
+        model_auto_compact_token_limit: 150_000,
+        project_doc_max_bytes: 16_384,
         'mcp_servers.agentswitch.command': 'node',
         'mcp_servers.agentswitch.args': ['srv.js', '/h.json', 't'],
         'mcp_servers.agentswitch.env': { AGENTSWITCH_HISTORY_OWNER_PID: '1' },

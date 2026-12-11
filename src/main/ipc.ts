@@ -72,7 +72,7 @@ import {
   onCapabilitiesChanged, readCapabilityDetail, saveCapabilityContent, saveMcp, testMcp
 } from './capabilities/service'
 import { pruneRuntimeFiles } from './capabilities/runtime'
-import type { McpConfig } from '@shared/capabilities'
+import { isMcpProfile, type McpConfig } from '@shared/capabilities'
 import { readSettings, writeSettings } from './appSettings'
 import { CliInstallerManager } from './cliInstaller'
 import { normalizeProxyUrl } from './cliInstallProxy'
@@ -1598,6 +1598,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     if (!mutation || typeof mutation !== 'object') throw new Error('bad mutation')
     const m = mutation as Record<string, unknown>
     if (m.op === 'unhide-all') return mutate({ op: 'unhide-all' })
+    if (m.op === 'set-mcp-profile') {
+      if (!isMcpProfile(m.profile)) throw new Error('bad mcp profile')
+      return mutate({ op: 'set-mcp-profile', profile: m.profile })
+    }
+    if (m.op === 'set-rule-sync') {
+      return mutate({
+        op: 'set-rule-sync',
+        enabled: m.enabled === true,
+        ...(typeof m.id === 'string' && m.id ? { id: capId(m.id) } : {})
+      })
+    }
     const id = capId(m.id)
     if (m.op === 'enable') return mutate({ op: 'enable', id, enabled: m.enabled === true })
     if (m.op === 'pin') return mutate({ op: 'pin', id, pinned: m.pinned === true })

@@ -362,6 +362,8 @@ export interface StepWorktreeChanges {
   accountName: string
   wtRoot: string
   changes: StepFileChangeRecord[]
+  /** True when the worker hit its dispatch ceiling: never auto-apply to the main workspace. */
+  unverified?: boolean
 }
 
 interface PreparedWorktree {
@@ -502,7 +504,7 @@ export class DispatchWorktreeBatch {
     stepResults: StepWorktreeChanges[],
     runDir: string
   ): Promise<{ report: DispatchBatchMergeReport; stepModifiedFiles: Map<string, string[]> }> {
-    const byPath = new Map<string, Array<{ stepId: string; accountName: string; change: StepFileChangeRecord }>>()
+    const byPath = new Map<string, Array<{ stepId: string; accountName: string; change: StepFileChangeRecord; unverified?: boolean }>>()
     const stepModifiedFiles = new Map<string, string[]>()
 
     for (const step of stepResults) {
@@ -513,7 +515,7 @@ export class DispatchWorktreeBatch {
           list = []
           byPath.set(change.path, list)
         }
-        list.push({ stepId: step.stepId, accountName: step.accountName, change })
+        list.push({ stepId: step.stepId, accountName: step.accountName, change, unverified: step.unverified })
       }
     }
 
@@ -525,7 +527,10 @@ export class DispatchWorktreeBatch {
       const firstAfter = touches[0].change.after
       const allAgree = touches.every((t) => sameVersion(t.change.after, firstAfter))
 
-      let conflictReason: 'overlap' | 'external' | null = allAgree ? null : 'overlap'
+      let conflictReason: 'overlap' | 'external' | 'capped' | null = allAgree ? null : 'overlap'
+      if (!conflictReason && touches.some((t) => t.unverified)) {
+        conflictReason = 'capped'
+      }
       if (!conflictReason) {
         const baseVer = this.baseFiles.get(repoRelPath) ?? null
         const diskVer = await currentVersion(this.root, repoRelPath, this.algorithm).catch(() => ({ mode: 'error', oid: '' }))

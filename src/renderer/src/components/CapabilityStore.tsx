@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  categoryOf, inCategory, parseMcpServersJson, type CapabilityCatalog, type CapabilityDetail, type CapabilityItem,
-  type CapabilityKind, type CapabilityTransport, type McpConfig, type StoreCatalog, type StoreCategory, type StoreEntry
+  categoryOf, DEFAULT_MCP_PROFILE, inCategory, MCP_PROFILES, parseMcpServersJson, type CapabilityCatalog, type CapabilityDetail, type CapabilityItem,
+  type CapabilityKind, type CapabilityTransport, type McpConfig, type McpProfile, type StoreCatalog, type StoreCategory, type StoreEntry
 } from '@shared/capabilities'
 import type { MsgKey } from '@shared/i18n'
 import { useEscape } from '../lib/escStack'
@@ -11,7 +11,7 @@ import { useAppActions } from '../state/AppContext'
 import { useSettings } from '../state/settings'
 import {
   capabilityToken, consumeStoreNavRequest, insertIntoComposer, invalidateCapabilities, setCapabilityEnabled, setCapabilityPinned,
-  useCapabilities, useStoreNavRequest
+  setMcpProfile, setRuleSync, useCapabilities, useStoreNavRequest
 } from '../state/capabilities'
 import { activeThread, useChat } from '../state/chat'
 import { useDraft } from '../state/draft'
@@ -432,6 +432,13 @@ function CapabilityDrawer({ item, projectDir, original, developer, onClose, onTo
             <Switch on={item.pinned} label={t(item.pinned ? 'ext.unpin' : 'ext.pin')}
               onChange={(value) => void setCapabilityPinned(item.id, value).catch(() => onToast(t('cap.saveFailed'), 'error'))} />
           </div>
+          {item.kind === 'rule' && isLocal(item) && !isProjectItem(item) && (
+            <div className="flex items-center justify-between gap-3 text-[13px] text-ink">
+              <span>{t('cap.ruleSync.item')}</span>
+              <Switch on={Boolean(item.syncCrossCli)} label={t('cap.ruleSync.item')}
+                onChange={(value) => void setRuleSync(value, item.id).catch(() => onToast(t('cap.saveFailed'), 'error'))} />
+            </div>
+          )}
           <p className="text-[11.5px] leading-relaxed text-ink-3">{t('cap.drawer.sandboxNote')}</p>
           {(item.kind === 'mcp' || item.kind === 'hook') && item.origin === 'project' && (
             <p className="text-[11.5px] leading-relaxed text-warn">{t('cap.drawer.projectTrust')}</p>
@@ -921,6 +928,28 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
                 status === value ? 'bg-(--as-primary-btn-bg) text-(--as-primary-btn-fg)' : 'bg-fill text-ink-2 hover:text-ink'
               }`}>{t(`cap.status.${value}`)}</button>
           ))}
+          {category === 'mcp' && (
+            <div className="ml-2 flex items-center gap-2" title={t('cap.mcpProfile.hint')}>
+              <span className="text-[11.5px] text-ink-3">{t('cap.mcpProfile.label')}</span>
+              <Segmented
+                size="sm"
+                value={data?.mcpProfile ?? DEFAULT_MCP_PROFILE}
+                onChange={(profile: McpProfile) => void setMcpProfile(profile).catch(() => toastMsg(t('cap.saveFailed'), 'error'))}
+                options={MCP_PROFILES.map((profile) => ({ value: profile, label: t(`cap.mcpProfile.${profile}`) }))}
+              />
+            </div>
+          )}
+          {category === 'context' && (
+            <div className="ml-2 flex items-center gap-2" title={t('cap.ruleSync.hint')}>
+              <span className="text-[11.5px] text-ink-3">{t('cap.ruleSync.label')}</span>
+              <Switch
+                size="sm"
+                on={Boolean(data?.syncCrossCliRules)}
+                label={t('cap.ruleSync.label')}
+                onChange={(value) => void setRuleSync(value).catch(() => toastMsg(t('cap.saveFailed'), 'error'))}
+              />
+            </div>
+          )}
           <span className="flex-1" />
           {developer && data?.hasTranslations && (
             <div role="group" className="flex items-center text-[11.5px]">

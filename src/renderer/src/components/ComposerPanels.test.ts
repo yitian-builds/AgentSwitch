@@ -45,7 +45,7 @@ const item = (kind: CapabilityItem['kind'], name: string, patch: Partial<Capabil
 } as CapabilityItem)
 
 const catalogOf = (items: CapabilityItem[]): CapabilityCatalog =>
-  ({ items, packs: [], project: null, libraryDir: '~/lib', errors: 0, untranslatedCount: 0, hasTranslations: false, hiddenCount: 0, scannedAt: 0 })
+  ({ items, packs: [], project: null, libraryDir: '~/lib', errors: 0, untranslatedCount: 0, hasTranslations: false, hiddenCount: 0, scannedAt: 0, mcpProfile: 'project', syncCrossCliRules: false })
 
 const noop = () => undefined
 const count = (html: string, needle: string) => html.split(needle).length - 1
@@ -83,13 +83,15 @@ describe('composer MCP panel', () => {
     expect(html).toContain('>mcpbridge</p>')
   })
 
-  it('counts only MCP connectors in the filter and footer, and drops the old hint', () => {
+  it('counts only MCP connectors in the filter and footer, and renders the 3-tier MCP profile selector', () => {
     expect(mcpPanelCounts(fx.catalog!.items)).toEqual({ total: 4, enabled: 2 })
     const html = render()
     expect(html).toContain('All (4)')
     expect(html).toContain('On (2)')
     expect(html).toContain(translate('en', 'cap.composer.mcpFooter', { n: 2 }))
-    expect(html).toContain(translate('en', 'cap.composer.mcpHint'))
+    expect(html).toContain(translate('en', 'cap.mcpProfile.minimal'))
+    expect(html).toContain(translate('en', 'cap.mcpProfile.project'))
+    expect(html).toContain(translate('en', 'cap.mcpProfile.all'))
     expect(composerMcpRows(fx.catalog!.items, '', 'enabled').map((row) => row.name)).toEqual(['chrome-devtools', 'zivacode'])
   })
 

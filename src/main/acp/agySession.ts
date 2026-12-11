@@ -5,7 +5,7 @@ import { open } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { cleanTitle } from '@shared/markers'
 import { formatInlineCodePath } from '@shared/fileReferences'
-import { cleanModelName, joinSpec, splitSpec } from '@shared/modelSpec'
+import { cleanModelName, joinSpec, normalizeAgyModel, splitSpec } from '@shared/modelSpec'
 import type { AgentEvent, PermissionEvent, PermissionOption, Usage } from '@shared/types'
 import { agyTool } from '../provider/agy'
 import { autoDecision, historyToolName, isQuestion, toolPaths } from '../provider/policy'
@@ -230,9 +230,10 @@ export function optionValues(option: AcpFields | undefined): string[] {
 }
 
 function modelOf(options: AcpFields[]): string | null {
-  const model = cleanModelName(options.find((option) => option?.id === 'model' || option?.category === 'model')?.currentValue)
+  const current = normalizeAgyModel(options.find((option) => option?.id === 'model' || option?.category === 'model')?.currentValue)
+  const picked = splitSpec(current)
   const effort = options.find((option) => option?.category === 'thought_level')?.currentValue
-  return joinSpec(model, cleanModelName(effort))
+  return joinSpec(picked.model, cleanModelName(effort) ?? picked.effort)
 }
 
 function retainedOptions(config: AcpFields): AcpFields[] {
@@ -245,7 +246,8 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
   let prompting = false
   let connection: AcpConnection | undefined
   let sessionId = spec.resume
-  let model = resolveRunModel(spec.cfg, null, spec.model)
+  const resolveModel = (runtime: string | null) => normalizeAgyModel(resolveRunModel(spec.cfg, runtime, spec.model))
+  let model = resolveModel(null)
   let cancelTimer: NodeJS.Timeout | undefined
   let cancelPermissions: (() => void) | undefined
   let finishPrompt: (() => void) | undefined
@@ -284,39 +286,60 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
   async function configure(conn: AcpConnection, id: string): Promise<string[]> {
     const session = conn.session(id)
     const writes: string[] = []
-    const picked = splitSpec(spec.model)
+    const raw = splitSpec(spec.model)
+    const normalized = splitSpec(normalizeAgyModel(spec.model) ?? spec.model)
     const modelOption = session.options.find((o) => o?.id === 'model')
     const choices = optionValues(modelOption)
-    const wanted = picked.model
-    const legacy = wanted && !choices.includes(wanted)
+    const initialEffortOption = session.options.find((o) => o?.category === 'thought_level')
+    // When the agent exposes a separate thought_level option, normalize legacy hyphenated aliases
+    // (`gemini-4-neon-medium` -> `{ model: 'gemini-4-neon', effort: 'medium' }`) so warm turns skip
+    // redundant writes when neither changed and effort is preserved.
+    const splitLegacy = raw.model !== normalized.model && !!normalized.model && choices.includes(normalized.model)
+      && !!initialEffortOption && (!normalized.effort || optionValues(initialEffortOption).includes(normalized.effort))
+    const wanted = splitLegacy ? normalized.model : raw.model
+    const wantedEffort = splitLegacy ? normalized.effort : raw.effort
+    const legacy = !splitLegacy && wanted && !choices.includes(wanted)
       ? choices.filter((value) => wanted.startsWith(value + '-')).sort((a, b) => b.length - a.length)[0]
       : undefined
 
-    async function setOption(option: AcpFields, value: string): Promise<void> {
+    async function setOption(option: AcpFields, value: string): Promise<boolean> {
       const revision = session.revision
       try {
         const response = await conn.process.rpc.request<AcpFields>('session/set_config_option', { sessionId: id, configId: option.id, value }, ACP_SETUP_TIMEOUT)
         if (session.revision === revision && Array.isArray(response?.configOptions)) session.options = response.configOptions
+        return true
       } catch (e) {
-        if (stopped) return
+        if (stopped) return false
         if (!conn.process.alive) throw e
         log(`[ACP config] ${errorText(e)}\n`)
         notice(t('main.acpConfigFailed', { value }))
+        return false
       }
     }
 
-    // Legacy aliases still need a write even if the agent echoes the requested ID.
-    if (wanted && modelOption && (legacy || (choices.includes(wanted) && modelOption.currentValue !== wanted))) {
+    // Legacy aliases (`gemini-4-neon-medium`) need one write so agy parses the effort suffix itself,
+    // but not on every warm turn: rewriting an unchanged model can rebuild the prompt cache.
+    const legacyApplied = !!legacy && session.appliedModel?.requested === wanted &&
+      session.appliedModel.current === modelOption?.currentValue
+    if (wanted && modelOption && !legacyApplied && (legacy || (choices.includes(wanted) && modelOption.currentValue !== wanted))) {
       writes.push('model')
-      await setOption(modelOption, wanted)
+      const ok = await setOption(modelOption, wanted)
+      if (legacy) {
+        session.appliedModel = ok
+          ? { requested: wanted, current: session.options.find((o) => o?.id === 'model')?.currentValue }
+          : undefined
+      } else {
+        session.appliedModel = undefined
+      }
     }
     if (stopped) return writes
     const effortOption = session.options.find((o) => o?.category === 'thought_level')
-    if (picked.effort && effortOption && effortOption.currentValue !== picked.effort && optionValues(effortOption).includes(picked.effort)) {
+    if (wantedEffort && effortOption && effortOption.currentValue !== wantedEffort && optionValues(effortOption).includes(wantedEffort)) {
       writes.push('thought_level')
-      await setOption(effortOption, picked.effort)
+      await setOption(effortOption, wantedEffort)
+      session.appliedModel = undefined
     }
-    model = resolveRunModel(spec.cfg, modelOf(session.options), spec.model)
+    model = resolveModel(modelOf(session.options))
     return writes
   }
 
@@ -385,7 +408,7 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
     const unwatch = conn.watch(id, {
       update: (update) => {
         if (!prompting) return
-        updateModel = cleanModelName(update.model) ?? cleanModelName(update.usage?.model) ?? updateModel
+        updateModel = normalizeAgyModel(update.model) ?? normalizeAgyModel(update.usage?.model) ?? updateModel
         events.update(update)
       },
       permission
@@ -423,8 +446,8 @@ export function runAgyAcp(spec: RunSpec, emit: Emit, onLog: Log): RunHandle {
       prompting = false
       const endedAt = Date.now()
       session.lastPromptAt = endedAt
-      model = resolveRunModel(spec.cfg, cleanModelName(response?.model) ?? cleanModelName(response?.usage?.model)
-        ?? updateModel ?? modelOf(session.options) ?? await readAgyLatestModel(spec.cfg, id, conn.home, generationStart), spec.model)
+      model = resolveModel(normalizeAgyModel(response?.model) ?? normalizeAgyModel(response?.usage?.model)
+        ?? updateModel ?? modelOf(session.options) ?? normalizeAgyModel(await readAgyLatestModel(spec.cfg, id, conn.home, generationStart)))
       if (response?.usage && cacheDebugEnabled()) {
         const prefix = agyPrefixHash(session.system, hasThreadHistory)
         const system = appendSystem ? 'append' : 'inline'

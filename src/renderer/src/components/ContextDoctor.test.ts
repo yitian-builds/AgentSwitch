@@ -12,7 +12,8 @@ import { CTX_COST_REDISPLAY_TURNS } from '../lib/compactCommand'
 import { showCompactAction, showContextCost } from './ContextDoctor'
 
 const diagnosis = (health: ContextDiagnosis['health']): ContextDiagnosis =>
-  ({ threadId: 't', health, latestContext: 120_000, cacheHitRate: 0.4, causes: [], actions: [] })
+  ({ threadId: 't', health, latestContext: 120_000, cacheHitRate: 0.4,
+    step: { context: 120_000, remaining: 80_000, cacheWrite: 0, toolCalls: 0 }, causes: [], actions: [] })
 
 describe('showContextCost', () => {
   it('shows the simple-mode bar only for a critical diagnosis', () => {
@@ -22,8 +23,9 @@ describe('showContextCost', () => {
     expect(showContextCost(diagnosis('critical'), true, false, undefined, 'm1', 5)).toBe(false)
   })
 
-  it('falls back to the legacy costly notice when no diagnosis is available', () => {
-    expect(showContextCost(null, true, true, undefined, 'm1', 5)).toBe(true)
+  it('keeps the legacy fallback in developer mode when no diagnosis is available', () => {
+    expect(showContextCost(null, true, true, undefined, 'm1', 5)).toBe(false)
+    expect(showContextCost(null, true, false, undefined, 'm1', 5)).toBe(true)
     expect(showContextCost(null, false, false, undefined, 'm1', 5)).toBe(false)
   })
 

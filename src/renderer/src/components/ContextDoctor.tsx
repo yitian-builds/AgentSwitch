@@ -10,7 +10,7 @@ export function showContextCost(diagnosis: ContextDiagnosis | null, legacyCostly
   dismissal: Thread['contextCostDismissed'], messageId: string, userTurns: number): boolean {
   if (dismissal && (dismissal.messageId === messageId || (!dismissal.compacted &&
     userTurns < dismissal.userTurns + CTX_COST_REDISPLAY_TURNS))) return false
-  return diagnosis ? simple && diagnosis.health === 'critical' : legacyCostly
+  return simple ? diagnosis?.health === 'critical' : !diagnosis && legacyCostly
 }
 
 /** Native compaction stays one click away unless a diagnosis action already compacts the same thread. */
@@ -50,9 +50,10 @@ export function ContextDoctorPopover({ anchor, diagnosis, resolved, disabled, ca
   onCompact: () => void
 }) {
   const actionButton = 'w-fit max-w-full rounded-md px-2 py-1 text-left font-medium text-accent transition-colors duration-[150ms] ease-[cubic-bezier(0.2,0,0,1)] hover:bg-fill focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-45'
+  const step = diagnosis?.step
   return (
     <AnchoredPopover anchor={anchor} placement="top-end" label={t('doctor.title')}
-      className="w-[min(360px,calc(100vw-24px))] !min-w-0 border-editor-hairline text-[12px]" onClose={onClose}>
+      className="w-[min(440px,calc(100vw-24px))] !min-w-0 border-editor-hairline text-[12px]" onClose={onClose}>
       <div className="px-2 py-1.5">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
           <h2 className="font-semibold text-ink">{t('doctor.title')}</h2>
@@ -62,13 +63,23 @@ export function ContextDoctorPopover({ anchor, diagnosis, resolved, disabled, ca
           {diagnosis ? t('doctor.stats', { tokens: fmtTokens(diagnosis.latestContext), rate: Math.round(diagnosis.cacheHitRate * 100) })
             : t(resolved ? 'doctor.unavailable' : 'doctor.loading')}
         </p>
+        {step && <p className="mt-1 text-ink-2 tabular-nums">
+          {t('doctor.stepStats', {
+            remaining: fmtTokens(step.remaining),
+            write: fmtTokens(step.cacheWrite), calls: fmtTokens(step.toolCalls)
+          })}
+        </p>}
       </div>
       {!!diagnosis?.causes.length && (
         <ul className="border-t border-editor-hairline px-2 py-1.5">
           {diagnosis.causes.map((cause) => (
             <li key={cause.kind} className="flex items-baseline justify-between gap-3 py-1">
-              <span className="min-w-0 break-words [overflow-wrap:anywhere] text-ink">{t(cause.label.key, cause.label.vars)}</span>
-              <span className="shrink-0 text-ink-2">{fmtTokens(cause.impactTokens)}</span>
+              <span className="min-w-0 break-words [overflow-wrap:anywhere] text-ink">
+                {t(cause.label.key, cause.kind === 'cache_rebuild' ? { tokens: fmtTokens(cause.impactTokens) } : cause.label.vars)}
+              </span>
+              {cause.kind !== 'tool_churn' && cause.kind !== 'cache_rebuild' && (
+                <span className="shrink-0 text-ink-2">{fmtTokens(cause.impactTokens)}</span>
+              )}
             </li>
           ))}
         </ul>
@@ -81,6 +92,7 @@ export function ContextDoctorPopover({ anchor, diagnosis, resolved, disabled, ca
           const name = action.type === 'switch-account' ? accountName(action.targetProfileId) : undefined
           if (action.type === 'switch-account' && !name) return null
           const label = 'label' in action ? t(action.label.key, action.label.vars)
+            : action.type === 'set-mcp-profile' ? t('doctor.downgradeMcp', { profile: t(`cap.mcpProfile.${action.profile}`), count: action.idleCount })
             : action.type === 'manage-mcp' ? t('doctor.manage') : t('doctor.switch', { name: name ?? '' })
           return <button type="button" key={action.type} className={actionButton}
             disabled={disabled || (action.type === 'trim-tool-logs' && !canCompact)} onClick={() => onAction(action)}>{label}</button>

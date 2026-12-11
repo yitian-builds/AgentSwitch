@@ -352,4 +352,105 @@ describe('global capability library', () => {
     expect(en.translatedDescription).toBeUndefined()
   })
 
+  it('applies MCP 3-tier loading (minimal / project default / all) with project anti-false-negative rules', () => {
+    const claudeCfg = cfg('claude', join(fx.home, '.claude'))
+    // Default tier is `project`: unpinned local-discovered servers (`context7`, `fs`) are excluded.
+    expect(service.getCatalog(null, 'en', true).mcpProfile).toBe('project')
+    expect(planRunCapabilities(claudeCfg, null).mcp.map((s) => s.name)).toEqual([])
+
+    // Anti-false-negative 1: pinned MCP is included in `project`.
+    const fsItem = service.getCatalog(null, 'en', true).items.find((i) => i.kind === 'mcp' && i.name === 'fs')!
+    service.mutate({ op: 'pin', id: fsItem.id, pinned: true })
+    expect(planRunCapabilities(claudeCfg, null).mcp.map((s) => s.name)).toEqual(['fs'])
+
+    // Anti-false-negative 2: prompt-mentioned MCP is included in `project`.
+    expect(planRunCapabilities(claudeCfg, null, { prompt: 'please use context7 to check docs' }).mcp.map((s) => s.name).sort())
+      .toEqual(['context7', 'fs'])
+
+    // Anti-false-negative 3: managed / explicitly enabled MCP is included in `project`.
+    service.importMcpJson(JSON.stringify({ mcpServers: { figma: { url: 'https://mcp.figma.com/mcp' } } }))
+    expect(planRunCapabilities(claudeCfg, null).mcp.map((s) => s.name).sort()).toEqual(['figma', 'fs'])
+
+    // `minimal` drops everything unless explicitly mentioned / declared.
+    service.mutate({ op: 'set-mcp-profile', profile: 'minimal' })
+    expect(planRunCapabilities(claudeCfg, null).mcp).toEqual([])
+    expect(planRunCapabilities(claudeCfg, null, { prompt: 'check figma frame' }).mcp.map((s) => s.name)).toEqual(['figma'])
+
+    // `all` mounts every enabled MCP.
+    service.mutate({ op: 'set-mcp-profile', profile: 'all' })
+    expect(planRunCapabilities(claudeCfg, null).mcp.map((s) => s.name).sort()).toEqual(['context7', 'figma', 'fs'])
+  })
+
+  it('locks MCP selection at session start to protect prompt prefix cache', () => {
+    const claudeCfg = cfg('claude', join(fx.home, '.claude'))
+    service.mutate({ op: 'set-mcp-profile', profile: 'all' })
+    const initial = planRunCapabilities(claudeCfg, null)
+    const locked = initial.mcp.map((s) => s.name)
+    expect(locked.sort()).toEqual(['context7', 'fs'])
+
+    // Switching profile to minimal or adding a new managed MCP does not mutate the locked warm session.
+    service.mutate({ op: 'set-mcp-profile', profile: 'minimal' })
+    service.importMcpJson(JSON.stringify({ mcpServers: { figma: { url: 'https://mcp.figma.com/mcp' } } }))
+    const resumed = planRunCapabilities(claudeCfg, null, { lockedMcpNames: locked })
+    expect(resumed.mcp.map((s) => s.name).sort()).toEqual(['context7', 'fs'])
+  })
+
+  it('deduplicates Gemini ACP MCP servers against native agy/gemini config by name and fingerprint', () => {
+    write(join(fx.home, '.gemini', 'config', 'mcp_config.json'), JSON.stringify({
+      mcpServers: {
+        'ctx7-native': { command: 'npx', args: ['-y', '@upstash/context7-mcp'] },
+        fs: { command: 'fs-server' }
+      }
+    }))
+    service.invalidateCapabilities()
+    service.mutate({ op: 'set-mcp-profile', profile: 'all' })
+    service.importMcpJson(JSON.stringify({ mcpServers: { extra: { command: 'extra-mcp' } } }))
+
+    const plan = planRunCapabilities(cfg('gemini', fx.home), null, { acp: true })
+    expect(plan.mcp.map((s) => s.name)).toEqual(['extra'])
+    expect(plan.skipped).toContainEqual({ name: 'context7', reason: 'native' })
+    expect(plan.skipped).toContainEqual({ name: 'fs', reason: 'native' })
+  })
+
+  it('supports slim mode for dispatch subtasks with an escape hatch for mentioned or declared MCPs', () => {
+    service.mutate({ op: 'set-mcp-profile', profile: 'all' })
+    service.importMcpJson(JSON.stringify({ mcpServers: { figma: { url: 'https://mcp.figma.com/mcp' } } }))
+    const codexCfg = cfg('codex', join(fx.home, '.codex'))
+
+    const slimDefault = planRunCapabilities(codexCfg, null, { mode: 'slim', prompt: 'refactor parser tests' })
+    expect(slimDefault.mode).toBe('slim')
+    expect(slimDefault.mcp).toEqual([])
+
+    const slimMentioned = planRunCapabilities(codexCfg, null, { mode: 'slim', prompt: 'inspect design via figma' })
+    expect(slimMentioned.mcp.map((s) => s.name)).toEqual(['figma'])
+
+    const slimExplicit = planRunCapabilities(codexCfg, null, { mode: 'slim', prompt: 'run check', explicitMcp: ['context7'] })
+    expect(slimExplicit.mcp.map((s) => s.name)).toEqual(['context7'])
+  })
+
+  it('stops cross-CLI global rule concatenation by default, supports opt-in sync, and caps RULES_BUDGET at 8KB', async () => {
+    const { buildCapabilityContext } = await import('./runtime')
+    write(join(fx.home, '.claude', 'CLAUDE.md'), 'Claude global rule\n')
+    write(join(fx.home, '.codex', 'AGENTS.md'), 'Codex global rule\n')
+    service.invalidateCapabilities()
+
+    // Default (`syncCrossCliRules: false`): Codex does NOT receive Claude's global CLAUDE.md.
+    const codexCfg = cfg('codex', join(fx.home, '.codex'))
+    const defaultPlan = planRunCapabilities(codexCfg, null)
+    expect(defaultPlan.syncCrossCliRules).toBe(false)
+    expect(buildCapabilityContext(defaultPlan, '', { includeRules: true })).toBe('')
+
+    // Opt-in global sync: Codex receives Claude's global CLAUDE.md (but not its own native AGENTS.md).
+    service.mutate({ op: 'set-rule-sync', enabled: true })
+    const syncedText = buildCapabilityContext(planRunCapabilities(codexCfg, null), '', { includeRules: true })
+    expect(syncedText).toContain('Claude global rule')
+    expect(syncedText).not.toContain('Codex global rule')
+
+    // Large rule is capped at 8KB budget.
+    write(join(fx.home, '.claude', 'CLAUDE.md'), 'A'.repeat(20_000))
+    service.invalidateCapabilities()
+    const cappedText = buildCapabilityContext(planRunCapabilities(codexCfg, null), '', { includeRules: true })
+    expect(Buffer.byteLength(cappedText, 'utf8')).toBeLessThanOrEqual(8 * 1024 + 512)
+  })
+
 })

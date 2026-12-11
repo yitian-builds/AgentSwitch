@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
-import { isValidMcpName, normalizeCapabilityName, normalizeMcpConfig, type McpConfig } from '@shared/capabilities'
+import { isMcpProfile, isValidMcpName, normalizeCapabilityName, normalizeMcpConfig, type McpConfig, type McpProfile } from '@shared/capabilities'
 
 /**
  * Persistent state of the AgentSwitch global capability library.
@@ -22,6 +22,8 @@ export interface ItemState {
   /** Pin order (newer first). */
   pinnedAt?: number
   hidden?: boolean
+  /** Rule only: explicitly opt in to injecting this CLI's global rule into other engines. */
+  syncCrossCli?: boolean
   /**
    * Project-only MCP servers / hooks: sha256 of the exact config the user approved by enabling
    * it. A changed project file no longer matches, so it stays off until approved again.
@@ -43,6 +45,8 @@ export interface RegistryState {
   version: 1
   items: Record<string, ItemState>
   mcp: Record<string, ManagedMcp>
+  mcpProfile?: McpProfile
+  syncCrossCliRules?: boolean
 }
 
 let rootOverride: string | null = null
@@ -75,6 +79,8 @@ function sanitize(raw: unknown): RegistryState {
   const state = empty()
   if (!raw || typeof raw !== 'object') return state
   const value = raw as Record<string, unknown>
+  if (isMcpProfile(value.mcpProfile)) state.mcpProfile = value.mcpProfile
+  if (typeof value.syncCrossCliRules === 'boolean') state.syncCrossCliRules = value.syncCrossCliRules
   if (value.items && typeof value.items === 'object') {
     for (const [id, entry] of Object.entries(value.items as Record<string, unknown>)) {
       if (!entry || typeof entry !== 'object' || id.length > 400) continue
@@ -84,6 +90,8 @@ function sanitize(raw: unknown): RegistryState {
       if (typeof e.pinned === 'boolean') item.pinned = e.pinned
       if (typeof e.pinnedAt === 'number') item.pinnedAt = e.pinnedAt
       if (typeof e.hidden === 'boolean') item.hidden = e.hidden
+      if (typeof e.syncCrossCli === 'boolean') item.syncCrossCli = e.syncCrossCli
+      if (typeof e.trusted === 'string' && e.trusted) item.trusted = e.trusted
       if (Object.keys(item).length) state.items[id] = item
     }
   }

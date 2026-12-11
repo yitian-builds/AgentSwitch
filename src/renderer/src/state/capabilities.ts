@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { capabilityId, type CapabilityCatalog, type CapabilityItem, type StoreCategory } from '@shared/capabilities'
+import { capabilityId, type CapabilityCatalog, type CapabilityItem, type McpProfile, type StoreCategory } from '@shared/capabilities'
 import type { AgentItem, ExtOverview, McpServer, SkillItem } from '@shared/types'
 import { useI18n } from './i18n'
 
@@ -56,6 +56,37 @@ export async function setCapabilityPinned(id: string, pinned: boolean): Promise<
   patchItem(id, { pinned })
   await window.agentswitch.cap.mutate({ op: 'pin', id, pinned }).catch((error) => {
     patchItem(id, { pinned: !pinned })
+    throw error
+  })
+}
+
+function patchCatalog(patch: Partial<Pick<CapabilityCatalog, 'mcpProfile' | 'syncCrossCliRules'>>): void {
+  for (const [key, catalog] of store) store.set(key, { ...catalog, ...patch })
+  notify()
+}
+
+export async function setMcpProfile(profile: McpProfile): Promise<void> {
+  const prev = [...store.values()][0]?.mcpProfile
+  patchCatalog({ mcpProfile: profile })
+  await window.agentswitch.cap.mutate({ op: 'set-mcp-profile', profile }).catch((error) => {
+    if (prev) patchCatalog({ mcpProfile: prev })
+    throw error
+  })
+}
+
+export async function setRuleSync(enabled: boolean, id?: string): Promise<void> {
+  if (id) {
+    patchItem(id, { syncCrossCli: enabled || undefined })
+    await window.agentswitch.cap.mutate({ op: 'set-rule-sync', enabled, id }).catch((error) => {
+      patchItem(id, { syncCrossCli: !enabled || undefined })
+      throw error
+    })
+    return
+  }
+  const prev = [...store.values()][0]?.syncCrossCliRules
+  patchCatalog({ syncCrossCliRules: enabled })
+  await window.agentswitch.cap.mutate({ op: 'set-rule-sync', enabled }).catch((error) => {
+    if (prev !== undefined) patchCatalog({ syncCrossCliRules: prev })
     throw error
   })
 }

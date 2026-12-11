@@ -12,24 +12,10 @@ import { codexTotalsBeforeAsync, codexTurnUsage, type CodexTotals } from '../usa
 import { capJson, capText, emitLimitError, full, IMAGE_RE, MAX_IN, other, unwrapShell } from './stream'
 import type { Emit, RunSpec, StreamAdapter } from './types'
 import type { PrintDriver } from './printRuntime'
+import { codexCompactLimit, codexProjectDocMaxBytes, codexTopKeys } from '../compactGuard'
+import { readSettings } from '../appSettings'
 
 /** Codex: `codex exec --json` (item-level events; no token deltas). */
-
-/** Top-level keys set in codex config.toml (user's own sandbox / approval choices win). */
-function codexTopKeys(codexHome: string): Set<string> {
-  const out = new Set<string>()
-  try {
-    for (const line of readFileSync(join(codexHome, 'config.toml'), 'utf8').split('\n')) {
-      const l = line.trim()
-      if (l.startsWith('[')) break
-      const m = /^([\w-]+)\s*=/.exec(l)
-      if (m) out.add(m[1])
-    }
-  } catch {
-    /* no config */
-  }
-  return out
-}
 
 /**
  * Sandbox and approval policy for a turn; null leaves the user's own config.toml choice in place
@@ -248,6 +234,10 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number, e
     ...(approval ? ['-c', `approval_policy="${approval}"`] : [])
   ]
   const spec = splitSpec(s.model)
+  const topKeys = codexTopKeys(codexHome)
+  const guardEnabled = readSettings().compactGuard !== false
+  const compactLimit = codexCompactLimit(topKeys, guardEnabled)
+  const projectDocMax = codexProjectDocMaxBytes(topKeys, guardEnabled)
   let mcpArgs: string[]
   if (s.capabilities) {
     const launch = codexRuntimeLaunch(s.capabilities, s.threadHistory, env)
@@ -261,6 +251,8 @@ export function codexAdapter(s: RunSpec, codexHome: string, startedAt: number, e
     ...mcpArgs,
     ...(spec.model ? ['-m', spec.model] : []),
     ...(spec.effort ? ['-c', `model_reasoning_effort="${spec.effort}"`] : []),
+    ...(compactLimit ? ['-c', `model_auto_compact_token_limit=${compactLimit}`] : []),
+    ...(projectDocMax ? ['-c', `project_doc_max_bytes=${projectDocMax}`] : []),
     // reasoning items are only emitted with a summary level set (measured 0.171.0)
     '-c',
     'model_reasoning_summary="detailed"',

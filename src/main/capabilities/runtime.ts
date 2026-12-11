@@ -1,43 +1,65 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import {
-  acpMcpServers, claudeHookSettings, claudeMcpConfig, codexMcpTable, compatibleHooks, engineMcpSupport, partitionMcpForEngine,
+  acpMcpServers, claudeHookSettings, claudeMcpConfig, codexMcpTable, compatibleHooks, DEFAULT_MCP_PROFILE, engineMcpSupport,
+  mcpFingerprint, mentionedMcpNames, normalizeCapabilityName, partitionMcpForEngine,
   splitCodexMcpSecrets, THREAD_HISTORY_MCP_NAME, tomlInline,
-  type RuntimeHook, type RuntimeMcpServer
+  type McpProfile, type NativeMcpMatch, type RuntimeHook, type RuntimeMcpServer
 } from '@shared/capabilities'
 import type { ProfileConfig, ProfileKind } from '@shared/types'
 import type { ThreadHistoryConfig } from '../threadHistoryConfig'
 import { threadTools } from '../threadHistoryTools'
 import { managedDir, removeLibraryPath, writeLibraryFile } from './registry'
 import { isNativeTo, resolveRuntimeCapabilities, type RuntimeCapabilities, type RuntimeText } from './service'
-import { nativeRootOf } from './discovery'
-import { projectChain } from '../extensions'
+import { nativeRootOf, resolveRawMcp } from './discovery'
+import { projectChain, scanCliHome } from '../extensions'
 import { resolveProfileDir } from '../profiles'
+import { realHome } from '../shellEnv'
 
 /**
  * Turns the global library into per-run inputs, without touching any CLI config file:
  *
  *   claude   --strict-mcp-config --mcp-config <AgentSwitch runtime file> (+ --settings hooks)
  *   codex    -c mcp_servers=<inline table>   (replaces config.toml's table for this run only)
- *   gemini   ACP session `mcpServers` (additive; its own servers stay as configured natively)
+ *   gemini   ACP session `mcpServers` (additive; deduplicated against agy's native MCP config)
  *   kiro     ACP session `mcpServers` (additive)
  *   reasonix no non-invasive channel: skipped, shown as a compatibility note
  *
- * Every account of every CLI gets the same enabled set; transports a CLI cannot launch are skipped.
+ * Pruning is decided at session creation and can be locked for warm resumed turns so the prompt
+ * prefix cache stays stable.
  */
 
 export interface RunCapabilityPlan {
   kind: ProfileKind
+  mode: 'default' | 'slim'
+  mcpProfile: McpProfile
+  syncCrossCliRules: boolean
   /** Servers this run launches. */
   mcp: RuntimeMcpServer[]
   /** Hooks in this engine's protocol (others are filtered out). */
   hooks: RuntimeHook[]
-  skipped: { name: string; reason: 'transport' | 'native' | 'channel' }[]
+  skipped: { name: string; reason: 'transport' | 'native' | 'channel' | 'tier' }[]
   /** Folders the CLI already reads natively for this account + project. */
   nativeRoots: string[]
   /** Rules / skills / agents for the orchestrator's context injection. */
   context: Pick<RuntimeCapabilities, 'rules' | 'skills' | 'agents'>
+}
+
+export interface PlanRunCapabilitiesOpts {
+  acp?: boolean
+  acpHttp?: boolean
+  acpSse?: boolean
+  /** Override registry MCP tier (`minimal` / `project` / `all`). */
+  mcpProfile?: McpProfile
+  /** `slim` is used by independent-session dispatch workers (native tools + on-demand MCP escape hatch). */
+  mode?: 'default' | 'slim'
+  /** Turn / task prompt text scanned for explicit MCP mentions (anti-false-negative & slim escape hatch). */
+  prompt?: string
+  /** Explicitly requested MCP server names (e.g. declared on a dispatch task). */
+  explicitMcp?: readonly string[]
+  /** Warm-session MCP allowlist locked when the session was first created (protects prefix cache). */
+  lockedMcpNames?: readonly string[]
 }
 
 /** Native folders for this account + project (their skills / rules / hooks load without our help). */
@@ -56,20 +78,98 @@ export function nativeRootsFor(cfg: ProfileConfig, cwd: string | null): string[]
   return roots
 }
 
+/** Collects MCP servers that Gemini/agy already loads natively so ACP `mcpServers` never double-loads them. */
+function nativeGeminiMcpMatch(cfg: ProfileConfig, cwd: string | null): NativeMcpMatch | undefined {
+  if (cfg.kind !== 'gemini') return undefined
+  let profileDir: string
+  try {
+    profileDir = resolveProfileDir(cfg)
+  } catch {
+    profileDir = cfg.configDir
+  }
+  const homeDir = process.env.AGENTSWITCH_HOME || realHome
+  const dirs = new Set<string>([
+    profileDir,
+    profileDir && basename(profileDir) === '.gemini' ? dirname(profileDir) : '',
+    homeDir
+  ].filter(Boolean))
+  const names = new Set<string>()
+  const fingerprints = new Set<string>()
+  for (const dir of dirs) {
+    try {
+      const { scan } = scanCliHome('gemini', dir, cwd)
+      for (const server of scan.mcp) {
+        if (server.managed || server.state !== 'on') continue
+        names.add(normalizeCapabilityName(server.name))
+        if (server.configPath) {
+          const raw = resolveRawMcp(server.configPath, server.name, cwd)
+          if (raw) fingerprints.add(mcpFingerprint(raw))
+        }
+      }
+    } catch {
+      // Ignore unreadable directories.
+    }
+  }
+  return names.size || fingerprints.size ? { names, fingerprints } : undefined
+}
+
 export function planRunCapabilities(
   cfg: ProfileConfig,
   cwd: string | null,
-  opts: { acp?: boolean; acpHttp?: boolean; acpSse?: boolean } = {},
+  opts: PlanRunCapabilitiesOpts = {},
   runtime: RuntimeCapabilities = resolveRuntimeCapabilities(cwd)
 ): RunCapabilityPlan {
   const nativeRoots = nativeRootsFor(cfg, cwd)
+  const mode = opts.mode ?? 'default'
+  const mcpProfile = opts.mcpProfile ?? runtime.mcpProfile ?? DEFAULT_MCP_PROFILE
+  const syncCrossCliRules = runtime.syncCrossCliRules === true
   const support = engineMcpSupport(cfg.kind, { acp: opts.acp ?? (cfg.kind === 'kiro' || cfg.kind === 'gemini'), acpHttp: opts.acpHttp, acpSse: opts.acpSse })
-  const { usable, skipped } = partitionMcpForEngine(runtime.mcp, support, nativeRoots)
+  const mentioned = opts.prompt ? mentionedMcpNames(opts.prompt, runtime.mcp) : new Set<string>()
+  const explicit = new Set((opts.explicitMcp ?? []).map(normalizeCapabilityName).filter(Boolean))
+  const locked = opts.lockedMcpNames ? new Set(opts.lockedMcpNames.map(normalizeCapabilityName)) : null
+
+  const selected: RuntimeMcpServer[] = []
+  const tierSkipped: { name: string; reason: 'tier' }[] = []
+  if (support.channel === 'none') {
+    selected.push(...runtime.mcp)
+  } else {
+    for (const server of runtime.mcp) {
+      const norm = normalizeCapabilityName(server.name)
+      let keep: boolean
+      if (locked) {
+        keep = locked.has(norm)
+      } else if (mode === 'slim') {
+        keep = mentioned.has(norm) || explicit.has(norm)
+      } else if (mcpProfile === 'all') {
+        keep = true
+      } else if (mcpProfile === 'minimal') {
+        keep = mentioned.has(norm) || explicit.has(norm)
+      } else {
+        // 'project' (default): current project + pinned + AgentSwitch-managed + explicitly enabled + prompt-mentioned
+        keep = Boolean(
+          server.project ||
+          server.pinned ||
+          server.managed ||
+          server.explicitlyEnabled ||
+          mentioned.has(norm) ||
+          explicit.has(norm)
+        )
+      }
+      if (keep) selected.push(server)
+      else tierSkipped.push({ name: server.name, reason: 'tier' })
+    }
+  }
+
+  const nativeMatch = support.channel === 'acp' ? nativeGeminiMcpMatch(cfg, cwd) : undefined
+  const { usable, skipped } = partitionMcpForEngine(selected, support, nativeRoots, nativeMatch)
   return {
     kind: cfg.kind,
+    mode,
+    mcpProfile,
+    syncCrossCliRules,
     mcp: usable,
     hooks: compatibleHooks(cfg.kind, runtime.hooks, nativeRoots),
-    skipped: skipped.map(({ server, reason }) => ({ name: server.name, reason })),
+    skipped: [...tierSkipped, ...skipped.map(({ server, reason }) => ({ name: server.name, reason }))],
     nativeRoots,
     context: { rules: runtime.rules, skills: runtime.skills, agents: runtime.agents }
   }
@@ -152,7 +252,7 @@ export function acpRuntimeServers(plan: RunCapabilityPlan | undefined, caps?: { 
 
 // ---- context injection (rules, skills, agents) ------------------------------------------------------
 
-const RULES_BUDGET = 16 * 1024
+export const RULES_BUDGET = 8 * 1024
 const SKILL_BUDGET = 24 * 1024
 const MAX_SKILLS = 3
 
@@ -180,15 +280,16 @@ export function referencedNames(prompt: string, names: string[], prefixes: strin
 const SLASH_NATIVE: ReadonlySet<ProfileKind> = new Set(['claude'])
 
 /**
- * Extra system context so every engine behaves the same: enabled global rules the CLI does not load
- * itself, and the skills / agents the prompt invokes that this CLI cannot load natively.
+ * Extra system context so every engine behaves the same: managed rules (and opt-in cross-CLI
+ * global rules) within the 8 KB budget, plus invoked skills / agents this CLI cannot load natively.
  */
 export function buildCapabilityContext(plan: RunCapabilityPlan, prompt: string, opts: { includeRules: boolean }): string {
   const parts: string[] = []
-  if (opts.includeRules) {
+  if (opts.includeRules && plan.mode !== 'slim') {
     let budget = RULES_BUDGET
     for (const rule of plan.context.rules) {
       if (isNativeTo(rule.sourcePaths, plan.nativeRoots) || budget <= 0) continue
+      if (!rule.managed && !plan.syncCrossCliRules && !rule.syncCrossCli) continue
       const text = readText(rule.path, budget).trim()
       if (!text) continue
       budget -= text.length

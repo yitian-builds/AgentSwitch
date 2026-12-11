@@ -767,7 +767,7 @@ export type DispatchAccess = 'read' | 'write'
 
 export interface DispatchConflictEntry {
   path: string
-  reason: 'overlap' | 'external'
+  reason: 'overlap' | 'external' | 'capped'
   stepIds: string[]
   accounts: string[]
   savedCopies: Array<{ stepId: string; accountName: string; copyPath?: string; diffPath: string }>

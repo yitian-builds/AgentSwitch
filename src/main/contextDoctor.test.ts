@@ -34,7 +34,7 @@ const accounts = {
   profiles: () => [{ id: 'claude-example', kind: 'claude' }, { id: 'codex-example', kind: 'codex' }] as ProfileConfig[],
   isHealthy: (profile: ProfileConfig) => profile.id === 'codex-example'
 }
-const noCapabilities = () => ({ mcp: [], hooks: [], rules: [], skills: [], agents: [] })
+const noCapabilities = () => ({ mcp: [], hooks: [], rules: [], skills: [], agents: [], mcpProfile: 'project' as const, syncCrossCliRules: false })
 
 function tree(root: string): string[] {
   const out: string[] = []
@@ -77,11 +77,22 @@ describe('diagnoseThreadContext', () => {
   })
 
   it('stays healthy for a short conversation and never reads capabilities for it', async () => {
-    const chat = thread([user(1), reply(1, 300_000), user(2), reply(2, 300_000)])
+    const chat = thread([user(1), reply(1, 120_000), user(2), reply(2, 120_000)])
     await upsertThread(new ChatStore(root), chat)
     const capabilities = vi.fn(noCapabilities)
     const diagnosis = await diagnoseThreadContext(new ChatStore(root), chat.id, accounts, epoch, capabilities)
     expect(diagnosis).toMatchObject({ health: 'healthy', causes: [], actions: [] })
+    expect(capabilities).not.toHaveBeenCalled()
+  })
+
+  it('flags the 200k redline even in a short conversation, without reading capabilities', async () => {
+    const chat = thread([user(1), reply(1, 300_000), user(2), reply(2, 300_000)])
+    await new ChatStore(root).upsertDirect(chat)
+    const capabilities = vi.fn(noCapabilities)
+    const diagnosis = await diagnoseThreadContext(new ChatStore(root), chat.id, accounts, epoch, capabilities)
+    expect(diagnosis?.health).toBe('critical')
+    expect(diagnosis?.causes[0]?.kind).toBe('context_redline')
+    expect(diagnosis?.actions[0]?.type).toBe('relay-new-thread')
     expect(capabilities).not.toHaveBeenCalled()
   })
 

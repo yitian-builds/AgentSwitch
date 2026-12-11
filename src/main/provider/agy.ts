@@ -1,5 +1,5 @@
 import type { AgentEvent, Usage } from '@shared/types'
-import { cleanModelName, splitSpec } from '@shared/modelSpec'
+import { normalizeAgyModel, splitSpec } from '@shared/modelSpec'
 import { expandHome } from '../profiles'
 import { agyHome, agyModelId, resolveRunModel } from '../models'
 import { t } from '../i18n'
@@ -22,7 +22,8 @@ export function agyAdapter(s: RunSpec, home = agyHome(s.cfg), runStartedAt = Dat
   let sessionModel: string | null = null
   const pending: Extract<AgentEvent, { t: 'request_usage' }>[] = []
   let databaseModel: string | null = null
-  const resolvedModel = () => resolveRunModel(s.cfg, model ?? sessionModel ?? databaseModel, s.model)
+  const resolveModel = (runtime: string | null) => normalizeAgyModel(resolveRunModel(s.cfg, runtime, s.model))
+  const resolvedModel = () => resolveModel(model ?? sessionModel ?? databaseModel)
   const flushRequests = (emit: Emit): void => {
     if (!pending.length) return
     const fallback = resolvedModel()
@@ -52,7 +53,7 @@ export function agyAdapter(s: RunSpec, home = agyHome(s.cfg), runStartedAt = Dat
     if (s.cfg.autoApprove === 'full') args.push('--dangerously-skip-permissions')
     else if (s.cfg.autoApprove === 'edits') args.push('--mode', 'accept-edits')
   }
-  const spec = splitSpec(s.model)
+  const spec = splitSpec(normalizeAgyModel(s.model) ?? s.model)
   if (spec.model) args.push('--model', agyModelId(s.cfg.id, spec.model, spec.effort))
   if (s.resume) args.push('--conversation', s.resume)
   const prompt = prepareAdapterPrompt({ ...s, prompt: s.promptWithoutThreadHistory?.() ?? s.prompt })
@@ -73,7 +74,7 @@ export function agyAdapter(s: RunSpec, home = agyHome(s.cfg), runStartedAt = Dat
     // no result event (stopped, killed): the finished steps' own usage; also pick up agy's native title
     finish: async (emit) => {
       if (session && !model && !sessionModel) {
-        databaseModel = await readAgyLatestModel(s.cfg, session, home, session === s.resume ? generationStart : -1)
+        databaseModel = normalizeAgyModel(await readAgyLatestModel(s.cfg, session, home, session === s.resume ? generationStart : -1))
       }
       flushRequests(emit)
       const steps = result ? null : stepTotal()
@@ -87,12 +88,12 @@ export function agyAdapter(s: RunSpec, home = agyHome(s.cfg), runStartedAt = Dat
       switch (d.event) {
         case 'init':
           session = d.conversation_id ?? session
-          sessionModel = cleanModelName(d.init?.model) ?? cleanModelName(d.init?.usage?.model) ?? cleanModelName(d.model) ?? sessionModel
-          emit({ t: 'session', id: session ?? '', model: resolveRunModel(s.cfg, sessionModel, s.model) })
+          sessionModel = normalizeAgyModel(d.init?.model) ?? normalizeAgyModel(d.init?.usage?.model) ?? normalizeAgyModel(d.model) ?? sessionModel
+          emit({ t: 'session', id: session ?? '', model: resolveModel(sessionModel) })
           break
         case 'step_update': {
           const u = d.step_update ?? {}
-          const requestModel = cleanModelName(u.model) ?? cleanModelName(u.usage?.model) ?? cleanModelName(d.model)
+          const requestModel = normalizeAgyModel(u.model) ?? normalizeAgyModel(u.usage?.model) ?? normalizeAgyModel(d.model)
           model = requestModel ?? model
           switch (u.step_type) {
             case 'user_input':
@@ -173,7 +174,7 @@ export function agyAdapter(s: RunSpec, home = agyHome(s.cfg), runStartedAt = Dat
             emit({ t: 'notice', message: deniedText(r.denied_actions.map((x: any) => x?.display_name ?? x?.action ?? 'tool'), s.cfg.autoApprove) })
           emit({ t: 'usage', usage: { ...agyTurnUsage(r.usage ?? {}, totalsBefore, stepTotal()), context: lastContext || undefined } })
           session = r.conversation_id ?? d.conversation_id ?? session
-          model = cleanModelName(r.model) ?? cleanModelName(r.usage?.model) ?? cleanModelName(d.model) ?? model
+          model = normalizeAgyModel(r.model) ?? normalizeAgyModel(r.usage?.model) ?? normalizeAgyModel(d.model) ?? model
           if (model || sessionModel || !session) flushRequests(emit)
           result = r.status === 'SUCCESS' ? { ok: true, error: null } : { ok: false, error: String(r.error?.message ?? r.error ?? r.status ?? 'error') }
           if (result.error) emitLimitError(emit, result.error, r, r.error?.code ?? r.code)

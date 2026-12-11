@@ -37,7 +37,7 @@ beforeEach(() => {
     item('rule', 'AGENTS.md'),
     item('hook', 'PreToolUse')
   ]
-  catalog = { items, packs: [], project: null, libraryDir: '~/lib', errors: 0, untranslatedCount: 0, hasTranslations: false, hiddenCount: 0, scannedAt: 0 }
+  catalog = { items, packs: [], project: null, libraryDir: '~/lib', errors: 0, untranslatedCount: 0, hasTranslations: false, hiddenCount: 0, scannedAt: 0, mcpProfile: 'project', syncCrossCliRules: false }
 })
 
 describe('composer adapters over the global library', () => {

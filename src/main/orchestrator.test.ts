@@ -19,7 +19,7 @@ let data: string
 const runAgent = vi.hoisted(() => vi.fn())
 const getConfig = vi.hoisted(() => vi.fn())
 const acpDisabled = vi.hoisted(() => vi.fn(() => false))
-vi.mock('electron', () => ({ app: { getPath: () => data } }))
+vi.mock('electron', () => ({ app: { getPath: () => data, getPreferredSystemLanguages: () => ['en'] }, safeStorage: {} }))
 vi.mock('./legacy', () => ({ LEGACY_PROJECT_DIR: '.agentmux', LEGACY_USER_DATA: '/tmp/agentswitch-nonexistent' }))
 vi.mock('./fileProtocol', () => ({ allowRoot: vi.fn() }))
 vi.mock('./usage', () => ({ clearAccountRateLimitState: vi.fn(), recordLimited: vi.fn(), recordQuota: vi.fn(), recordRun: vi.fn(), refreshPostRunQuota: vi.fn() }))
@@ -32,7 +32,11 @@ vi.mock('./threadHistoryConfig', async (original) => {
 vi.mock('./profiles', () => ({
   KIND_LABEL: { codex: 'Codex', gemini: 'Gemini' },
   getConfig,
-  hasProfile: () => true
+  hasProfile: () => true,
+  listConfigs: () => [],
+  claudeDirs: () => [],
+  expandHome: (p: string) => p,
+  resolveProfileDir: (c: { configDir?: string; kind: string }) => c.configDir || join(data, `.${c.kind}`)
 }))
 
 const entry = (n: number, text: string, profileId: string | null): TranscriptEntry => ({
@@ -480,15 +484,39 @@ describe('orchestrator parallel dispatch & parseDispatchSpec', () => {
     expect(allReadArray.mode).toBe('parallel')
 
     const parallelObj = parseDispatchSpec(
-      '```agentswitch:dispatch\n{"mode":"parallel","tasks":[{"account":"b","model":"o3","task":"edit ui","access":"write","files":["src/renderer"]},{"account":"c","task":"review","access":"read"}]}\n```'
+      '```agentswitch:dispatch\n{"mode":"parallel","tasks":[{"account":"b","model":"o3","task":"edit ui","access":"write","files":["src/renderer"],"mcp":["figma"]},{"account":"c","task":"review","access":"read"}]}\n```'
     )
     expect(parallelObj).toEqual({
       mode: 'parallel',
       tasks: [
-        { account: 'b', model: 'o3', task: 'edit ui', access: 'write', files: ['src/renderer'] },
+        { account: 'b', model: 'o3', task: 'edit ui', access: 'write', files: ['src/renderer'], mcp: ['figma'] },
         { account: 'c', task: 'review', access: 'read', files: [] }
       ]
     })
+  })
+
+  it('runs isolated dispatch subtasks in slim mode without threadHistory, while honoring MCP escape hatch', async () => {
+    getConfig.mockImplementation((id: string) => ({ id, kind: 'codex', name: id, defaultModel: 'small' }))
+    const childSpecs: RunSpec[] = []
+    runAgent.mockImplementation((spec: RunSpec, emit: (event: AgentEvent) => void) => {
+      if (runAgent.mock.calls.length === 1) {
+        emit({
+          t: 'text',
+          delta: '```agentswitch:dispatch\n{"mode":"parallel","tasks":[{"account":"b","task":"audit utils","access":"read"},{"account":"c","task":"check figma layout","access":"read","mcp":["figma"]}]}\n```'
+        })
+        return { done: Promise.resolve({ ok: true }), kill: vi.fn() }
+      }
+      if (spec.cfg.id !== 'a') childSpecs.push(spec)
+      return { done: Promise.resolve({ ok: true }), kill: vi.fn() }
+    })
+
+    const longTranscript = [entry(1, 'Q1', null), entry(2, 'x'.repeat(60_000), 'a'), entry(3, 'Q2', null)]
+    await start({ ...request(longTranscript), text: 'Run slim dispatch', participants: ['a', 'b', 'c'] })
+    expect(childSpecs).toHaveLength(2)
+    for (const child of childSpecs) {
+      expect(child.threadHistory).toBeUndefined()
+      expect(child.capabilities?.mode).toBe('slim')
+    }
   })
 
   it('executes parallel dispatch concurrently, isolates child sessions, tolerates partial failure via allSettled, and supports stopStep', async () => {
@@ -662,6 +690,124 @@ it('persists the scoped native session before the CLI turn ends', async () => {
     done.resolve({ ok: true, sessionId: 'early-session' })
     await turn
   }
+})
+
+describe('dispatch hard ceiling', () => {
+  const tools = (emit: (event: AgentEvent) => void, n: number): void => {
+    for (let i = 0; i < n; i++) {
+      emit({ t: 'activity', id: `tool-${i}`, type: 'run', target: 'ls', status: 'running' })
+      emit({ t: 'activity', id: `tool-${i}`, type: 'run', target: 'ls', status: 'done' })
+    }
+  }
+
+  it('stops a runaway dispatched step, keeps the driver and summary unlimited, and hands the cap to the summary', async () => {
+    getConfig.mockImplementation((id: string) => ({ id, kind: 'codex', name: id, defaultModel: 'small' }))
+    const events: ChatEvent[] = []
+    const kills: ReturnType<typeof vi.fn>[] = []
+    runAgent.mockImplementation((_spec: RunSpec, emit: (event: AgentEvent) => void) => {
+      const call = runAgent.mock.calls.length
+      const kill = vi.fn()
+      kills.push(kill)
+      if (call === 1) {
+        tools(emit, 80)
+        emit({ t: 'text', delta: '```agentswitch:dispatch\n{"mode":"serial","tasks":[{"account":"b","task":"Edit","access":"write"}]}\n```' })
+        return { done: Promise.resolve({ ok: true }), kill }
+      }
+      if (call === 2) {
+        emit({ t: 'text', delta: 'partial work' })
+        tools(emit, 61)
+        return { done: Promise.resolve({ ok: false, stopped: true, error: null }), kill }
+      }
+      tools(emit, 80)
+      return { done: Promise.resolve({ ok: true }), kill }
+    })
+    await start({ ...request([]), text: 'Delegate', participants: ['a', 'b'] }, (event) => events.push(event))
+    expect(runAgent).toHaveBeenCalledTimes(3)
+    expect(kills[0]).not.toHaveBeenCalled()
+    expect(kills[1]).toHaveBeenCalled()
+    expect(kills[2]).not.toHaveBeenCalled()
+    const summary = runAgent.mock.calls[2][0] as RunSpec
+    expect(summary.prompt).toContain('[状态：触顶中止 · 工具调用达到 60 次（上限 60）')
+    expect(summary.prompt).toContain('触顶前已改文件：')
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'agent', event: expect.objectContaining({ t: 'notice' }) }))
+    expect(events.filter((e) => e.kind === 'turn-end')).toEqual([expect.objectContaining({ status: 'done' })])
+  })
+
+  it('uses the tighter read-only ceiling on context', async () => {
+    getConfig.mockImplementation((id: string) => ({ id, kind: 'codex', name: id, defaultModel: 'small' }))
+    const kills: ReturnType<typeof vi.fn>[] = []
+    runAgent.mockImplementation((_spec: RunSpec, emit: (event: AgentEvent) => void) => {
+      const call = runAgent.mock.calls.length
+      const kill = vi.fn()
+      kills.push(kill)
+      if (call === 1) emit({ t: 'text', delta: '```agentswitch:dispatch\n{"account":"b","task":"Audit","access":"read"}\n```' })
+      if (call === 2) emit({ t: 'usage', usage: { context: 121_000 } })
+      return { done: Promise.resolve(call === 2 ? { ok: false, stopped: true, error: null } : { ok: true }), kill }
+    })
+    await start({ ...request([]), text: 'Delegate', participants: ['a', 'b'] })
+    expect(kills[1]).toHaveBeenCalled()
+    expect((runAgent.mock.calls[2][0] as RunSpec).prompt).toContain('上下文达到 121k（上限 120k）')
+  })
+
+  it('marks capped parallel worktree changes unverified, avoids auto-merge, and reports cap reason and files to summary', async () => {
+    const project = join(data, 'project')
+    const isolated = join(data, 'isolated-capped')
+    mkdirSync(project)
+    mkdirSync(isolated)
+    getConfig.mockImplementation((id: string) => ({ id, kind: 'codex', name: id, defaultModel: 'small' }))
+    const mergeCalls: Parameters<DispatchWorktreeBatch['mergeWave']>[2][] = []
+    const batch = Object.assign(Object.create(DispatchWorktreeBatch.prototype) as DispatchWorktreeBatch, {
+      prepareStepWorktree: async () => ({ stepCwd: isolated }),
+      collectStepChanges: async (stepId: string, accountName: string) => ({
+        stepId, accountName, wtRoot: isolated,
+        changes: [{ path: accountName === 'b' ? 'src/capped.ts' : 'src/ok.ts', status: 'M' as const, before: null, after: null, diff: '' }]
+      }),
+      mergeWave: async (batchId: string, mode: 'parallel', collected: Parameters<DispatchWorktreeBatch['mergeWave']>[2]) => {
+        mergeCalls.push(collected)
+        const capped = collected.filter((c) => c.unverified)
+        const clean = collected.filter((c) => !c.unverified)
+        return {
+          report: {
+            batchId, mode, isolated: true,
+            appliedFiles: clean.flatMap((c) => c.changes.map((f) => f.path)),
+            conflicts: capped.flatMap((c) => c.changes.map((f) => ({
+              path: f.path, reason: 'capped' as const, stepIds: [c.stepId], accounts: [c.accountName],
+              savedCopies: [{ stepId: c.stepId, accountName: c.accountName, diffPath: join(project, '.agentswitch', 'runs', 'new-turn', 'conflicts', c.stepId, `${f.path}.diff`) }]
+            })))
+          },
+          stepModifiedFiles: new Map(clean.map((c) => [c.stepId, c.changes.map((f) => f.path)]))
+        }
+      },
+      cleanup: async () => {}
+    })
+    const create = vi.spyOn(DispatchWorktreeBatch, 'create').mockResolvedValue(batch)
+    runAgent.mockImplementation((spec: RunSpec, emit: (event: AgentEvent) => void) => {
+      const kill = vi.fn()
+      if (runAgent.mock.calls.length === 1) {
+        emit({ t: 'text', delta: '```agentswitch:dispatch\n{"mode":"parallel","tasks":[{"account":"b","task":"Edit capped","access":"write","files":["src/capped.ts"]},{"account":"c","task":"Edit ok","access":"write","files":["src/ok.ts"]}]}\n```' })
+        return { done: Promise.resolve({ ok: true }), kill }
+      }
+      if (spec.cfg.id === 'b') {
+        emit({ t: 'text', delta: 'halfway edits' })
+        tools(emit, 60)
+        return { done: Promise.resolve({ ok: false, stopped: true, error: null }), kill }
+      }
+      return { done: Promise.resolve({ ok: true }), kill }
+    })
+    try {
+      await start({ ...request([]), text: 'Parallel write', projectDir: project, participants: ['a', 'b', 'c'] })
+      expect(mergeCalls).toHaveLength(1)
+      expect(mergeCalls[0].find((c) => c.accountName === 'b')?.unverified).toBe(true)
+      expect(mergeCalls[0].find((c) => c.accountName === 'c')?.unverified).toBeUndefined()
+      const summary = runAgent.mock.calls.at(-1)![0] as RunSpec
+      expect(summary.prompt).toContain('触顶中止 · 工具调用达到 60 次（上限 60）')
+      expect(summary.prompt).toContain('改动未自动合并')
+      expect(summary.prompt).toContain('触顶前已改文件：\n- src/capped.ts (M)')
+      expect(summary.prompt).toContain('子任务触顶中止，改动未经验证，未自动合并')
+    } finally {
+      create.mockRestore()
+    }
+  })
 })
 
 describe('Agent Relay routing', () => {

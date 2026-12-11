@@ -22,7 +22,7 @@ import { QuickSkillsButton, QuickSkillsPopover } from '../components/Extensions'
 import { FileSearchMenu } from '../components/FileSearchMenu'
 import {
   catalogPins, catalogToOverview, COMPOSER_INSERT_EVENT, countEnabledKind, pinKeyToId, recordGlobalRecent, requestStoreView, setCapabilityPinned,
-  useCapabilities, useGlobalRecent
+  setMcpProfile, useCapabilities, useGlobalRecent
 } from '../state/capabilities'
 import { ComposerMcpPanel } from '../components/ComposerMcpPanel'
 import { ComposerSkillsPanel } from '../components/ComposerSkillsPanel'
@@ -882,6 +882,19 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
   const [doctorApplying, setDoctorApplying] = useState(false)
   const runDoctorAction = async (action: DoctorAction) => {
     if (!thread || !driverP || isThreadBusy(thread) || thread.pause || doctorApplying) return
+    if (action.type === 'set-mcp-profile') {
+      setDoctorApplying(true)
+      try {
+        await setMcpProfile(action.profile)
+        toast({ kind: 'success', title: t('doctor.downgradeMcpDone', { profile: t(`cap.mcpProfile.${action.profile}`) }) })
+        void doctor.refresh()
+      } catch {
+        toast({ kind: 'error', title: t('cap.saveFailed') })
+      } finally {
+        setDoctorApplying(false)
+      }
+      return
+    }
     if (action.type === 'manage-mcp') {
       requestStoreView('mcp')
       openSettings('extensions')
@@ -905,7 +918,9 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       setDoctorApplying(false)
     }
   }
-  const doctorCause = diagnosis?.causes[0]?.simpleLabel
+  const doctorCause = diagnosis?.causes[0]
+  const doctorCopy = doctorCause?.simpleLabel
+  const showRedlineCopy = doctorCause?.kind === 'context_redline'
   // The banner promises a lighter continuation, so only the relay actions may back its button.
   const doctorAction = diagnosis?.actions.find((action) => action.type === 'relay-new-thread' || action.type === 'trim-tool-logs')
   const ctxHandoffSrc = srcP && isReady(srcP) ? srcP : driverP && isReady(driverP) ? driverP : null
@@ -1638,7 +1653,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                 )}
                 {contextCostly && thread && driverP && (
                   <div className="mb-2">
-                    <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] flex-wrap items-center gap-2.5 rounded-xl bg-surface px-4 py-2 text-[13px] text-ink shadow-[0_0_0_1px_var(--ring),0_8px_24px_rgba(0,0,0,0.08)]">
+                    <div className="pointer-events-auto mx-auto flex w-full max-w-[var(--chat-content-max-width)] items-center gap-2.5 rounded-xl border border-editor-hairline bg-surface px-4 py-2 text-[13px] text-ink">
                       <button
                         onClick={dismissCost}
                         className="-ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-black/[0.06] hover:text-ink dark:hover:bg-white/[0.08]"
@@ -1647,13 +1662,15 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                       >
                         <IconX size={14} />
                       </button>
-                      <span className="min-w-0 flex-1 text-ink-2 tabular-nums">
-                        {doctorCause ? t('doctor.banner', { cause: t(doctorCause.key, doctorCause.vars) })
-                          : developer ? t('wb.ctxCostly', { name: driverP.name, tokens: fmtTokens(contextStats.lastTokens) }) : t('mode.longNotice')}
+                      <span className="min-w-0 flex-1 truncate text-ink-2 tabular-nums">
+                        {doctorCopy ? (showRedlineCopy ? t(doctorCopy.key, doctorCopy.vars)
+                          : t('doctor.banner', { cause: t(doctorCopy.key, doctorCopy.vars) }))
+                          : t('wb.ctxCostly', { name: driverP.name, tokens: fmtTokens(contextStats.lastTokens) })}
                       </span>
                       <button className="h-7 shrink-0 whitespace-nowrap rounded-full bg-accent-solid px-3 font-medium text-white hover:bg-accent-solid-hover disabled:opacity-45"
                         disabled={doctorApplying} onClick={() => doctorAction ? void runDoctorAction(doctorAction) : void startCompact()}>
-                        {diagnosis ? t('doctor.continueLight') : t(getModeCopyKey(uiMode, 'compact'))}
+                        {showRedlineCopy ? t('doctor.relaySummary')
+                          : diagnosis ? t('doctor.continueLight') : t(getModeCopyKey(uiMode, 'compact'))}
                       </button>
                     </div>
                   </div>
@@ -4814,7 +4831,11 @@ function Composer({
               const pct = contextTokens > 0 && contextWindow > 0 ? Math.min(100, Math.round((contextTokens / contextWindow) * 100)) : 0
               const circumference = 2 * Math.PI * 5.5
               const dashOffset = circumference * (1 - pct / 100)
-              const ringColor = pct >= 85 ? 'text-danger' : pct >= 65 ? 'text-warn' : 'text-ink-2'
+              const health = doctor?.diagnosis?.health
+              const doctorColor = health === 'critical' ? 'text-danger' : health === 'warn' ? 'text-warn' : 'text-ink-2'
+              const ringColor = health && health !== 'healthy' ? doctorColor
+                : pct >= 85 ? 'text-danger' : pct >= 65 ? 'text-warn' : 'text-ink-2'
+              const shownContext = doctor?.diagnosis?.step.context ?? contextTokens
               const tooltip = busy
                 ? t('wb.compactBusy')
                 : canCompact
@@ -4834,8 +4855,8 @@ function Composer({
                   }}
                   disabled={!doctor && (!canCompact || compacting)}
                   aria-expanded={doctor ? doctorOpen : undefined}
-                  aria-label={t(doctor ? 'doctor.title' : 'wb.compactBtn')}
-                  className="flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-md px-1.5 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors enabled:hover:bg-black/[0.05] enabled:hover:text-ink disabled:cursor-not-allowed disabled:opacity-45 dark:enabled:hover:bg-white/[0.07]"
+                  aria-label={health ? `${t('doctor.title')} · ${t(`doctor.${health}`)}` : t(doctor ? 'doctor.title' : 'wb.compactBtn')}
+                  className={`flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-md px-1.5 text-[12px] font-medium whitespace-nowrap ${doctorColor} transition-colors enabled:hover:bg-black/[0.05] disabled:cursor-not-allowed disabled:opacity-45 dark:enabled:hover:bg-white/[0.07]`}
                   title={doctor ? t('doctor.title') : tooltip}
                 >
                   <svg width={14} height={14} viewBox="0 0 14 14" className="shrink-0 -rotate-90" aria-hidden="true">
@@ -4855,9 +4876,9 @@ function Composer({
                       />
                     )}
                   </svg>
-                  {contextTokens > 0 && <span className="text-ink-2 tabular-nums">{fmtTokens(contextTokens)}</span>}
-                  {doctor?.diagnosis && doctor.diagnosis.health !== 'healthy' && (
-                    <span aria-hidden="true" className={`size-1 shrink-0 rounded-full ${doctor.diagnosis.health === 'critical' ? 'bg-danger' : 'bg-warn'}`} />
+                  {shownContext > 0 && <span className="tabular-nums">{fmtTokens(shownContext)}</span>}
+                  {health && health !== 'healthy' && (
+                    <span aria-hidden="true" className="hidden size-1 shrink-0 rounded-full bg-current @min-[540px]:block" />
                   )}
                 </button>
                 {doctorOpen && doctor && (

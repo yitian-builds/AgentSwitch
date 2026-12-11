@@ -19,6 +19,14 @@ export type CapabilityOrigin = 'local-discovered' | 'agentswitch-managed' | 'pro
 
 export type CapabilityTransport = 'stdio' | 'http' | 'sse'
 
+export type McpProfile = 'minimal' | 'project' | 'all'
+export const MCP_PROFILES: readonly McpProfile[] = ['minimal', 'project', 'all']
+export const DEFAULT_MCP_PROFILE: McpProfile = 'project'
+
+export function isMcpProfile(value: unknown): value is McpProfile {
+  return value === 'minimal' || value === 'project' || value === 'all'
+}
+
 /** Full MCP launch config. Env and header values stay in the main process unless explicitly requested for editing. */
 export interface McpConfig {
   transport: CapabilityTransport
@@ -65,6 +73,8 @@ export interface CapabilityItem {
   readonlySource: boolean
   enabled: boolean
   pinned: boolean
+  /** Rule only: whether this CLI's global rule is opted in for cross-CLI injection. */
+  syncCrossCli?: boolean
   /** A managed copy overrides the discovered original (copy-on-write). */
   overridden?: boolean
   /** MCP: redacted launch summary (no env/header values). */
@@ -103,6 +113,10 @@ export interface CapabilityCatalog {
   project: string | null
   /** AgentSwitch library folder (display). */
   libraryDir: string
+  /** Global MCP injection tier: minimal / project (default) / all. */
+  mcpProfile: McpProfile
+  /** Whether discovered global CLI rules are synced across different engines (default false). */
+  syncCrossCliRules: boolean
   errors: number
   untranslatedCount: number
   hasTranslations: boolean
@@ -173,6 +187,8 @@ export type CapabilityMutation =
   | { op: 'hide'; id: string }
   | { op: 'unhide-all' }
   | { op: 'remove'; id: string }
+  | { op: 'set-mcp-profile'; profile: McpProfile }
+  | { op: 'set-rule-sync'; enabled: boolean; id?: string }
 
 /** Detail drawer payload: the readable file (skill / agent / rule) and MCP compatibility notes. */
 export interface CapabilityDetail {
@@ -321,6 +337,29 @@ export interface RuntimeMcpServer {
   config: McpConfig
   /** Paths it was discovered at (used to avoid double-loading natively loaded servers). */
   sourcePaths: string[]
+  /** User pinned this MCP server (always included in `project` tier). */
+  pinned?: boolean
+  /** Server is declared in the current project config (always included in `project` tier). */
+  project?: boolean
+  /** Server is installed/managed in AgentSwitch (always included in `project` tier). */
+  managed?: boolean
+  /** User explicitly enabled this server in AgentSwitch registry (always included in `project` tier). */
+  explicitlyEnabled?: boolean
+}
+
+/** Returns normalized names of MCP servers explicitly mentioned in a prompt/task string. */
+export function mentionedMcpNames(prompt: string, servers: readonly Pick<RuntimeMcpServer, 'name'>[]): Set<string> {
+  const hits = new Set<string>()
+  const text = prompt.trim()
+  if (!text || !servers.length) return hits
+  for (const server of servers) {
+    const norm = normalizeCapabilityName(server.name)
+    if (norm.length < 2) continue
+    const pattern = norm.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&').replace(/\\-/gu, '[-_]')
+    const re = new RegExp(`(?:^|[^A-Za-z0-9-]|__)${pattern}(?=$|[^A-Za-z0-9-]|__)`, 'iu')
+    if (re.test(text)) hits.add(norm)
+  }
+  return hits
 }
 
 export type McpRuntimeChannel =
@@ -349,15 +388,32 @@ export function engineMcpSupport(kind: ProfileKind, opts: { acp?: boolean; acpHt
   }
 }
 
+export interface NativeMcpMatch {
+  names?: ReadonlySet<string>
+  fingerprints?: ReadonlySet<string>
+}
+
 /** Splits the enabled set into what this engine can launch and what it safely skips. */
-export function partitionMcpForEngine(servers: RuntimeMcpServer[], support: EngineMcpSupport, nativeRoots: string[] = []) {
+export function partitionMcpForEngine(
+  servers: RuntimeMcpServer[],
+  support: EngineMcpSupport,
+  nativeRoots: string[] = [],
+  nativeMatch?: NativeMcpMatch
+) {
   const usable: RuntimeMcpServer[] = []
   const skipped: { server: RuntimeMcpServer; reason: 'transport' | 'native' | 'channel' }[] = []
   for (const server of servers) {
     if (support.channel === 'none') skipped.push({ server, reason: 'channel' })
     else if (!support.transports.includes(server.config.transport)) skipped.push({ server, reason: 'transport' })
-    // Additive channels: the CLI already loads servers from its own folder.
-    else if (support.channel === 'acp' && server.sourcePaths.some((path) => nativeRoots.some((root) => isInsidePath(path, root)))) {
+    // Additive channels: the CLI already loads servers from its own folder or native config.
+    else if (
+      support.channel === 'acp' &&
+      (
+        server.sourcePaths.some((path) => nativeRoots.some((root) => isInsidePath(path, root))) ||
+        nativeMatch?.names?.has(normalizeCapabilityName(server.name)) ||
+        nativeMatch?.fingerprints?.has(mcpFingerprint(server.config))
+      )
+    ) {
       skipped.push({ server, reason: 'native' })
     } else usable.push(server)
   }

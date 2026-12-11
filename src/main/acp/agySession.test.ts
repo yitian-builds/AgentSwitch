@@ -679,6 +679,53 @@ describe('agy ACP runs', () => {
     await expect(warm.done).resolves.toMatchObject({ ok: true })
   })
 
+  it('skips set_config_option on a subsequent warm turn for an unchanged legacy alias without thought_level', async () => {
+    const { run, cli } = await begin()
+    const firstPrompt = await sendPrompt(cli)
+    cli.send({ id: firstPrompt.id, result })
+    await run.done
+    cli.send(cli.update({ sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }] }] }))
+
+    const turn2 = runAgent({ ...spec, model: 'gemini-4-neon-medium', resume: sessionId }, emit, log)
+    const setModel = await cli.request('session/set_config_option')
+    expect(setModel.params).toEqual({ sessionId, configId: 'model', value: 'gemini-4-neon-medium' })
+    cli.send({ id: setModel.id, result: { configOptions: [{ id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }] }] } })
+    const p2 = await cli.request('session/prompt', 2)
+    cli.send({ id: p2.id, result })
+    await expect(turn2.done).resolves.toMatchObject({ ok: true })
+
+    const turn3 = runAgent({ ...spec, model: 'gemini-4-neon-medium', resume: sessionId }, emit, log)
+    const p3 = await cli.request('session/prompt', 3)
+    cli.send({ id: p3.id, result })
+    await expect(turn3.done).resolves.toMatchObject({ ok: true })
+    expect(cli.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(1)
+  })
+
+  it('normalizes legacy gemini-4-neon-medium when thought_level exists, preserves effort, and skips unchanged warm turns', async () => {
+    const modelOption = { id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }] }
+    const effortOption = { id: 'thought_level', category: 'thought_level', currentValue: 'high', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] }
+    const { run, cli } = await begin({ model: 'gemini-4-neon-medium', resume: sessionId })
+    const resume = await cli.request('session/resume')
+    cli.send({ id: resume.id, result: { configOptions: [modelOption, effortOption] } })
+    const setEffort = await cli.request('session/set_config_option')
+    expect(setEffort.params).toEqual({ sessionId, configId: 'thought_level', value: 'medium' })
+    cli.send({ id: setEffort.id, result: { configOptions: [modelOption, { ...effortOption, currentValue: 'medium' }] } })
+    const p1 = await cli.request('session/prompt')
+    cli.send({ id: p1.id, result })
+    await expect(run.done).resolves.toMatchObject({ ok: true, model: 'gemini-4-neon:medium' })
+
+    const warmLegacy = runAgent({ ...spec, model: 'gemini-4-neon-medium', resume: sessionId }, emit, log)
+    const p2 = await cli.request('session/prompt', 2)
+    cli.send({ id: p2.id, result })
+    await expect(warmLegacy.done).resolves.toMatchObject({ ok: true, model: 'gemini-4-neon:medium' })
+
+    const warmCanonical = runAgent({ ...spec, model: 'gemini-4-neon:medium', resume: sessionId }, emit, log)
+    const p3 = await cli.request('session/prompt', 3)
+    cli.send({ id: p3.id, result })
+    await expect(warmCanonical.done).resolves.toMatchObject({ ok: true, model: 'gemini-4-neon:medium' })
+    expect(cli.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(1)
+  })
+
   it('stops before a pending session is ready without writing prompt or cancel', async () => {
     const { run, cli } = await begin()
     const create = await cli.request('session/new')
