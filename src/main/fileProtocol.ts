@@ -1,20 +1,22 @@
 import { app, protocol } from 'electron'
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { createReadStream, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { extname, isAbsolute, join, parse, sep } from 'node:path'
+import { Readable } from 'node:stream'
 import { attachmentStoragePath, ensureAttachmentStorage } from './attachmentStorage'
 
 /**
- * `agentswitch-file://f/<base64url(absolute path)>` — read-only access to images inside
+ * `agentswitch-file://f/<base64url(absolute path)>` — read-only access to images and videos inside
  * project folders the user picked (or AgentSwitch workspaces). Every request is checked:
  *   GET only · realpath must stay inside an allowed root (no `..` / symlink escape) ·
- *   image extensions only · size cap · nosniff. SVG is served with a locked-down CSP
- *   (no script, no external loads) so markup inside it can't run or phone home.
+ *   media extensions only · size cap · nosniff · HTTP Range streaming for video.
+ *   SVG is served with a locked-down CSP (no script, no external loads).
  */
 
 export const FILE_SCHEME = 'agentswitch-file'
-const MAX_BYTES = 25 * 1024 * 1024
-const MIME: Record<string, string> = {
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024
+const MAX_VIDEO_BYTES = 500 * 1024 * 1024
+const IMAGE_MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
@@ -23,7 +25,15 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.bmp': 'image/bmp',
   '.ico': 'image/x-icon',
-  '.avif': 'image/avif'
+  '.avif': 'image/avif',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif'
+}
+const VIDEO_MIME: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.m4v': 'video/x-m4v',
+  '.webm': 'video/webm'
 }
 const SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'"
 
@@ -44,7 +54,9 @@ export function fileAccessSnapshot(): { roots: string[]; files: string[] } {
 
 /** Must run before app 'ready'. */
 export function registerFileScheme(): void {
-  protocol.registerSchemesAsPrivileged([{ scheme: FILE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true } }])
+  protocol.registerSchemesAsPrivileged([
+    { scheme: FILE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
+  ])
 }
 
 const inside = (p: string, root: string): boolean => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep)
@@ -117,7 +129,29 @@ export function allowRoot(dir: string): void {
   }
 }
 
-const reply = (status: number): Response => new Response(null, { status })
+const reply = (status: number, headers?: Record<string, string>): Response => new Response(null, { status, headers })
+
+function parseByteRange(rangeHeader: string, totalSize: number): { start: number; end: number } | 'invalid' {
+  const trimmed = rangeHeader.trim()
+  if (!trimmed.toLowerCase().startsWith('bytes=')) return 'invalid'
+  const firstSpec = trimmed.slice(6).split(',')[0]?.trim() ?? ''
+  const dashIdx = firstSpec.indexOf('-')
+  if (dashIdx < 0 || totalSize <= 0) return 'invalid'
+  const startStr = firstSpec.slice(0, dashIdx).trim()
+  const endStr = firstSpec.slice(dashIdx + 1).trim()
+  if (startStr === '' && endStr === '') return 'invalid'
+  if (startStr === '') {
+    const suffix = Number(endStr)
+    if (!Number.isInteger(suffix) || suffix <= 0) return 'invalid'
+    return { start: Math.max(0, totalSize - suffix), end: totalSize - 1 }
+  }
+  const start = Number(startStr)
+  if (!Number.isInteger(start) || start < 0 || start >= totalSize) return 'invalid'
+  if (endStr === '') return { start, end: totalSize - 1 }
+  const end = Number(endStr)
+  if (!Number.isInteger(end) || end < start) return 'invalid'
+  return { start, end: Math.min(end, totalSize - 1) }
+}
 
 export function handleFileProtocol(): void {
   try {
@@ -155,15 +189,42 @@ export function handleFileProtocol(): void {
     } catch {
       return reply(404)
     }
-    const mime = MIME[extname(real).toLowerCase()]
+    const ext = extname(real).toLowerCase()
+    const isVideo = ext in VIDEO_MIME
+    const mime = VIDEO_MIME[ext] ?? IMAGE_MIME[ext]
     if (!mime) return reply(415)
     if (!allowedReal(real)) return reply(403)
     try {
       const st = await stat(real)
       if (!st.isFile()) return reply(404)
-      if (st.size > MAX_BYTES) return reply(413)
-      const headers: Record<string, string> = { 'content-type': mime, 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' }
+      const maxBytes = isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES
+      if (st.size > maxBytes) return reply(413)
+      const headers: Record<string, string> = {
+        'content-type': mime,
+        'accept-ranges': 'bytes',
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'no-store'
+      }
       if (mime === 'image/svg+xml') headers['content-security-policy'] = SVG_CSP
+
+      const rangeHeader = req.headers.get('range')
+      if (rangeHeader) {
+        const parsed = parseByteRange(rangeHeader, st.size)
+        if (parsed === 'invalid') {
+          return reply(416, { 'content-range': `bytes */${st.size}` })
+        }
+        const chunkLen = parsed.end - parsed.start + 1
+        headers['content-range'] = `bytes ${parsed.start}-${parsed.end}/${st.size}`
+        headers['content-length'] = String(chunkLen)
+        const webStream = Readable.toWeb(createReadStream(real, { start: parsed.start, end: parsed.end })) as ReadableStream
+        return new Response(webStream, { status: 206, headers })
+      }
+
+      headers['content-length'] = String(st.size)
+      if (isVideo) {
+        const webStream = Readable.toWeb(createReadStream(real)) as ReadableStream
+        return new Response(webStream, { status: 200, headers })
+      }
       return new Response(await readFile(real), { headers })
     } catch {
       return reply(500)

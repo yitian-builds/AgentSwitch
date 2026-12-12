@@ -105,7 +105,10 @@ import {
 import { useStartThread } from '../state/threads'
 import { CacheColdBanner } from '../components/CacheColdBanner'
 import { InterruptedBanner, buildInterruptedResumePrompt, deriveInterruptedTurn } from '../components/InterruptedBanner'
-import { Markdown, MarkdownBase, OutputImage } from '../components/Markdown'
+import { Markdown, MarkdownBase, OutputImage, OutputVideo } from '../components/Markdown'
+import { MediaGalleryModal } from '../components/MediaGalleryModal'
+import { fileUrl, isVideoPath } from '../lib/fileUrl'
+import { collectThreadMedia, findMediaIndex, isAttachmentMedia, isAttachmentVideo, type MediaGalleryItem, type MediaTarget } from '../lib/mediaGallery'
 import { TurnNavigator } from '../components/TurnNavigator'
 import { IconAlert, IconArchive, IconBranch, IconArrowRight, IconArrowUp, IconAt, IconChat, IconCheck, IconChevronDown, IconClock, IconCompact, IconCopy, IconDiff, IconEdit, IconFile, IconFolder, IconFolderTree, IconLock, IconMaximize, IconMinimize, IconPlus, IconQuote, IconRefresh, IconSidebar, IconSparkle, IconStop, IconTerminal, IconUndo, IconX, Spinner } from '../components/icons'
 import { findModel, getModelList, loadModels, useModels, useModelsVersion } from '../state/models'
@@ -562,7 +565,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     if (msg.role === 'user') return msg.attachments.flatMap((a) => attachmentPaths(a, projectDir))
     if (msg.role !== 'assistant') return []
     const rawFiles = outputRefsForMessage(msg, projectDir, sourceProjectDir)
-      .filter((file) => !file.inlineOnly && !isOutputImage(file))
+      .filter((file) => !file.inlineOnly && !isOutputImage(file) && !isOutputVideo(file))
     return prepareOutputFilePills(rawFiles, projectDir)
       .slice(0, 12)
       .flatMap(({ file }) => resolveOutputFileCandidates(file, projectDir))
@@ -671,9 +674,32 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     return () => window.removeEventListener('keydown', onShortcutKey)
   }, [developer, codeEditor.setOpen, setEditorLayout])
   const fileExists = usePathsExist(filePaths, previewRevision)
+  const [galleryState, setGalleryState] = useState<{ items: MediaGalleryItem[]; index: number } | null>(null)
+  const threadMedia = useMemo(
+    () => collectThreadMedia(messages, { baseDir: thread?.workdir ?? projectDir, home: info?.realHome ?? null, projectDir, sourceProjectDir }),
+    [messages, thread?.workdir, projectDir, info?.realHome, sourceProjectDir]
+  )
+  const openMedia = useCallback((target: MediaTarget) => {
+    const idx = findMediaIndex(threadMedia, target)
+    if (idx >= 0) {
+      setGalleryState({ items: threadMedia, index: idx })
+      return
+    }
+    const fallbackSrc = target.src ?? (target.path ? fileUrl(target.path) : null)
+    if (!fallbackSrc) return
+    const fallbackItem: MediaGalleryItem = {
+      id: target.path ? `path:${target.path}` : `src:${fallbackSrc}`,
+      kind: target.kind ?? (isVideoPath(target.path ?? fallbackSrc) ? 'video' : 'image'),
+      name: target.name || 'media',
+      src: fallbackSrc,
+      path: target.path ?? null,
+      mimeType: target.mimeType ?? null
+    }
+    setGalleryState({ items: [fallbackItem], index: 0 })
+  }, [threadMedia])
   const markdownBase = useMemo(() => ({
-    baseDir: thread?.workdir ?? projectDir, home: info?.realHome ?? null, projectDir, sourceProjectDir, onRebindProject, onOpenEditorFile: openDocument, revision: previewRevision
-  }), [thread?.workdir, projectDir, info?.realHome, sourceProjectDir, onRebindProject, openDocument, previewRevision])
+    baseDir: thread?.workdir ?? projectDir, home: info?.realHome ?? null, projectDir, sourceProjectDir, onRebindProject, onOpenEditorFile: openDocument, onOpenMedia: openMedia, revision: previewRevision
+  }), [thread?.workdir, projectDir, info?.realHome, sourceProjectDir, onRebindProject, openDocument, openMedia, previewRevision])
   const checkpoints = useCheckpoints(thread?.id)
   const checkpointReplies = useMemo(() => {
     const turns = new Map(checkpoints.turns?.map(({ turnId, status }) => [turnId, status]))
@@ -1551,6 +1577,13 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
                     })
                   })()}
                 </MarkdownBase.Provider>
+                {galleryState && (
+                  <MediaGalleryModal
+                    items={galleryState.items}
+                    initialIndex={galleryState.index}
+                    onClose={() => setGalleryState(null)}
+                  />
+                )}
               </div>
             )}
           </div>
@@ -2629,12 +2662,28 @@ const UserBubble = memo(function UserBubble({
 }) {
   const [viewingId, setViewing] = useState<string | null>(null)
   const viewing = msg.attachments.find((a) => a.id === viewingId)
-  const { projectDir, onRebindProject, onOpenEditorFile, revision } = useContext(MarkdownBase)
+  const { projectDir, onRebindProject, onOpenEditorFile, onOpenMedia, revision } = useContext(MarkdownBase)
   const rebindFor = (a: Attachment) => (a.source === 'workspace-file' || !!a.relativePath) ? onRebindProject : undefined
   const openAttachmentRef = useRef<(a: Attachment) => void>(() => {})
   useLayoutEffect(() => {
     openAttachmentRef.current = (a: Attachment) => {
-      if (!a.isImage && onOpenEditorFile) {
+      const isMedia = isAttachmentMedia(a)
+      if (isMedia && onOpenMedia) {
+        const candidates = attachmentPaths(a, projectDir)
+        const target = candidates.find((p) => fileExists[p] !== false) ?? candidates[0] ?? a.path ?? a.fallbackPath ?? null
+        const src = target ? fileUrl(target) : a.thumb ?? null
+        if (src) {
+          onOpenMedia({
+            src,
+            path: target,
+            name: a.name,
+            kind: isAttachmentVideo(a) ? 'video' : 'image',
+            mimeType: a.mimeType ?? null
+          })
+          return
+        }
+      }
+      if (!isMedia && onOpenEditorFile) {
         const candidates = attachmentPaths(a, projectDir)
         const target = candidates.find((p) => fileExists[p] !== false) ?? candidates[0]
         if (target) {
@@ -2644,7 +2693,7 @@ const UserBubble = memo(function UserBubble({
       }
       setViewing(a.id)
     }
-  }, [fileExists, onOpenEditorFile, projectDir])
+  }, [fileExists, onOpenEditorFile, onOpenMedia, projectDir])
   const openAttachment = useCallback((a: Attachment) => openAttachmentRef.current(a), [])
   return (
     <div className="flex min-w-0 flex-col items-end gap-1.5 pl-6 @min-[640px]/chat-pane:pl-14 @min-[1040px]/chat-pane:pl-24">
@@ -3258,6 +3307,7 @@ export const AssistantBlock = memo(function AssistantBlock({
 })
 
 const isOutputImage = (file: OutputFileRef): boolean => isPreviewableImagePath(file.path) || isPreviewableImagePath(file.name)
+const isOutputVideo = (file: OutputFileRef): boolean => isVideoPath(file.path) || isVideoPath(file.name)
 
 /** Files the step produced that are not already rendered inline. */
 function Outputs({ msg, fileExists }: { msg: AssistantMessage; fileExists: PathExistence }) {
@@ -3267,15 +3317,23 @@ function Outputs({ msg, fileExists }: { msg: AssistantMessage; fileExists: PathE
   const inline = new Set(extractMarkdownImageTargets(msg.content).map((src) =>
     findMatchingOutputFile(src, baseDir, home, outputFiles, sourceProjectDir)))
   const images = outputFiles.filter((file) => !file.inlineOnly && isOutputImage(file) && !inline.has(file))
-  const rawFiles = outputFiles.filter((file) => !file.inlineOnly && !isOutputImage(file))
+  const videos = outputFiles.filter((file) => !file.inlineOnly && isOutputVideo(file))
+  const rawFiles = outputFiles.filter((file) => !file.inlineOnly && !isOutputImage(file) && !isOutputVideo(file))
   const pills = prepareOutputFilePills(rawFiles, projectDir)
-  if (!images.length && !pills.length) return null
+  if (!images.length && !videos.length && !pills.length) return null
   return (
     <div className="mt-3.5">
       {images.length > 0 && (
         <div className="md">
           {images.map((file) => (
             <OutputImage key={file.path} file={file} projectDir={projectDir} onRebindProject={onRebindProject} revision={revision} />
+          ))}
+        </div>
+      )}
+      {videos.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {videos.map((file) => (
+            <OutputVideo key={file.path} file={file} projectDir={projectDir} />
           ))}
         </div>
       )}

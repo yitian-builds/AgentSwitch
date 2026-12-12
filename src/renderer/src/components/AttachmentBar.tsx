@@ -1,9 +1,11 @@
 import type { Attachment } from '@shared/chat'
 import { resolveFileTypeMeta } from '../lib/fileTypeMeta'
+import { fileUrl } from '../lib/fileUrl'
+import { isAttachmentVideo } from '../lib/mediaGallery'
 import { t } from '../state/i18n'
 import { attachmentImages, attachmentPaths, MissingFile, useImageCandidate, type PathExistence } from './FilePreview'
 import { FileTypeIcon } from './FileTypeIcon'
-import { IconX, IconFolder } from './icons'
+import { IconX, IconFolder, IconPlay } from './icons'
 
 export function attachmentTitle(a: Attachment): string {
   return (a.source === 'workspace-file' ? a.relativePath : a.path) || a.fallbackPath || a.path || a.name
@@ -20,6 +22,8 @@ export function AttachmentIcon({
   revision?: number
   compact?: boolean
 }) {
+  const isVideo = isAttachmentVideo(a)
+  const videoPath = isVideo ? (attachmentPaths(a, projectDir)[0] ?? a.path ?? a.fallbackPath ?? null) : null
   const { candidate, imageKey, fail } = useImageCandidate(a.isImage ? attachmentImages(a, projectDir) : [], revision)
   if (candidate) {
     return (
@@ -31,6 +35,16 @@ export function AttachmentIcon({
         onError={fail}
         className={compact ? 'size-[18px] shrink-0 rounded-[4px] object-cover' : 'size-7 shrink-0 rounded-md object-cover'}
       />
+    )
+  }
+  if (videoPath) {
+    return (
+      <span className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden bg-[#111214] ${compact ? 'size-[18px] rounded-[4px]' : 'size-7 rounded-md'}`}>
+        <video src={fileUrl(videoPath)} preload="metadata" muted playsInline className="pointer-events-none h-full w-full object-cover" />
+        <span className="pointer-events-none absolute flex size-3 items-center justify-center rounded-full bg-[#111214]/85 text-white">
+          <IconPlay size={7} />
+        </span>
+      </span>
     )
   }
   if (a.isDirectory) {
@@ -55,6 +69,8 @@ function AttachmentPreviewCard({
 }) {
   const title = attachmentTitle(a)
   const meta = resolveFileTypeMeta(a.name, a.mimeType)
+  const isVideo = isAttachmentVideo(a)
+  const videoPath = isVideo ? (attachmentPaths(a, projectDir)[0] ?? a.path ?? a.fallbackPath ?? null) : null
   const { candidate, imageKey, fail } = useImageCandidate(a.isImage ? attachmentImages(a, projectDir) : [], revision)
   if (a.isDirectory) {
     return (
@@ -85,11 +101,18 @@ function AttachmentPreviewCard({
       <button type="button" onClick={() => onOpen(a)} className="flex h-full w-full flex-col text-left">
         <div
           className={`relative flex min-h-0 flex-1 w-full items-center justify-center overflow-hidden ${
-            candidate ? 'bg-black/[0.03] dark:bg-white/[0.04]' : 'bg-gradient-to-b from-black/[0.025] to-black/[0.06] dark:from-white/[0.03] dark:to-white/[0.07]'
+            candidate || videoPath ? 'bg-[#111214]' : 'bg-gradient-to-b from-black/[0.025] to-black/[0.06] dark:from-white/[0.03] dark:to-white/[0.07]'
           }`}
         >
           {candidate ? (
             <img key={imageKey} src={candidate.src} alt="" decoding="async" onError={fail} className="h-full w-full object-cover" />
+          ) : videoPath ? (
+            <>
+              <video src={fileUrl(videoPath)} preload="metadata" muted playsInline className="pointer-events-none h-full w-full object-cover" />
+              <span className="pointer-events-none absolute flex size-6 items-center justify-center rounded-full border border-white/20 bg-[#111214]/90 text-white">
+                <IconPlay size={11} />
+              </span>
+            </>
           ) : (
             <div className="flex flex-col items-center justify-center gap-1 select-none">
               <FileTypeIcon meta={meta} size={20} className="opacity-85" />

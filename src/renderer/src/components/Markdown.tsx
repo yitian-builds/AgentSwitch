@@ -8,11 +8,12 @@ import { createPortal } from 'react-dom'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { remarkBareUrlBoundary } from '../lib/remarkBareUrlBoundary'
-import { baseName, fileUrl, localPath, upgradeFileUrl } from '../lib/fileUrl'
+import { baseName, fileUrl, isMediaPath, isVideoPath, localPath, upgradeFileUrl } from '../lib/fileUrl'
+import type { MediaTarget } from '../lib/mediaGallery'
 import { getCachedHighlightPlugin, getCachedMathPlugins, hasCodeFence, hasMathDelimiter, loadHighlightPlugin, loadMathPlugins, type MarkdownPluginList } from '../lib/markdownPlugins'
 import { remarkSafeHtmlBreaks } from '../lib/markdownSafeBreaks'
 import { MissingFile, useImageCandidate, type ImageCandidate } from './FilePreview'
-import { IconCheck, IconCopy, IconFolder } from './icons'
+import { IconCheck, IconCopy, IconFolder, IconPlay } from './icons'
 import { useTheme } from '../state/theme'
 import { t } from '../state/i18n'
 
@@ -40,6 +41,7 @@ export const MarkdownBase = createContext<{
   outputFiles?: OutputFileRef[]
   onRebindProject?: () => void
   onOpenEditorFile?: (path: string) => void
+  onOpenMedia?: (target: MediaTarget) => void
   revision?: number
 }>({ baseDir: null, home: null })
 
@@ -157,6 +159,7 @@ export function ZoomImage({
   onRebindProject?: () => void
   revision?: number
 }) {
+  const { onOpenMedia } = useContext(MarkdownBase)
   const candidates: ImageCandidate[] = []
   if (src) candidates.push({ src, path })
   if (fallbackSrc && fallbackSrc !== src) candidates.push({ src: fallbackSrc, path: fallbackPath })
@@ -185,6 +188,7 @@ export function ZoomImage({
       <button type="button" className="md-figure text-left"
         onClick={(e) => {
           if ((e.metaKey || e.ctrlKey) && candidate.path) reveal()
+          else if (onOpenMedia) onOpenMedia({ src: candidate.src, path: candidate.path, name: caption || label, kind: 'image' })
           else setOpen(true)
         }}
         title={t('md.clickZoom')} aria-label={caption || t('md.clickZoom')}
@@ -236,10 +240,51 @@ export function OutputImage({ file, projectDir, alt, onRebindProject, revision }
     onRebindProject={file.source === 'workspace-file' ? onRebindProject : undefined} revision={revision} />
 }
 
+export function OutputVideo({ file, projectDir }: {
+  file: OutputFileRef
+  projectDir: string | null
+}) {
+  const { onOpenMedia } = useContext(MarkdownBase)
+  const [path] = resolveOutputFileCandidates(file, projectDir)
+  const targetPath = path ?? file.path ?? file.sourcePath
+  if (!targetPath) return null
+  const src = fileUrl(targetPath)
+  const label = file.name || baseName(targetPath)
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        if (e.metaKey || e.ctrlKey) void window.agentswitch.sys.showInFolder(targetPath)
+        else if (onOpenMedia) onOpenMedia({ src, path: targetPath, name: label, kind: 'video' })
+        else void window.agentswitch.sys.openPath(targetPath)
+      }}
+      title={`${label}\n${t('att.clickPreview')}`}
+      className="group relative my-2 inline-flex max-w-[340px] flex-col overflow-hidden rounded-xl border border-hairline bg-[#111214] text-left transition-colors hover:border-black/25 dark:hover:border-white/25"
+    >
+      <div className="relative flex aspect-video w-[280px] max-w-full items-center justify-center overflow-hidden bg-[#111214]">
+        <video
+          src={src}
+          preload="metadata"
+          muted
+          playsInline
+          className="pointer-events-none h-full w-full object-cover"
+        />
+        <span className="pointer-events-none absolute flex size-10 items-center justify-center rounded-full border border-white/20 bg-[#111214]/90 text-white transition-transform group-hover:scale-105">
+          <IconPlay size={16} />
+        </span>
+      </div>
+      <span className="flex h-7 w-full items-center gap-1.5 border-t border-white/10 bg-[#15171A] px-2.5 text-[11.5px] font-medium text-white/90">
+        <span className="rounded border border-white/15 bg-[#1B1D21] px-1 py-0.5 font-mono text-[9.5px] uppercase text-white/75">VIDEO</span>
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+      </span>
+    </button>
+  )
+}
+
 const components: Components = {
   pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
   a: function Link({ href, children }) {
-    const { baseDir, home } = useContext(MarkdownBase)
+    const { baseDir, home, onOpenMedia } = useContext(MarkdownBase)
     const local = href ? localPath(href, baseDir, home) : null
     return (
       <a
@@ -247,9 +292,16 @@ const components: Components = {
         onClick={(e) => {
           e.preventDefault()
           if (href && /^https?:\/\//.test(href)) void window.agentswitch.sys.openExternal(href)
-          else if (local) void window.agentswitch.sys.showInFolder(local)
+          else if (local && isMediaPath(local) && onOpenMedia) {
+            onOpenMedia({
+              src: fileUrl(local),
+              path: local,
+              name: baseName(local),
+              kind: isVideoPath(local) ? 'video' : 'image'
+            })
+          } else if (local) void window.agentswitch.sys.showInFolder(local)
         }}
-        title={local ? `${local}\n${t('common.showInFinder')}` : href}
+        title={local ? `${local}\n${isMediaPath(local) ? t('att.clickPreview') : t('common.showInFinder')}` : href}
       >
         {children}
       </a>

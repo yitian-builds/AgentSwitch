@@ -3,15 +3,16 @@ import { createPortal } from 'react-dom'
 import type { AttachmentText } from '@shared/types'
 import type { Attachment } from '../state/chat'
 import { useEscape } from '../lib/escStack'
+import { fileUrl } from '../lib/fileUrl'
 import { cycleDialogFocus, useDialogFocus } from '../lib/focusTrap'
+import { isAttachmentImage, isAttachmentMedia, isAttachmentVideo, type MediaGalleryItem } from '../lib/mediaGallery'
 import { MODAL_SIZE_CLASSES, modalSurface, overlayLayer } from '../lib/ui'
-import { attachmentImages, attachmentPaths, MissingFile, useImageCandidate } from './FilePreview'
+import { attachmentImages, attachmentPaths, MissingFile } from './FilePreview'
+import { MediaGalleryModal } from './MediaGalleryModal'
 import { t } from '../state/i18n'
 import { IconExternal, IconFile, IconFolder, IconX } from './icons'
 
 const fmtBytes = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`)
-
-const darkBtn = 'flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[13px] text-white/90 hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white'
 const lightBtn = 'flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] text-ink-2 hover:bg-black/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent'
 
 /**
@@ -28,56 +29,52 @@ type ViewProps = {
 }
 
 export function AttachmentViewer(props: ViewProps) {
+  if (isAttachmentMedia(props.a)) {
+    const isVideo = isAttachmentVideo(props.a)
+    let item: MediaGalleryItem | null = null
+    if (isVideo) {
+      const paths = attachmentPaths(props.a, props.projectDir)
+      const primaryPath = paths[0] ?? props.a.path ?? props.a.fallbackPath ?? null
+      if (primaryPath) {
+        item = {
+          id: `path:${primaryPath}`,
+          kind: 'video',
+          name: props.a.name,
+          src: fileUrl(primaryPath),
+          fallbackSrcs: paths.slice(1).map(fileUrl),
+          path: primaryPath,
+          mimeType: props.a.mimeType ?? null
+        }
+      }
+    } else if (isAttachmentImage(props.a)) {
+      const candidates = attachmentImages(props.a, props.projectDir)
+      const primary = candidates[0]
+      if (primary) {
+        item = {
+          id: primary.path ? `path:${primary.path}` : `src:${primary.src}`,
+          kind: 'image',
+          name: props.a.name,
+          src: primary.src,
+          fallbackSrcs: candidates.slice(1).map((c) => c.src),
+          path: primary.path ?? null,
+          mimeType: props.a.mimeType ?? null
+        }
+      }
+    }
+    if (item) {
+      return <MediaGalleryModal items={[item]} initialIndex={0} onClose={props.onClose} />
+    }
+  }
+  return <TextViewerPortal {...props} />
+}
+
+function TextViewerPortal(props: ViewProps) {
   useEscape(props.onClose)
-  return createPortal(props.a.isImage ? <ImageView {...props} /> : <TextView {...props} />, document.body)
+  return createPortal(<TextView {...props} />, document.body)
 }
 
 const open = (path: string) => void window.agentswitch.sys.openPath(path).catch(() => {})
 const reveal = (path: string) => void window.agentswitch.sys.showInFolder(path)
-
-function ImageView({ a, projectDir, onClose, onRebindProject, revision }: ViewProps) {
-  const { candidate, imageKey, fail } = useImageCandidate(attachmentImages(a, projectDir), revision)
-  const path = candidate?.path
-  const dialogRef = useRef<HTMLDivElement>(null)
-  useDialogFocus(dialogRef, true)
-  return (
-    <div
-      ref={dialogRef}
-      role="dialog"
-      aria-modal="true"
-      aria-label={a.name}
-      tabIndex={-1}
-      onKeyDown={cycleDialogFocus}
-      className={`fixed inset-0 ${overlayLayer.modalForeground} flex cursor-zoom-out flex-col items-center justify-center gap-3 bg-(--scrim) outline-none`}
-      onClick={onClose}
-    >
-      {candidate ? (
-        <img key={imageKey} src={candidate.src} alt={a.name} onError={fail}
-          className={`max-h-[78vh] max-w-[78vw] rounded-2xl shadow-[0_24px_80px_rgba(0,0,0,0.45)] ${path ? '' : 'min-w-[240px] blur-[0.3px]'}`} />
-      ) : (
-        <MissingFile name={a.name} relativePath={a.relativePath} path={a.path ?? a.fallbackPath}
-          skippedReason={a.skippedReason} onRebindProject={onRebindProject} />
-      )}
-      {candidate && (
-        <div className="flex items-center gap-3 rounded-full bg-(--overlay-pill) px-3 py-1 text-[14px] font-medium text-white/90" onClick={(e) => e.stopPropagation()}>
-          <span className="max-w-[40vw] truncate" title={path ?? a.path ?? a.name}>{a.name}</span>
-          {path ? (
-            <>
-              <button className={darkBtn} onClick={() => reveal(path)}>
-                <IconFolder size={14} /> {t('common.showInFinder')}
-              </button>
-              <button className={darkBtn} onClick={() => open(path)}>
-                <IconExternal size={14} /> {t('att.open')}
-              </button>
-            </>
-          ) : (
-            <span className="text-[12.5px] font-normal text-white/70">{t('att.missingThumb')}</span>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
 
 function TextView({ a, projectDir, onClose, onRebindProject, revision = 0 }: ViewProps) {
   const paths = attachmentPaths(a, projectDir)

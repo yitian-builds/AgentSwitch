@@ -35,5 +35,9 @@ export function localPath(src: string, baseDir: string | null, home: string | nu
   return baseDir ? join(baseDir, p) : null
 }
 
-export const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg)$/i
+export const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|heic|heif|avif|bmp)$/i
+export const VIDEO_RE = /\.(mp4|mov|m4v|webm)$/i
+export const isImagePath = (p?: string | null): boolean => !!p && IMAGE_RE.test(p.replace(/[?#].*$/, ''))
+export const isVideoPath = (p?: string | null): boolean => !!p && VIDEO_RE.test(p.replace(/[?#].*$/, ''))
+export const isMediaPath = (p?: string | null): boolean => isImagePath(p) || isVideoPath(p)
 export const baseName = (p: string): string => p.split('/').filter(Boolean).pop() ?? p
