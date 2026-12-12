@@ -205,3 +205,100 @@ export function findMediaIndex(items: readonly MediaGalleryItem[], target: Media
   }
   return -1
 }
+
+export const MEDIA_MIN_ZOOM = 1
+export const MEDIA_MAX_ZOOM = 5
+export const MEDIA_DOUBLE_CLICK_ZOOM = 2.5
+export const MEDIA_PAGE_GAP_PX = 24
+
+export function clampMediaZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return MEDIA_MIN_ZOOM
+  const clamped = Math.min(MEDIA_MAX_ZOOM, Math.max(MEDIA_MIN_ZOOM, zoom))
+  return Math.round(clamped * 1000) / 1000
+}
+
+export function clampPanOffset(
+  pan: { x: number; y: number },
+  scale: number,
+  viewport: { width: number; height: number },
+  content: { width: number; height: number }
+): { x: number; y: number } {
+  if (scale <= 1.005 || viewport.width <= 0 || viewport.height <= 0 || content.width <= 0 || content.height <= 0) {
+    return { x: 0, y: 0 }
+  }
+  const maxX = Math.max(0, (content.width * scale - viewport.width) / 2)
+  const maxY = Math.max(0, (content.height * scale - viewport.height) / 2)
+  return {
+    x: Math.min(maxX, Math.max(-maxX, pan.x)),
+    y: Math.min(maxY, Math.max(-maxY, pan.y))
+  }
+}
+
+/**
+ * Computes the next zoom and pan so the point at `anchorOffsetFromCenter` (relative to the stage center)
+ * remains visually fixed under the pointer. Assumes CSS `transform: translate3d(pan.x, pan.y, 0) scale(zoom)`
+ * with `transform-origin: center center`.
+ */
+export function computeAnchorZoom(params: {
+  currentZoom: number
+  nextZoom: number
+  currentPan: { x: number; y: number }
+  anchorOffsetFromCenter: { x: number; y: number }
+  viewport: { width: number; height: number }
+  content: { width: number; height: number }
+}): { zoom: number; pan: { x: number; y: number } } {
+  const safeCurrent = Math.max(MEDIA_MIN_ZOOM, params.currentZoom || MEDIA_MIN_ZOOM)
+  const zoom = clampMediaZoom(params.nextZoom)
+  if (zoom <= 1.005) {
+    return { zoom: MEDIA_MIN_ZOOM, pan: { x: 0, y: 0 } }
+  }
+  const ratio = zoom / safeCurrent
+  const rawPan = {
+    x: params.anchorOffsetFromCenter.x - (params.anchorOffsetFromCenter.x - params.currentPan.x) * ratio,
+    y: params.anchorOffsetFromCenter.y - (params.anchorOffsetFromCenter.y - params.currentPan.y) * ratio
+  }
+  return {
+    zoom,
+    pan: clampPanOffset(rawPan, zoom, params.viewport, params.content)
+  }
+}
+
+export function computeFilmstripCenterScrollLeft(
+  thumbOffsetLeft: number,
+  thumbWidth: number,
+  containerClientWidth: number,
+  containerScrollWidth: number
+): number {
+  if (containerClientWidth <= 0 || containerScrollWidth <= 0) return 0
+  const maxScroll = Math.max(0, containerScrollWidth - containerClientWidth)
+  const raw = thumbOffsetLeft - (containerClientWidth - thumbWidth) / 2
+  return Math.min(maxScroll, Math.max(0, raw))
+}
+
+export function resolveFilmstripScrubIndex(
+  pointerX: number,
+  thumbBounds: ReadonlyArray<{ left: number; right: number }>
+): number {
+  if (!thumbBounds.length) return -1
+  let bestIndex = 0
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (let i = 0; i < thumbBounds.length; i += 1) {
+    const { left, right } = thumbBounds[i]
+    if (pointerX >= left && pointerX <= right) return i
+    const center = (left + right) / 2
+    const dist = Math.abs(pointerX - center)
+    if (dist < bestDistance) {
+      bestDistance = dist
+      bestIndex = i
+    }
+  }
+  return bestIndex
+}
+
+export function applyRubberBandOffset(offset: number, maxRange: number): number {
+  if (maxRange <= 0) return 0
+  const sign = offset < 0 ? -1 : 1
+  const abs = Math.abs(offset)
+  const damped = (abs * maxRange * 0.55) / (abs + maxRange * 0.55)
+  return sign * damped
+}
