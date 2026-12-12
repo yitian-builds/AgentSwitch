@@ -119,7 +119,7 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
   const slideTransitionRef = useRef<{ targetIndex: number; timer: number | null } | null>(null)
   const slideRafRef = useRef<number | null>(null)
   const suppressThumbClickRef = useRef(false)
-  const filmstripScrubRef = useRef<{ active: boolean; pointerId: number; startX: number; moved: boolean } | null>(null)
+  const filmstripScrubRef = useRef<{ active: boolean; pointerId: number; startX: number; moved: boolean; captured: boolean } | null>(null)
 
   thumbRefs.current.length = items.length
 
@@ -663,13 +663,15 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
 
   const handleFilmstripPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
-    e.currentTarget.setPointerCapture(e.pointerId)
+    // Defer setPointerCapture until actual horizontal drag (>= 4px) so normal clicks
+    // are NOT retargeted away from child thumbnail <button> elements.
     suppressThumbClickRef.current = false
     filmstripScrubRef.current = {
       active: true,
       pointerId: e.pointerId,
       startX: e.clientX,
-      moved: false
+      moved: false,
+      captured: false
     }
   }, [])
 
@@ -677,8 +679,19 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
     (e: React.PointerEvent<HTMLDivElement>) => {
       const scrub = filmstripScrubRef.current
       if (!scrub?.active) return
+      if ((e.buttons & 1) === 0) {
+        filmstripScrubRef.current = null
+        setScrubbingFilmstrip(false)
+        return
+      }
       if (!scrub.moved && Math.abs(e.clientX - scrub.startX) >= 4) {
         scrub.moved = true
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId)
+          scrub.captured = true
+        } catch {
+          /* ignore */
+        }
         setScrubbingFilmstrip(true)
       }
       if (scrub.moved) {
@@ -691,10 +704,12 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
   const handleFilmstripPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     const scrub = filmstripScrubRef.current
     if (!scrub) return
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId)
-    } catch {
-      /* ignore */
+    if (scrub.captured) {
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+      } catch {
+        /* ignore */
+      }
     }
     suppressThumbClickRef.current = scrub.moved
     filmstripScrubRef.current = null
