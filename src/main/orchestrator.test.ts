@@ -749,12 +749,35 @@ describe('dispatch hard ceiling', () => {
       const kill = vi.fn()
       kills.push(kill)
       if (call === 1) emit({ t: 'text', delta: '```agentswitch:dispatch\n{"account":"b","task":"Audit","access":"read"}\n```' })
-      if (call === 2) emit({ t: 'usage', usage: { context: 121_000 } })
+      if (call === 2) emit({ t: 'usage', usage: { context: 181_000 } })
       return { done: Promise.resolve(call === 2 ? { ok: false, stopped: true, error: null } : { ok: true }), kill }
     })
     await start({ ...request([]), text: 'Delegate', participants: ['a', 'b'] })
     expect(kills[1]).toHaveBeenCalled()
-    expect((runAgent.mock.calls[2][0] as RunSpec).prompt).toContain('上下文达到 121k（上限 120k）')
+    expect((runAgent.mock.calls[2][0] as RunSpec).prompt).toContain('上下文达到 181k（上限 180k）')
+  })
+
+  it('does not cap a codex dispatch subtask when cumulative input + cacheRead exceeds ceiling but single-request context is low', async () => {
+    getConfig.mockImplementation((id: string) => ({ id, kind: 'codex', name: id, defaultModel: 'small' }))
+    const kills: ReturnType<typeof vi.fn>[] = []
+    runAgent.mockImplementation((_spec: RunSpec, emit: (event: AgentEvent) => void) => {
+      const call = runAgent.mock.calls.length
+      const kill = vi.fn()
+      kills.push(kill)
+      if (call === 1) emit({ t: 'text', delta: '```agentswitch:dispatch\n{"account":"b","task":"Audit","access":"read"}\n```' })
+      if (call === 2) {
+        emit({ t: 'request_usage', model: 'small', usage: { input: 53_000, cacheRead: 350_000, output: 1_500 }, startedAt: 1, endedAt: 2, firstTokenAt: null, streaming: false })
+        emit({ t: 'usage', usage: { input: 53_000, cacheRead: 350_000, output: 1_500 } })
+        emit({ t: 'usage', usage: { context: 62_000, contextWindow: 258_400 } })
+        emit({ t: 'text', delta: 'audit complete' })
+      }
+      return { done: Promise.resolve({ ok: true }), kill }
+    })
+    await start({ ...request([]), text: 'Delegate', participants: ['a', 'b'] })
+    expect(kills[1]).not.toHaveBeenCalled()
+    const summaryPrompt = (runAgent.mock.calls[2][0] as RunSpec).prompt
+    expect(summaryPrompt).toContain('audit complete')
+    expect(summaryPrompt).not.toContain('触顶中止')
   })
 
   it('marks capped parallel worktree changes unverified, avoids auto-merge, and reports cap reason and files to summary', async () => {

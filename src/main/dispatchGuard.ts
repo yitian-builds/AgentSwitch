@@ -6,8 +6,8 @@ import type { AgentEvent, DispatchAccess } from '../shared/types'
  * handed back to the summary as "capped", with what it already changed.
  */
 export const DISPATCH_LIMITS: Record<DispatchAccess, { tools: number; context: number }> = {
-  read: { tools: 35, context: 120_000 },
-  write: { tools: 60, context: 150_000 }
+  read: { tools: 35, context: 180_000 },
+  write: { tools: 60, context: 200_000 }
 }
 
 export interface DispatchCap {
@@ -38,14 +38,13 @@ export class DispatchGuard {
       if (this.tools >= this.limits.tools) return this.cap('tools', this.limits.tools)
       return null
     }
-    let ctx = 0
-    if (event.t === 'usage') ctx = event.usage.context ?? 0
-    else if (event.t === 'request_usage') {
-      const u = event.usage
-      ctx = u.context ?? (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0)
+    if (event.t === 'usage' || event.t === 'request_usage') {
+      const ctx = event.usage.context ?? 0
+      if (ctx > 0) {
+        this.context = ctx
+        if (ctx >= this.limits.context) return this.cap('context', this.limits.context)
+      }
     }
-    if (ctx > this.context) this.context = ctx
-    if (ctx >= this.limits.context) return this.cap('context', this.limits.context)
     return null
   }
 

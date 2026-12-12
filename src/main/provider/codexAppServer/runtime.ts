@@ -319,10 +319,16 @@ export function runCodexAppServer(spec: RunSpec, emit: Emit, onLog: Log): RunHan
           const last = totals(usage.last)
           turnTotals = turnTotals ? addTotals(turnTotals, last) : last
           const ctx = last.input_tokens + last.output_tokens
-          if (ctx > 0) context = { context: ctx, window: Number(usage.modelContextWindow) || undefined }
+          const window = Number(usage.modelContextWindow) || undefined
+          if (ctx > 0) context = { context: ctx, window }
           const endedAt = Date.now()
           requests++
-          wrapped({ t: 'request_usage', model, usage: codexTurnUsage(last, null), startedAt: lastRequestEnd, endedAt, firstTokenAt: null, streaming: true, turnIndex: requests, rawUsage: usage.last })
+          const reqUsage = codexTurnUsage(last, null)
+          if (ctx > 0) {
+            reqUsage.context = ctx
+            if (window) reqUsage.contextWindow = window
+          }
+          wrapped({ t: 'request_usage', model, usage: reqUsage, startedAt: lastRequestEnd, endedAt, firstTokenAt: null, streaming: true, turnIndex: requests, rawUsage: usage.last })
           lastRequestEnd = endedAt
           return
         }

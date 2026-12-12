@@ -423,4 +423,42 @@ describe('codex app-server runtime', () => {
       }
     })
   })
+
+  it('reports single-request last_token_usage as usage.context without tripping DispatchGuard on high cumulative totals', async () => {
+    const { DISPATCH_LIMITS, DispatchGuard } = await import('../../dispatchGuard')
+    const fake = fakeServer()
+    stubs.acquire.mockResolvedValue({ server: fake.server, release: stubs.release })
+    const events: AgentEvent[] = []
+    const guard = new DispatchGuard(DISPATCH_LIMITS.read)
+    const run = runCodexAppServer(spec({ readOnly: true }), (e) => {
+      events.push(e)
+      guard.observe(e)
+    }, vi.fn())
+    await flush()
+
+    // 7 tool-call requests accumulating 403k total input+cacheRead while single-request context stays <= 62k
+    const calls = [
+      { inputTokens: 50_000, cachedInputTokens: 42_000, outputTokens: 800 },
+      { inputTokens: 55_000, cachedInputTokens: 48_000, outputTokens: 900 },
+      { inputTokens: 58_000, cachedInputTokens: 50_000, outputTokens: 900 },
+      { inputTokens: 60_000, cachedInputTokens: 52_000, outputTokens: 1_000 },
+      { inputTokens: 60_000, cachedInputTokens: 53_000, outputTokens: 1_000 },
+      { inputTokens: 60_000, cachedInputTokens: 53_000, outputTokens: 1_000 },
+      { inputTokens: 60_000, cachedInputTokens: 52_000, outputTokens: 2_000 }
+    ]
+    for (const last of calls) {
+      fake.notify('thread/tokenUsage/updated', { tokenUsage: { last, modelContextWindow: 258_400 } })
+    }
+    fake.notify('turn/completed', { turn: { id: 'turn-1', status: 'completed', error: null } })
+    await expect(run.done).resolves.toMatchObject({ ok: true })
+
+    const reqUsages = events.filter((e): e is Extract<AgentEvent, { t: 'request_usage' }> => e.t === 'request_usage')
+    expect(reqUsages).toHaveLength(7)
+    expect(reqUsages.at(-1)?.usage.context).toBe(62_000)
+    expect(reqUsages.at(-1)?.usage.contextWindow).toBe(258_400)
+    expect(events).toContainEqual({ t: 'usage', usage: { input: 53_000, output: 7_600, cacheRead: 350_000, cacheWrite: undefined, reasoning: 0 } })
+    expect(events).toContainEqual({ t: 'usage', usage: { context: 62_000, contextWindow: 258_400 } })
+    expect(guard.context).toBe(62_000)
+    expect(guard.trip).toBeNull()
+  })
 })
