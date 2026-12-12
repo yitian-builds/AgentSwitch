@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('../state/i18n', () => ({ t: (key: string) => key }))
 import {
   MEDIA_DOUBLE_CLICK_ZOOM,
   MEDIA_MAX_ZOOM,
