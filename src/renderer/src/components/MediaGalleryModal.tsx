@@ -33,7 +33,9 @@ import {
 const ZOOM_STEP = 0.35
 const IDLE_ARROW_MS = 2200
 const SWIPE_COMMIT_PX = 68
-const SWIPE_COOLDOWN_MS = 360
+const SWIPE_COOLDOWN_MS = 420
+const SLIDE_DURATION_MS = 260
+const SLIDE_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
 
 const fmtBytes = (n: number) =>
   n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`
@@ -88,6 +90,7 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
   const [arrowsIdle, setArrowsIdle] = useState(false)
   const [swipeOffsetX, setSwipeOffsetX] = useState(0)
   const [swipeAnimating, setSwipeAnimating] = useState(false)
+  const [slideOverride, setSlideOverride] = useState<{ direction: 'prev' | 'next'; item: MediaGalleryItem } | null>(null)
   const [scrubbingFilmstrip, setScrubbingFilmstrip] = useState(false)
 
   const dialogRef = useRef<HTMLDivElement>(null)
@@ -113,6 +116,9 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
   const swipeAccumRef = useRef(0)
   const swipeResetTimerRef = useRef<number | null>(null)
   const swipeCooldownUntilRef = useRef(0)
+  const slideTransitionRef = useRef<{ targetIndex: number; timer: number | null } | null>(null)
+  const slideRafRef = useRef<number | null>(null)
+  const suppressThumbClickRef = useRef(false)
   const filmstripScrubRef = useRef<{ active: boolean; pointerId: number; startX: number; moved: boolean } | null>(null)
 
   thumbRefs.current.length = items.length
@@ -121,6 +127,17 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
   useDialogFocus(dialogRef, true)
 
   useEffect(() => {
+    if (slideTransitionRef.current?.timer != null) {
+      window.clearTimeout(slideTransitionRef.current.timer)
+    }
+    if (slideRafRef.current !== null) {
+      window.cancelAnimationFrame(slideRafRef.current)
+      slideRafRef.current = null
+    }
+    slideTransitionRef.current = null
+    setSlideOverride(null)
+    setSwipeAnimating(false)
+    setSwipeOffsetX(0)
     setIndex(safeInitial)
   }, [safeInitial, items])
 
@@ -164,8 +181,10 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
     setDimensions(null)
     setCopied(false)
     setCandidateIdx(0)
-    setSwipeOffsetX(0)
-    setSwipeAnimating(false)
+    if (slideTransitionRef.current === null) {
+      setSwipeOffsetX(0)
+      setSwipeAnimating(false)
+    }
     swipeAccumRef.current = 0
   }, [index, current?.id])
 
@@ -191,6 +210,8 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
       if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current)
       if (singleClickTimerRef.current !== null) window.clearTimeout(singleClickTimerRef.current)
       if (swipeResetTimerRef.current !== null) window.clearTimeout(swipeResetTimerRef.current)
+      if (slideTransitionRef.current?.timer != null) window.clearTimeout(slideTransitionRef.current.timer)
+      if (slideRafRef.current !== null) window.cancelAnimationFrame(slideRafRef.current)
     }
   }, [])
 
@@ -225,25 +246,110 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
     )
   }, [index, items, scrubbingFilmstrip])
 
-  const goPrev = useCallback(() => {
-    if (items.length <= 1) return
-    if (videoRef.current && !videoRef.current.paused) videoRef.current.pause()
-    setIndex((i) => (i > 0 ? i - 1 : items.length - 1))
-  }, [items.length])
+  const cancelSlideTimers = useCallback(() => {
+    if (slideTransitionRef.current?.timer != null) {
+      window.clearTimeout(slideTransitionRef.current.timer)
+    }
+    if (slideRafRef.current !== null) {
+      window.cancelAnimationFrame(slideRafRef.current)
+      slideRafRef.current = null
+    }
+  }, [])
 
-  const goNext = useCallback(() => {
-    if (items.length <= 1) return
-    if (videoRef.current && !videoRef.current.paused) videoRef.current.pause()
-    setIndex((i) => (i < items.length - 1 ? i + 1 : 0))
-  }, [items.length])
+  const commitSlideTransition = useCallback(() => {
+    const active = slideTransitionRef.current
+    if (!active) return
+    if (active.timer !== null) window.clearTimeout(active.timer)
+    slideTransitionRef.current = null
+    setSwipeAnimating(false)
+    setSwipeOffsetX(0)
+    setSlideOverride(null)
+    setIndex(active.targetIndex)
+  }, [])
 
-  const selectIndex = useCallback(
+  const selectIndexImmediate = useCallback(
     (next: number) => {
-      if (next === indexRef.current || next < 0 || next >= items.length) return
+      if (next < 0 || next >= items.length) return
+      cancelSlideTimers()
+      slideTransitionRef.current = null
+      setSwipeAnimating(false)
+      setSwipeOffsetX(0)
+      setSlideOverride(null)
+      if (next === indexRef.current) return
       if (videoRef.current && !videoRef.current.paused) videoRef.current.pause()
       setIndex(next)
     },
-    [items.length]
+    [cancelSlideTimers, items.length]
+  )
+
+  const animateToIndex = useCallback(
+    (targetIndex: number, direction: 'prev' | 'next', opts?: { fromCurrentSwipe?: boolean }) => {
+      if (items.length <= 1 || targetIndex < 0 || targetIndex >= items.length) return
+      const currentIdx = slideTransitionRef.current ? slideTransitionRef.current.targetIndex : indexRef.current
+      if (targetIndex === currentIdx) return
+      if (videoRef.current && !videoRef.current.paused) videoRef.current.pause()
+      if (swipeResetTimerRef.current !== null) {
+        window.clearTimeout(swipeResetTimerRef.current)
+        swipeResetTimerRef.current = null
+      }
+
+      const launchSlide = () => {
+        const targetItem = items[targetIndex]
+        if (!targetItem) return
+        const stride = (stageRef.current?.clientWidth || window.innerWidth) + MEDIA_PAGE_GAP_PX
+        const targetOffset = direction === 'next' ? -stride : stride
+        setSlideOverride({ direction, item: targetItem })
+        setSwipeAnimating(true)
+        setSwipeOffsetX(targetOffset)
+        const timer = window.setTimeout(() => {
+          commitSlideTransition()
+        }, SLIDE_DURATION_MS + 40)
+        slideTransitionRef.current = { targetIndex, timer }
+      }
+
+      // If another slide is already mid-flight, snap-commit it first and start the next slide on the next frame
+      if (slideTransitionRef.current) {
+        commitSlideTransition()
+        if (slideRafRef.current !== null) window.cancelAnimationFrame(slideRafRef.current)
+        slideRafRef.current = window.requestAnimationFrame(() => {
+          slideRafRef.current = null
+          launchSlide()
+        })
+        return
+      }
+
+      if (opts?.fromCurrentSwipe) {
+        launchSlide()
+        return
+      }
+
+      // Starting from rest (translate3d(0px, 0, 0)): ensure neighbor slot is ready and trigger GPU slide
+      launchSlide()
+    },
+    [commitSlideTransition, items]
+  )
+
+  const goPrev = useCallback(() => {
+    if (items.length <= 1) return
+    const base = slideTransitionRef.current ? slideTransitionRef.current.targetIndex : indexRef.current
+    const target = base > 0 ? base - 1 : items.length - 1
+    animateToIndex(target, 'prev')
+  }, [animateToIndex, items.length])
+
+  const goNext = useCallback(() => {
+    if (items.length <= 1) return
+    const base = slideTransitionRef.current ? slideTransitionRef.current.targetIndex : indexRef.current
+    const target = base < items.length - 1 ? base + 1 : 0
+    animateToIndex(target, 'next')
+  }, [animateToIndex, items.length])
+
+  const selectIndex = useCallback(
+    (next: number) => {
+      const base = slideTransitionRef.current ? slideTransitionRef.current.targetIndex : indexRef.current
+      if (next === base || next < 0 || next >= items.length) return
+      animateToIndex(next, next > base ? 'next' : 'prev')
+    },
+    [animateToIndex, items.length]
   )
 
   const resetZoom = useCallback(() => {
@@ -396,7 +502,7 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
       if (items.length > 1 && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15 && Math.abs(e.deltaX) > 1) {
         e.preventDefault()
         const now = Date.now()
-        if (now < swipeCooldownUntilRef.current) return
+        if (slideTransitionRef.current !== null || now < swipeCooldownUntilRef.current) return
 
         const nextAccum = swipeAccumRef.current - e.deltaX
         swipeAccumRef.current = nextAccum
@@ -416,12 +522,10 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
         if (!atLeadingEdge && !atTrailingEdge && Math.abs(nextAccum) >= SWIPE_COMMIT_PX) {
           swipeCooldownUntilRef.current = now + SWIPE_COOLDOWN_MS
           swipeAccumRef.current = 0
-          setSwipeAnimating(false)
-          setSwipeOffsetX(0)
           if (nextAccum < 0) {
-            selectIndex(indexRef.current + 1)
+            animateToIndex(indexRef.current + 1, 'next', { fromCurrentSwipe: true })
           } else {
-            selectIndex(indexRef.current - 1)
+            animateToIndex(indexRef.current - 1, 'prev', { fromCurrentSwipe: true })
           }
           return
         }
@@ -436,7 +540,7 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
 
     stage.addEventListener('wheel', onWheel, { passive: false })
     return () => stage.removeEventListener('wheel', onWheel)
-  }, [applyAnchorZoom, current?.kind, items.length, measureStageAndContent, selectIndex])
+  }, [animateToIndex, applyAnchorZoom, current?.kind, items.length, measureStageAndContent])
 
   // Image zoomed pointer pan
   const handleStagePointerDown = useCallback(
@@ -551,15 +655,16 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
       })
       const targetIdx = resolveFilmstripScrubIndex(clientX, bounds)
       if (targetIdx >= 0 && targetIdx !== indexRef.current) {
-        selectIndex(targetIdx)
+        selectIndexImmediate(targetIdx)
       }
     },
-    [selectIndex]
+    [selectIndexImmediate]
   )
 
   const handleFilmstripPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
     e.currentTarget.setPointerCapture(e.pointerId)
+    suppressThumbClickRef.current = false
     filmstripScrubRef.current = {
       active: true,
       pointerId: e.pointerId,
@@ -591,6 +696,7 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
     } catch {
       /* ignore */
     }
+    suppressThumbClickRef.current = scrub.moved
     filmstripScrubRef.current = null
     setScrubbingFilmstrip(false)
   }, [])
@@ -628,6 +734,8 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
   const stageMaxSizeClass = chromeHidden
     ? 'max-h-[100vh] max-w-[100vw]'
     : 'max-h-[calc(100vh-148px)] max-w-[calc(100vw-112px)]'
+  const leftSlotItem = slideOverride?.direction === 'prev' ? slideOverride.item : prevItem
+  const rightSlotItem = slideOverride?.direction === 'next' ? slideOverride.item : nextItem
 
   return createPortal(
     <div
@@ -651,34 +759,43 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
         onPointerCancel={handleStagePointerUp}
         onClick={handleStageBackgroundClick}
       >
-        {/* Paged Track with 24px pure-black inter-page gap during horizontal swipe */}
+        {/* Paged Track with 24px pure-black inter-page gap across arrow/key/click/swipe paging */}
         <div
           className="relative flex h-full w-full items-center justify-center"
+          onTransitionEnd={(e) => {
+            if (e.target === e.currentTarget && e.propertyName === 'transform' && slideTransitionRef.current) {
+              commitSlideTransition()
+            }
+          }}
           style={{
-            transform: swipeOffsetX !== 0 ? `translate3d(${swipeOffsetX}px, 0, 0)` : undefined,
-            transition: swipeAnimating ? 'transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)' : 'none'
+            transform: `translate3d(${swipeOffsetX}px, 0, 0)`,
+            willChange: 'transform',
+            transition: swipeAnimating ? `transform ${SLIDE_DURATION_MS}ms ${SLIDE_EASING}` : 'none'
           }}
         >
-          {/* Previous neighbor preview (only rendered while swiping right) */}
-          {swipeOffsetX > 0 && prevItem && (
+          {/* Previous neighbor slot (kept mounted offscreen for zero-flash slide transitions) */}
+          {leftSlotItem && (
             <div
+              aria-hidden="true"
               className="pointer-events-none absolute inset-0 flex items-center justify-center"
               style={{ transform: `translate3d(calc(-100% - ${MEDIA_PAGE_GAP_PX}px), 0, 0)` }}
             >
-              {prevItem.kind === 'image' ? (
+              {leftSlotItem.kind === 'image' ? (
                 <img
-                  src={prevItem.src}
+                  key={leftSlotItem.id}
+                  src={leftSlotItem.src}
                   alt=""
                   draggable={false}
                   className={`${stageMaxSizeClass} object-contain`}
                 />
               ) : (
                 <video
-                  src={prevItem.src}
+                  key={leftSlotItem.id}
+                  src={leftSlotItem.src}
                   preload="metadata"
                   muted
                   playsInline
-                  className={`${stageMaxSizeClass} bg-black object-contain`}
+                  className={`${stageMaxSizeClass} rounded-md border border-white/10 bg-black object-contain`}
                 />
               )}
             </div>
@@ -737,26 +854,29 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
             </div>
           )}
 
-          {/* Next neighbor preview (only rendered while swiping left) */}
-          {swipeOffsetX < 0 && nextItem && (
+          {/* Next neighbor slot (kept mounted offscreen for zero-flash slide transitions) */}
+          {rightSlotItem && (
             <div
+              aria-hidden="true"
               className="pointer-events-none absolute inset-0 flex items-center justify-center"
               style={{ transform: `translate3d(calc(100% + ${MEDIA_PAGE_GAP_PX}px), 0, 0)` }}
             >
-              {nextItem.kind === 'image' ? (
+              {rightSlotItem.kind === 'image' ? (
                 <img
-                  src={nextItem.src}
+                  key={rightSlotItem.id}
+                  src={rightSlotItem.src}
                   alt=""
                   draggable={false}
                   className={`${stageMaxSizeClass} object-contain`}
                 />
               ) : (
                 <video
-                  src={nextItem.src}
+                  key={rightSlotItem.id}
+                  src={rightSlotItem.src}
                   preload="metadata"
                   muted
                   playsInline
-                  className={`${stageMaxSizeClass} bg-black object-contain`}
+                  className={`${stageMaxSizeClass} rounded-md border border-white/10 bg-black object-contain`}
                 />
               )}
             </div>
@@ -941,7 +1061,13 @@ export function MediaGalleryModal({ items, initialIndex, onClose }: Props) {
                     thumbRefs.current[i] = el
                   }}
                   type="button"
-                  onClick={() => selectIndex(i)}
+                  onClick={() => {
+                    if (suppressThumbClickRef.current) {
+                      suppressThumbClickRef.current = false
+                      return
+                    }
+                    selectIndex(i)
+                  }}
                   title={item.name}
                   aria-label={`${i + 1} / ${items.length}: ${item.name}`}
                   aria-current={active ? 'true' : undefined}
