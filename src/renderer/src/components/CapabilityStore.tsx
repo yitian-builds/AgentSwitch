@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import {
-  categoryOf, DEFAULT_MCP_PROFILE, inCategory, MCP_PROFILES, parseMcpServersJson, type CapabilityCatalog, type CapabilityDetail, type CapabilityItem,
-  type CapabilityKind, type CapabilityTransport, type McpConfig, type McpProfile, type StoreCatalog, type StoreCategory, type StoreEntry
+  CAPABILITY_CLI_ORDER, categoryOf, DEFAULT_MCP_PROFILE, inCategory, isBareUrlText, MCP_PROFILES, parseMcpServersJson,
+  type CapabilityCatalog, type CapabilityDetail, type CapabilityItem, type CapabilityKind, type CapabilityPackSummary,
+  type CapabilityTransport, type McpConfig, type McpProfile, type StoreCatalog, type StoreCategory, type StoreEntry
 } from '@shared/capabilities'
 import type { MsgKey } from '@shared/i18n'
+import type { ProfileKind } from '@shared/types'
 import { useEscape } from '../lib/escStack'
 import { matchesExtensionSearch } from '../lib/slashTrigger'
 import { EXT_CAPABILITY_TONE } from '../lib/ui'
@@ -11,12 +14,13 @@ import { useAppActions } from '../state/AppContext'
 import { useSettings } from '../state/settings'
 import {
   capabilityToken, consumeStoreNavRequest, insertIntoComposer, invalidateCapabilities, setCapabilityEnabled, setCapabilityPinned,
-  setMcpProfile, setRuleSync, useCapabilities, useStoreNavRequest
+  setCapabilitySharedClis, setMcpProfile, setRuleSync, useCapabilities, useStoreNavRequest
 } from '../state/capabilities'
 import { activeThread, useChat } from '../state/chat'
 import { useDraft } from '../state/draft'
 import { setShowOriginalDesc, useShowOriginalDesc, useTranslateProgress } from '../state/extensions'
 import { t, useI18n } from '../state/i18n'
+import { CapabilityAuthDrawer, CLI_SEMANTIC, SolidPortalTooltip } from './CapabilityAuthDrawer'
 import { Modal, ModalBody, ModalFooter, Segmented, Switch } from './common'
 import { Markdown } from './Markdown'
 import { SheetCloseButton } from './WorkspaceSheetModal'
@@ -25,14 +29,19 @@ import {
 } from './icons'
 
 /**
- * Capability Store: the global capability library as a card grid with a detail drawer.
- * Everything shown here is shared by every CLI and account; toggles and edits are stored by
- * AgentSwitch and never written into a CLI's own config folder.
+ * Capability Store: the global capability library as a card grid with a detail drawer and
+ * unified GUI authorization / cross-CLI sharing drawer.
+ *
+ * Surface hierarchy (agentswitch-desktop-ui):
+ *   Tier 0: Left navigation sidebar (`--as-canvas-subtle`: #F7F7F8 / #18181B)
+ *   Tier 1: Main card canvas (`bg-surface`: #FFFFFF / #1E1E22)
+ *   Tier 2: Solid cards, Portal Tooltips, dropdowns & slide-over drawers (`bg-elevated`, 0 backdrop-blur)
  */
 
 type View = 'installed' | 'discover'
-type Status = 'all' | 'enabled' | 'pinned'
-type SourceFilter = null | 'project' | 'local' | 'managed' | `pack:${string}`
+export type StoreStatusFilter = 'all' | 'enabled' | 'needs-auth' | 'pinned'
+export type SourceFilter = null | 'project' | 'local' | 'managed' | `pack:${string}`
+export type ModelFilter = 'all' | ProfileKind
 
 const KIND_TONE: Record<CapabilityKind, { text: string; soft: string }> = {
   skill: EXT_CAPABILITY_TONE.skills,
@@ -48,8 +57,8 @@ const CATEGORY_LABEL: Record<StoreCategory, MsgKey> = {
   all: 'cap.cat.all', skills: 'cap.cat.skills', mcp: 'cap.cat.mcp', agents: 'cap.cat.agents', context: 'cap.cat.context'
 }
 
-const ghostBtn = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] whitespace-nowrap text-ink-2 transition-colors duration-[var(--motion-fast)] ease-[var(--ease-desktop)] hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-50'
-const primaryBtn = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-(--as-primary-btn-bg) px-2.5 text-[12px] font-medium whitespace-nowrap text-(--as-primary-btn-fg) transition-opacity duration-[var(--motion-fast)] hover:opacity-90 disabled:opacity-50'
+const ghostBtn = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] whitespace-nowrap text-ink-2 transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-50'
+const primaryBtn = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-(--as-primary-btn-bg) px-2.5 text-[12px] font-medium whitespace-nowrap text-(--as-primary-btn-fg) transition-opacity duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:opacity-90 disabled:opacity-50'
 const fieldCls = 'h-8 w-full min-w-0 rounded-md border border-hairline bg-surface px-2.5 text-[12.5px] text-ink outline-none placeholder:text-ink-3 focus:border-accent'
 
 export const isProjectItem = (item: CapabilityItem): boolean => item.origin === 'project' || item.sources.some((s) => s.scope === 'project')
@@ -57,21 +66,54 @@ const isManaged = (item: CapabilityItem): boolean => item.origin === 'agentswitc
 const isLocal = (item: CapabilityItem): boolean => item.origin === 'local-discovered'
 
 export function capabilityDescription(item: Pick<CapabilityItem, 'description' | 'translatedDescription'>, original: boolean): string {
-  return original ? item.description : item.translatedDescription ?? item.description
+  const raw = original ? item.description : item.translatedDescription ?? item.description
+  return isBareUrlText(raw) ? '' : raw
+}
+
+/** Whether a capability supports a given CLI model. */
+export function supportsCliModel(item: CapabilityItem, model: ModelFilter): boolean {
+  if (model === 'all') return true
+  const entry = item.auth?.cliMatrix.find((e) => e.kind === model)
+  if (entry) return entry.support !== 'unsupported'
+  return true
+}
+
+/** Dynamic packs linked to the currently selected category & source filter (exported for tests). */
+export function computeLinkedPacks(
+  items: readonly CapabilityItem[],
+  opts: { category: StoreCategory; source: SourceFilter }
+): CapabilityPackSummary[] {
+  const baseSource = opts.source && !opts.source.startsWith('pack:') ? opts.source : null
+  const counts = new Map<string, number>()
+  for (const item of items) {
+    if (!inCategory(item, opts.category)) continue
+    if (baseSource === 'project' && !isProjectItem(item)) continue
+    if (baseSource === 'local' && !isLocal(item)) continue
+    if (baseSource === 'managed' && !isManaged(item)) continue
+    if (item.pack) counts.set(item.pack, (counts.get(item.pack) ?? 0) + 1)
+  }
+  return [...counts]
+    .filter(([, count]) => count > 0)
+    .map(([label, count]) => ({ id: `pack:${label.toLowerCase()}`, label, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
 }
 
 /** Store list filtering (exported for tests). */
 export function filterCapabilities(items: CapabilityItem[], opts: {
   category: StoreCategory
-  status: Status
+  status: StoreStatusFilter
   source: SourceFilter
+  model?: ModelFilter
   query: string
 }): CapabilityItem[] {
   const q = opts.query.trim()
+  const model = opts.model ?? 'all'
   return items.filter((item) => {
     if (!inCategory(item, opts.category)) return false
     if (opts.status === 'enabled' && !item.enabled) return false
     if (opts.status === 'pinned' && !item.pinned) return false
+    if (opts.status === 'needs-auth' && !item.auth?.needsAttention) return false
+    if (!supportsCliModel(item, model)) return false
     if (opts.source === 'project' && !isProjectItem(item)) return false
     if (opts.source === 'local' && !isLocal(item)) return false
     if (opts.source === 'managed' && !isManaged(item)) return false
@@ -88,11 +130,19 @@ function KindBadge({ kind }: { kind: CapabilityKind }) {
   )
 }
 
-function Tag({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'accent' }) {
+function Tag({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'accent' | 'warn' | 'danger' }) {
+  const cls =
+    tone === 'accent'
+      ? 'bg-accent/10 text-accent'
+      : tone === 'warn'
+        ? 'bg-amber-500/12 text-amber-700 dark:text-amber-400'
+        : tone === 'danger'
+          ? 'bg-red-500/12 text-red-700 dark:text-red-400'
+          : 'bg-fill text-ink-2'
   return (
-    <span className={`inline-flex max-w-[180px] shrink-0 items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[11px] leading-none ${
-      tone === 'accent' ? 'bg-accent/10 text-accent' : 'bg-fill text-ink-2'
-    }`}>{children}</span>
+    <span className={`inline-flex max-w-[180px] shrink-0 items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap ${cls}`}>
+      {children}
+    </span>
   )
 }
 
@@ -108,38 +158,291 @@ function StarButton({ pinned, onToggle }: { pinned: boolean; onToggle: () => voi
         event.stopPropagation()
         onToggle()
       }}
-      className={`grid size-6 shrink-0 place-items-center rounded-md transition-colors duration-[var(--motion-fast)] hover:bg-(--as-hover-bg) ${pinned ? 'text-warn' : 'text-ink-3 hover:text-ink'}`}
+      className={`grid size-6 shrink-0 place-items-center rounded-md transition-colors duration-[160ms] hover:bg-(--as-hover-bg) ${pinned ? 'text-warn' : 'text-ink-3 hover:text-ink'}`}
     >
       <IconStar size={14} filled={pinned} />
     </button>
   )
 }
 
-function itemTags(item: CapabilityItem, developer: boolean): ReactNode[] {
-  const tags: ReactNode[] = []
-  if (item.kind === 'mcp' && item.mcp) {
-    tags.push(<Tag key="transport"><span aria-hidden className={`size-1.5 rounded-full ${item.enabled ? 'bg-ok' : 'bg-ink-3/40'}`} />{item.mcp.transport}</Tag>)
+/** Compact model filter dropdown (Portal solid menu, Esc + click-outside close). */
+function ModelFilterDropdown({
+  value,
+  onChange
+}: {
+  value: ModelFilter
+  onChange: (next: ModelFilter) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+  const btnRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  useEscape(() => setOpen(false), open)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as Node
+      if (btnRef.current?.contains(target) || menuRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown, true)
+    return () => document.removeEventListener('mousedown', onDown, true)
+  }, [open])
+
+  const toggle = () => {
+    if (!open && btnRef.current) {
+      const rect = btnRef.current.getBoundingClientRect()
+      setPos({ top: rect.bottom + 4, left: rect.left })
+    }
+    setOpen((v) => !v)
   }
-  if (isProjectItem(item)) tags.push(<Tag key="project" tone="accent">{t('cap.src.project')}</Tag>)
-  if (item.hostPrivate) tags.push(<Tag key="host">{t('cap.src.hostPrivate')}</Tag>)
-  if (item.pack) tags.push(<Tag key="pack">{item.pack}</Tag>)
-  if (isManaged(item)) tags.push(<Tag key="managed">{t(item.overridden ? 'cap.src.override' : item.origin === 'store' ? 'cap.src.store' : 'cap.src.managed')}</Tag>)
-  else if (isLocal(item) && !item.pack) tags.push(<Tag key="local">{t('cap.src.local')}</Tag>)
-  if (developer && item.kind === 'hook' && item.hook) tags.push(<Tag key="proto">{item.hook.protocol}</Tag>)
-  return tags
+
+  const label = value === 'all' ? t('cap.filter.allModels') : CLI_SEMANTIC[value].label
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        data-model-filter
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={toggle}
+        className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-[12px] whitespace-nowrap transition-colors duration-[160ms] ${
+          value !== 'all'
+            ? 'border-(--as-border-strong) bg-(--as-active-bg) font-medium text-ink'
+            : 'border-hairline bg-surface text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
+        }`}
+      >
+        {value !== 'all' && (
+          <span aria-hidden className="size-[5px] shrink-0 rounded-full" style={{ backgroundColor: CLI_SEMANTIC[value].color }} />
+        )}
+        <span>{label}</span>
+        <IconChevronDown size={11} className="text-ink-3" />
+      </button>
+      {open && pos && createPortal(
+        <div
+          ref={menuRef}
+          role="listbox"
+          style={{ top: pos.top, left: pos.left, minWidth: 152 }}
+          className="fixed z-50 rounded-lg border border-(--as-border-strong) bg-elevated p-1 shadow-[0_8px_24px_rgba(0,0,0,0.14)]"
+        >
+          <button
+            type="button"
+            role="option"
+            aria-selected={value === 'all'}
+            onClick={() => { onChange('all'); setOpen(false) }}
+            className={`flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] whitespace-nowrap transition-colors ${
+              value === 'all' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
+            }`}
+          >
+            <span>{t('cap.filter.allModels')}</span>
+          </button>
+          {CAPABILITY_CLI_ORDER.map((cli) => (
+            <button
+              key={cli}
+              type="button"
+              role="option"
+              aria-selected={value === cli}
+              onClick={() => { onChange(cli); setOpen(false) }}
+              className={`flex h-7 w-full items-center gap-2 rounded-md px-2 text-left text-[12px] whitespace-nowrap transition-colors ${
+                value === cli ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
+              }`}
+            >
+              <span aria-hidden className="size-[5px] shrink-0 rounded-full" style={{ backgroundColor: CLI_SEMANTIC[cli].color }} />
+              <span>{CLI_SEMANTIC[cli].label}</span>
+            </button>
+          ))}
+        </div>,
+        document.body
+      )}
+    </>
+  )
 }
 
-function CapabilityCard({ item, projectDir, original, developer, selected, onOpen, onToast }: {
+/** Card Section 3: Shared Auth × CLI Compatibility Matrix strip. */
+function CliMatrixStrip({
+  item,
+  projectDir,
+  onOpenAuth,
+  onToast
+}: {
+  item: CapabilityItem
+  projectDir: string | null
+  onOpenAuth: () => void
+  onToast: (title: string, kind?: 'success' | 'error' | 'info') => void
+}) {
+  const auth = item.auth
+  if (!auth) return null
+  const unsupported = auth.cliMatrix.filter((e) => e.support === 'unsupported')
+  const supported = auth.cliMatrix.filter((e) => e.support !== 'unsupported')
+
+  const unsupportedTooltip = unsupported.length > 0 && (
+    <SolidPortalTooltip
+      trigger={
+        <span
+          data-unsupported-pill
+          className="inline-flex h-5 cursor-help items-center rounded px-1.5 text-[10.5px] leading-none whitespace-nowrap text-ink-3 hover:bg-(--as-hover-bg) hover:text-ink-2 tabular-nums"
+        >
+          {t('cap.matrix.unsupportedCount', { n: unsupported.length })}
+        </span>
+      }
+      content={
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-semibold text-ink">{t('cap.matrix.unsupportedTitle')}</div>
+          {unsupported.map((entry) => (
+            <div key={entry.kind} className="flex items-start gap-1.5 text-[11px]">
+              <span aria-hidden className="mt-1.5 size-[5px] shrink-0 rounded-full bg-ink-3/60" />
+              <div className="min-w-0">
+                <span className="font-medium text-ink">{CLI_SEMANTIC[entry.kind].label}</span>
+                {entry.unsupportedReason && <span className="text-ink-3"> · {entry.unsupportedReason}</span>}
+              </div>
+            </div>
+          ))}
+        </div>
+      }
+    />
+  )
+
+  const resumeCli = async (kind: ProfileKind) => {
+    const currentShared = auth.cliMatrix.filter((e) => e.shareState === 'shared').map((e) => e.kind)
+    const next = [...new Set([...currentShared, kind])]
+    try {
+      await setCapabilitySharedClis(item.id, next, projectDir)
+      onToast(t('cap.auth.toastShareOn', { cli: CLI_SEMANTIC[kind].label }), 'success')
+    } catch {
+      onToast(t('cap.saveFailed'), 'error')
+    }
+  }
+
+  // Case A: Capability does NOT require authorization
+  if (!auth.required) {
+    if (unsupported.length === 0) {
+      return (
+        <div data-cli-matrix className="flex min-h-[22px] flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
+          <span className="inline-flex items-center gap-1">
+            {CAPABILITY_CLI_ORDER.map((cli) => (
+              <span key={cli} aria-hidden className="size-[5px] rounded-full" style={{ backgroundColor: CLI_SEMANTIC[cli].color }} />
+            ))}
+          </span>
+          <span>{t('cap.matrix.allSupported')}</span>
+        </div>
+      )
+    }
+    return (
+      <div data-cli-matrix className="flex min-h-[22px] flex-wrap items-center gap-1 text-[11px] text-ink-2">
+        <span className="text-ink-3">{t('cap.matrix.onlySupported')}</span>
+        {supported.map((entry) => (
+          <span key={entry.kind} className="inline-flex h-5 items-center gap-1 rounded bg-fill px-1.5 text-[10.5px] leading-none whitespace-nowrap text-ink-2">
+            <span aria-hidden className="size-[5px] rounded-full" style={{ backgroundColor: CLI_SEMANTIC[entry.kind].color }} />
+            {CLI_SEMANTIC[entry.kind].label}
+          </span>
+        ))}
+        {unsupportedTooltip}
+      </div>
+    )
+  }
+
+  // Case B: Capability requires authorization — expired
+  if (auth.credentialStatus === 'expired') {
+    return (
+      <div data-cli-matrix className="flex min-h-[22px] flex-wrap items-center gap-1 text-[11px]">
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); onOpenAuth() }}
+          className="inline-flex h-5 items-center gap-1 rounded bg-red-500/12 px-1.5 text-[10.5px] font-medium leading-none whitespace-nowrap text-red-700 dark:text-red-400 hover:bg-red-500/20"
+        >
+          ↻ {t('cap.matrix.expired')}
+        </button>
+        {unsupportedTooltip}
+      </div>
+    )
+  }
+
+  // Case C: Capability requires authorization — missing
+  if (auth.credentialStatus === 'missing') {
+    return (
+      <div data-cli-matrix className="flex min-h-[22px] flex-wrap items-center gap-1 text-[11px]">
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); onOpenAuth() }}
+          className="inline-flex h-5 items-center gap-1 rounded bg-amber-500/12 px-1.5 text-[10.5px] font-medium leading-none whitespace-nowrap text-amber-700 dark:text-amber-400 hover:bg-amber-500/20"
+        >
+          ! {t('cap.matrix.awaitingAuth', { n: auth.supportedCount })}
+        </button>
+        {supported.slice(0, 3).map((entry) => (
+          <span key={entry.kind} className="inline-flex h-5 items-center gap-1 rounded bg-fill px-1.5 text-[10.5px] leading-none whitespace-nowrap text-ink-3">
+            <span aria-hidden className="size-[5px] rounded-full opacity-75" style={{ backgroundColor: CLI_SEMANTIC[entry.kind].color }} />
+            {CLI_SEMANTIC[entry.kind].label}
+          </span>
+        ))}
+        {supported.length > 3 && (
+          <span className="text-[10.5px] text-ink-3 tabular-nums">+{supported.length - 3}</span>
+        )}
+        {unsupportedTooltip}
+      </div>
+    )
+  }
+
+  // Case D: Authorized — show shared (`✓`) and paused (`○` click to resume immediately) CLIs
+  return (
+    <div data-cli-matrix className="flex min-h-[22px] flex-wrap items-center gap-1 text-[11px]">
+      {supported.map((entry) => {
+        const isShared = entry.shareState === 'shared'
+        if (isShared) {
+          return (
+            <span
+              key={entry.kind}
+              className="inline-flex h-5 items-center gap-1 rounded bg-fill px-1.5 text-[10.5px] leading-none whitespace-nowrap text-ink"
+            >
+              <span aria-hidden className="size-[5px] rounded-full" style={{ backgroundColor: CLI_SEMANTIC[entry.kind].color }} />
+              <span>✓ {CLI_SEMANTIC[entry.kind].label}</span>
+            </span>
+          )
+        }
+        return (
+          <button
+            key={entry.kind}
+            type="button"
+            title={t('cap.matrix.clickToResumeShare', { cli: CLI_SEMANTIC[entry.kind].label })}
+            onClick={(e) => {
+              e.stopPropagation()
+              void resumeCli(entry.kind)
+            }}
+            className="inline-flex h-5 items-center gap-1 rounded border border-dashed border-hairline px-1.5 text-[10.5px] leading-none whitespace-nowrap text-ink-3 transition-colors hover:border-(--as-border-strong) hover:text-ink"
+          >
+            <span aria-hidden className="size-[5px] rounded-full opacity-45" style={{ backgroundColor: CLI_SEMANTIC[entry.kind].color }} />
+            <span>○ {CLI_SEMANTIC[entry.kind].label}</span>
+          </button>
+        )
+      })}
+      {unsupportedTooltip}
+    </div>
+  )
+}
+
+function CapabilityCard({ item, projectDir, original, developer, selected, onOpen, onOpenAuth, onUsed, onToast }: {
   item: CapabilityItem
   projectDir: string | null
   original: boolean
   developer: boolean
   selected: boolean
   onOpen: () => void
-  onToast: (title: string, kind?: 'success' | 'error') => void
+  onOpenAuth: () => void
+  onUsed?: () => void
+  onToast: (title: string, kind?: 'success' | 'error' | 'info') => void
 }) {
   const description = capabilityDescription(item, original)
   const [testing, setTesting] = useState(false)
+  const auth = item.auth
+  const supportedCount = auth?.supportedCount ?? 5
+  const partialCompat = supportedCount > 0 && supportedCount < 5
+  const singleSupportedCli = partialCompat && supportedCount === 1
+    ? auth?.cliMatrix.find((e) => e.support !== 'unsupported')?.kind
+    : undefined
+
   const runTest = async () => {
     setTesting(true)
     try {
@@ -152,6 +455,15 @@ function CapabilityCard({ item, projectDir, original, developer, selected, onOpe
     }
   }
   const copy = () => void window.agentswitch.sys.copy(capabilityToken(item)).then(() => onToast(t('cap.copied')), () => onToast(t('ext.detail.copyFailed'), 'error'))
+
+  const handleToggle = (value: boolean) => {
+    if (value && auth?.needsAttention) {
+      onOpenAuth()
+      return
+    }
+    void setCapabilityEnabled(item.id, value).catch(() => onToast(t('cap.saveFailed'), 'error'))
+  }
+
   return (
     <div
       role="button"
@@ -166,42 +478,126 @@ function CapabilityCard({ item, projectDir, original, developer, selected, onOpe
           onOpen()
         }
       }}
-      className={`group flex min-w-0 cursor-default flex-col gap-2 rounded-xl border bg-elevated p-3.5 text-left outline-none transition-[border-color,box-shadow] duration-[var(--motion-base)] ease-[var(--ease-desktop)] focus-visible:border-accent ${
+      className={`group flex min-w-0 cursor-default flex-col gap-2.5 rounded-xl border bg-elevated p-4 text-left outline-none transition-[border-color,box-shadow] duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] focus-visible:border-accent ${
         selected ? 'border-accent shadow-[0_0_0_1px_var(--accent)]' : 'border-hairline hover:border-(--as-border-strong)'
       }`}
     >
+      {/* Part 1: Title row + partial compat pill + auth-aware switch */}
       <div className="flex min-w-0 items-center gap-2">
         <KindBadge kind={item.kind} />
         <span className={`min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink ${item.kind === 'rule' ? 'font-mono text-[12.5px]' : ''}`} title={item.displayName}>
           {item.kind === 'rule' ? item.name : item.displayName}
         </span>
-        <Switch size="sm" on={item.enabled} label={t(item.enabled ? 'cap.disable' : 'cap.enable')}
-          onChange={(value) => void setCapabilityEnabled(item.id, value).catch(() => onToast(t('cap.saveFailed'), 'error'))} />
+        {partialCompat && (
+          <Tag>
+            {singleSupportedCli
+              ? t('cap.compat.onlyOne', { cli: CLI_SEMANTIC[singleSupportedCli].label })
+              : t('cap.compat.onlyN', { n: supportedCount })}
+          </Tag>
+        )}
+        {auth?.credentialStatus === 'missing' && (
+          <Tag tone="warn">{t('cap.auth.badgePending')}</Tag>
+        )}
+        {auth?.credentialStatus === 'expired' && (
+          <Tag tone="danger">{t('cap.auth.badgeExpired')}</Tag>
+        )}
+        <Switch
+          size="sm"
+          on={item.enabled}
+          label={t(item.enabled ? 'cap.disable' : 'cap.enable')}
+          onChange={handleToggle}
+        />
       </div>
-      <div className="flex min-h-[18px] min-w-0 flex-wrap items-center gap-1 overflow-hidden">{itemTags(item, developer)}</div>
+
+      {/* Part 2: Clean 2-line brief (zero bare URLs) */}
       <p className="line-clamp-2 min-h-[2.9em] text-[12.5px] leading-[1.45] break-words text-ink-2">
-        {item.kind === 'hook' ? item.hook?.summary : item.kind === 'mcp' && !description ? (developer ? item.mcp?.command ?? item.mcp?.url : t('cap.mcpNoDesc')) : description || t('ext.detail.noDescription')}
+        {item.kind === 'hook'
+          ? item.hook?.summary
+          : item.kind === 'mcp' && !description
+            ? t('cap.mcpNoDesc')
+            : description || t('ext.detail.noDescription')}
       </p>
-      <div className="flex min-w-0 items-center gap-1">
+
+      {/* Part 3: Shared Auth × CLI Compatibility Matrix */}
+      <CliMatrixStrip item={item} projectDir={projectDir} onOpenAuth={onOpenAuth} onToast={onToast} />
+
+      {/* Part 4: Footer — pin + protocol/origin metadata left, primary/secondary actions right */}
+      <div className="flex min-w-0 items-center gap-1.5 border-t border-hairline/70 pt-2">
         <StarButton pinned={item.pinned} onToggle={() => void setCapabilityPinned(item.id, !item.pinned).catch(() => onToast(t('cap.saveFailed'), 'error'))} />
-        <span className="flex-1" />
-        {(item.kind === 'skill' || item.kind === 'agent') && (
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+          {item.kind === 'mcp' && item.mcp && (
+            <span className="shrink-0 rounded bg-fill px-1.5 py-0.5 text-[10.5px] leading-none text-ink-3">{item.mcp.transport}</span>
+          )}
+          {isProjectItem(item) && (
+            <span className="shrink-0 rounded bg-accent/10 px-1.5 py-0.5 text-[10.5px] leading-none text-accent">{t('cap.src.project')}</span>
+          )}
+          {item.pack && (
+            <span className="truncate rounded bg-fill px-1.5 py-0.5 text-[10.5px] leading-none text-ink-3">{item.pack}</span>
+          )}
+          {!item.pack && isManaged(item) && (
+            <span className="shrink-0 rounded bg-fill px-1.5 py-0.5 text-[10.5px] leading-none text-ink-3">
+              {t(item.overridden ? 'cap.src.override' : item.origin === 'store' ? 'cap.src.store' : 'cap.src.managed')}
+            </span>
+          )}
+        </div>
+
+        {/* Auth-driven primary / secondary actions */}
+        {auth?.credentialStatus === 'missing' ? (
           <>
-            <button type="button" className={ghostBtn} onClick={(event) => { event.stopPropagation(); copy() }}>
-              <IconCopy size={13} />{t('cap.copyCommand')}
+            <button type="button" className={primaryBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
+              {t('cap.auth.ctaAuthorizeAndShare')}
             </button>
-            <button type="button" className={ghostBtn} disabled={!item.enabled} title={item.enabled ? undefined : t('cap.enableFirst')}
-              onClick={(event) => { event.stopPropagation(); insertIntoComposer(capabilityToken(item)); onToast(t('cap.inserted')) }}>
-              <IconPlay size={12} />{t('cap.useNow')}
+            <button type="button" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpen() }}>
+              {t('cap.configure')}
             </button>
           </>
-        )}
-        {item.kind === 'mcp' && (
+        ) : auth?.credentialStatus === 'expired' ? (
           <>
-            <button type="button" className={ghostBtn} onClick={(event) => { event.stopPropagation(); onOpen() }}>{t('cap.configure')}</button>
-            <button type="button" className={ghostBtn} disabled={testing} onClick={(event) => { event.stopPropagation(); void runTest() }}>
-              {testing && <Spinner size={11} />}{t('cap.test')}
+            <button type="button" className={primaryBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
+              {t('cap.auth.ctaReauthorize')}
             </button>
+            <button type="button" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpen() }}>
+              {t('cap.configure')}
+            </button>
+          </>
+        ) : auth?.credentialStatus === 'authorized' ? (
+          <>
+            <button type="button" className={`${ghostBtn} tabular-nums`} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
+              {t('cap.auth.ctaManageShare', { shared: auth.sharedCount, supported: auth.supportedCount })}
+            </button>
+            {item.kind === 'mcp' && (
+              <button type="button" className={ghostBtn} disabled={testing} onClick={(e) => { e.stopPropagation(); void runTest() }}>
+                {testing && <Spinner size={11} />}{t('cap.test')}
+              </button>
+            )}
+            <button type="button" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpen() }}>
+              {t('cap.configure')}
+            </button>
+          </>
+        ) : (
+          <>
+            {(item.kind === 'skill' || item.kind === 'agent') && (
+              <>
+                <button type="button" className={ghostBtn} onClick={(event) => { event.stopPropagation(); copy() }}>
+                  <IconCopy size={13} />{t('cap.copyCommand')}
+                </button>
+                <button type="button" className={ghostBtn} disabled={!item.enabled} title={item.enabled ? undefined : t('cap.enableFirst')}
+                  onClick={(event) => { event.stopPropagation(); insertIntoComposer(capabilityToken(item)); onToast(t('cap.inserted')); onUsed?.() }}>
+                  <IconPlay size={12} />{t('cap.useNow')}
+                </button>
+              </>
+            )}
+            {item.kind === 'mcp' && (
+              <>
+                <button type="button" className={ghostBtn} disabled={testing} onClick={(event) => { event.stopPropagation(); void runTest() }}>
+                  {testing && <Spinner size={11} />}{t('cap.test')}
+                </button>
+                <button type="button" className={ghostBtn} onClick={(event) => { event.stopPropagation(); onOpen() }}>{t('cap.configure')}</button>
+              </>
+            )}
+            {(item.kind === 'rule' || item.kind === 'hook') && (
+              <button type="button" className={ghostBtn} onClick={(event) => { event.stopPropagation(); onOpen() }}>{t('cap.configure')}</button>
+            )}
           </>
         )}
       </div>
@@ -331,12 +727,13 @@ function DrawerSection({ title, children }: { title: string; children: ReactNode
   )
 }
 
-function CapabilityDrawer({ item, projectDir, original, developer, onClose, onToast }: {
+function CapabilityDrawer({ item, projectDir, original, developer, onClose, onOpenAuth, onToast }: {
   item: CapabilityItem
   projectDir: string | null
   original: boolean
   developer: boolean
   onClose: () => void
+  onOpenAuth: () => void
   onToast: (title: string, kind?: 'success' | 'error') => void
 }) {
   const [detail, setDetail] = useState<CapabilityDetail | null>(null)
@@ -425,13 +822,31 @@ function CapabilityDrawer({ item, projectDir, original, developer, onClose, onTo
           <div className="flex items-center justify-between gap-3 text-[13px] text-ink">
             <span>{t('cap.drawer.enabledGlobal')}</span>
             <Switch on={item.enabled} label={t(item.enabled ? 'cap.disable' : 'cap.enable')}
-              onChange={(value) => void setCapabilityEnabled(item.id, value).catch(() => onToast(t('cap.saveFailed'), 'error'))} />
+              onChange={(value) => {
+                if (value && item.auth?.needsAttention) {
+                  onOpenAuth()
+                  return
+                }
+                void setCapabilityEnabled(item.id, value).catch(() => onToast(t('cap.saveFailed'), 'error'))
+              }} />
           </div>
           <div className="flex items-center justify-between gap-3 text-[13px] text-ink">
             <span>{t('cap.drawer.pinned')}</span>
             <Switch on={item.pinned} label={t(item.pinned ? 'ext.unpin' : 'ext.pin')}
               onChange={(value) => void setCapabilityPinned(item.id, value).catch(() => onToast(t('cap.saveFailed'), 'error'))} />
           </div>
+          {item.auth?.required && (
+            <div className="flex items-center justify-between gap-3 pt-1 text-[12.5px]">
+              <span className="text-ink-2">{t('cap.auth.sec1Title')}</span>
+              <button type="button" className={item.auth.needsAttention ? primaryBtn : ghostBtn} onClick={onOpenAuth}>
+                {item.auth.credentialStatus === 'authorized'
+                  ? t('cap.auth.ctaManageShare', { shared: item.auth.sharedCount, supported: item.auth.supportedCount })
+                  : item.auth.credentialStatus === 'expired'
+                    ? t('cap.auth.ctaReauthorize')
+                    : t('cap.auth.ctaAuthorizeAndShare')}
+              </button>
+            </div>
+          )}
           {item.kind === 'rule' && isLocal(item) && !isProjectItem(item) && (
             <div className="flex items-center justify-between gap-3 text-[13px] text-ink">
               <span>{t('cap.ruleSync.item')}</span>
@@ -704,7 +1119,7 @@ function DiscoverView({ projectDir, category, query, onInstalled, onImportUrl, o
   }
   const failed = catalog?.sources.filter((source) => !source.ok) ?? []
   return (
-    <div className="@container min-h-0 min-w-0 flex-1 overflow-y-auto bg-(--as-canvas-subtle) p-4">
+    <div className="@container min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface p-4">
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-[12.5px] text-ink-2">{t('cap.discover.intro')}</p>
         <button type="button" className={ghostBtn} onClick={onImportUrl}><IconExternal size={13} />{t('cap.discover.importUrl')}</button>
@@ -713,7 +1128,7 @@ function DiscoverView({ projectDir, category, query, onInstalled, onImportUrl, o
       {!catalog ? <div className="grid place-items-center py-16"><Spinner size={14} /></div> : (
         <div className="as-store-grid grid gap-3">
           {entries.map((entry) => (
-            <div key={entry.id} data-store-entry={entry.id} className="flex min-w-0 flex-col gap-2 rounded-xl border border-hairline bg-elevated p-3.5">
+            <div key={entry.id} data-store-entry={entry.id} className="flex min-w-0 flex-col gap-2 rounded-xl border border-hairline bg-elevated p-4">
               <div className="flex min-w-0 items-center gap-2">
                 <KindBadge kind={entry.kind} />
                 <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">{entry.displayName}</span>
@@ -767,7 +1182,7 @@ function DiscoverView({ projectDir, category, query, onInstalled, onImportUrl, o
 function NavRow({ label, count, active, onClick, indent = false }: { label: string; count?: number; active: boolean; onClick: () => void; indent?: boolean }) {
   return (
     <button type="button" aria-pressed={active} onClick={onClick}
-      className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md text-left text-[12.5px] transition-colors duration-[var(--motion-fast)] ${indent ? 'pr-2 pl-3' : 'px-2'} ${
+      className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md text-left text-[12.5px] transition-colors duration-[160ms] ${indent ? 'pr-2 pl-3' : 'px-2'} ${
         active ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
       }`}>
       <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -783,7 +1198,7 @@ function NavGroup({ title, children, collapsible = false, defaultOpen = true }: 
       {collapsible ? (
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
           className="flex h-6 w-full items-center gap-1 px-2 text-left text-[11px] font-medium text-ink-3 hover:text-ink-2">
-          <IconChevronDown size={11} className={`transition-transform duration-[var(--motion-fast)] ${open ? '' : '-rotate-90'}`} />{title}
+          <IconChevronDown size={11} className={`transition-transform duration-[160ms] ${open ? '' : '-rotate-90'}`} />{title}
         </button>
       ) : <div className="flex h-6 items-center px-2 text-[11px] font-medium text-ink-3">{title}</div>}
       {(!collapsible || open) && children}
@@ -807,9 +1222,11 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
   const [view, setView] = useState<View>('installed')
   const [category, setCategory] = useState<StoreCategory>('all')
   const [source, setSource] = useState<SourceFilter>(null)
-  const [status, setStatus] = useState<Status>('all')
+  const [status, setStatus] = useState<StoreStatusFilter>('all')
+  const [modelFilter, setModelFilter] = useState<ModelFilter>('all')
   const [query, setQuery] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [authDrawerId, setAuthDrawerId] = useState<string | null>(null)
   const [adding, setAdding] = useState<AddTab | null>(null)
   const preferOriginal = useShowOriginalDesc()
   const original = developer && preferOriginal
@@ -825,27 +1242,46 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
     setSource(null)
     setStatus('all')
     if (nav.addMcp) setAdding('mcp')
+    if (nav.authCapabilityId) setAuthDrawerId(nav.authCapabilityId)
     consumeStoreNavRequest(nav.seq)
   }, [nav])
 
   const toastMsg = (title: string, kind: 'success' | 'error' | 'info' = 'info') => toast({ kind, title })
   const items = data?.items ?? []
-  // Order is fixed while the filters and the item set stay the same, so a card never jumps
-  // away under the cursor when it is toggled or pinned; it re-sorts on the next filter change.
+
+  // Dynamic packs linked to current category & non-pack source
+  const linkedPacks = useMemo(
+    () => computeLinkedPacks(items, { category, source }),
+    [items, category, source]
+  )
+  useEffect(() => {
+    if (source?.startsWith('pack:')) {
+      const packName = source.slice(5)
+      if (!linkedPacks.some((p) => p.label === packName)) {
+        setSource(null)
+      }
+    }
+  }, [linkedPacks, source])
+
+  const needsAuthCount = useMemo(
+    () => items.filter((item) => inCategory(item, category) && supportsCliModel(item, modelFilter) && item.auth?.needsAttention).length,
+    [items, category, modelFilter]
+  )
+
   const latest = useRef(items)
   latest.current = items
-  const idsKey = useMemo(() => items.map((item) => item.id).join('\n'), [items])
+  const idsKey = useMemo(() => items.map((item) => `${item.id}:${item.auth?.credentialStatus ?? ''}`).join('\n'), [items])
   const orderedIds = useMemo(
-    () => filterCapabilities(latest.current, { category, status, source, query }).map((item) => item.id),
-    [idsKey, category, status, source, query]
+    () => filterCapabilities(latest.current, { category, status, source, model: modelFilter, query }).map((item) => item.id),
+    [idsKey, category, status, source, modelFilter, query]
   )
   const visible = useMemo(() => {
     const byId = new Map(items.map((item) => [item.id, item]))
     return orderedIds.flatMap((id) => byId.get(id) ?? [])
   }, [items, orderedIds])
-  // Hundreds of local capabilities: mount the grid in batches as the user scrolls.
+
   const [limit, setLimit] = useState(CARD_BATCH)
-  useEffect(() => setLimit(CARD_BATCH), [category, status, source, query, view])
+  useEffect(() => setLimit(CARD_BATCH), [category, status, source, modelFilter, query, view])
   const sentinel = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const el = sentinel.current
@@ -856,17 +1292,19 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
     observer.observe(el)
     return () => observer.disconnect()
   }, [limit, visible.length])
+
   const selected = selectedId ? items.find((item) => item.id === selectedId) ?? null : null
+  const authItem = authDrawerId ? items.find((item) => item.id === authDrawerId) ?? null : null
   const counts = useMemo(() => {
     const byCat: Record<StoreCategory, number> = { all: items.length, skills: 0, mcp: 0, agents: 0, context: 0 }
     for (const item of items) byCat[categoryOf(item.kind)]++
     return byCat
   }, [items])
   const sourceCounts = useMemo(() => ({
-    project: items.filter(isProjectItem).length,
-    local: items.filter(isLocal).length,
-    managed: items.filter(isManaged).length
-  }), [items])
+    project: items.filter((i) => inCategory(i, category) && isProjectItem(i)).length,
+    local: items.filter((i) => inCategory(i, category) && isLocal(i)).length,
+    managed: items.filter((i) => inCategory(i, category) && isManaged(i)).length
+  }), [items, category])
 
   const running = progress?.status === 'running'
   const untranslated = data?.untranslatedCount ?? 0
@@ -899,76 +1337,127 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
   }
 
   return (
-    <div data-capability-store className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-editor-canvas">
+    <div data-capability-store className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-surface">
+      {/* Top header bar */}
       <div className="flex h-[48px] shrink-0 items-center gap-3 border-b border-hairline bg-elevated px-4">
-        <h2 className="shrink-0 text-[14px] font-semibold text-ink">{t('cap.title')}</h2>
+        <h2 className="shrink-0 text-[14px] font-semibold whitespace-nowrap text-ink">{t('cap.title')}</h2>
         <Segmented size="md" value={view} onChange={(next) => { setView(next); setSelectedId(null) }} options={[
           { value: 'installed', label: `${t('cap.view.installed')} (${items.length})` },
           { value: 'discover', label: t('cap.view.discover') }
         ]} />
         <span className="flex-1" />
-        <label className="flex h-8 w-[min(280px,32%)] min-w-[140px] items-center gap-2 rounded-lg bg-fill px-2.5">
+        <label className="flex h-7 w-[min(260px,30%)] min-w-[140px] items-center gap-2 rounded-md border border-hairline bg-surface px-2.5">
           <IconSearch size={13} className="shrink-0 text-ink-3" />
           <input ref={searchRef} value={query} spellCheck={false} placeholder={t('cap.searchPlaceholder')} aria-label={t('cap.searchPlaceholder')}
             onChange={(event) => setQuery(event.target.value)}
-            className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none placeholder:text-ink-3" />
+            className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-ink-3" />
         </label>
         <button type="button" className={primaryBtn} onClick={() => setAdding('mcp')}><IconPlus size={13} />{t('cap.addImport')}</button>
         <button type="button" onClick={() => void reload()} disabled={loading} title={t('ext.reload')} aria-label={t('ext.reload')}
-          className="grid size-8 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-60">
+          className="grid size-7 shrink-0 place-items-center rounded-md text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-60">
           {loading ? <Spinner size={12} /> : <IconRefresh size={14} />}
         </button>
         {onClose && <SheetCloseButton onClick={onClose} label={t('set.close')} />}
       </div>
+
+      {/* Secondary toolbar: single-line, unified h-7 rounded-md, 3 groups separated by 1px hairline */}
       {view === 'installed' && (
-        <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-hairline bg-elevated px-4">
-          {(['all', 'enabled', 'pinned'] as const).map((value) => (
-            <button key={value} type="button" aria-pressed={status === value} onClick={() => setStatus(value)}
-              className={`h-6 rounded-full px-2.5 text-[12px] transition-colors duration-[var(--motion-fast)] ${
-                status === value ? 'bg-(--as-primary-btn-bg) text-(--as-primary-btn-fg)' : 'bg-fill text-ink-2 hover:text-ink'
-              }`}>{t(`cap.status.${value}`)}</button>
-          ))}
+        <div
+          data-store-toolbar
+          className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b border-hairline bg-elevated px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {/* Group 1: Status filters */}
+          <div className="flex shrink-0 items-center gap-1">
+            {(['all', 'enabled', 'needs-auth', 'pinned'] as const).map((value) => {
+              const active = status === value
+              const isNeedsAuth = value === 'needs-auth'
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  data-status-filter={value}
+                  aria-pressed={active}
+                  onClick={() => setStatus(value)}
+                  className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[12px] whitespace-nowrap transition-colors duration-[160ms] tabular-nums ${
+                    active
+                      ? 'bg-(--as-primary-btn-bg) font-medium text-(--as-primary-btn-fg)'
+                      : isNeedsAuth && needsAuthCount > 0
+                        ? 'bg-amber-500/12 font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-400'
+                        : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
+                  }`}
+                >
+                  <span>{t(`cap.status.${value}` as MsgKey)}</span>
+                  {isNeedsAuth && needsAuthCount > 0 && (
+                    <span className={`rounded px-1 text-[10.5px] leading-4 ${active ? 'bg-white/20 text-inherit' : 'bg-amber-500/18'}`}>
+                      {needsAuthCount}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+
+          <span aria-hidden className="h-4 w-px shrink-0 bg-hairline" />
+
+          {/* Group 2: Model compatibility filter */}
+          <ModelFilterDropdown value={modelFilter} onChange={setModelFilter} />
+
+          {/* Group 3: Load tier / rule sync (strictly single-line whitespace-nowrap shrink-0) */}
           {category === 'mcp' && (
-            <div className="ml-2 flex items-center gap-2" title={t('cap.mcpProfile.hint')}>
-              <span className="text-[11.5px] text-ink-3">{t('cap.mcpProfile.label')}</span>
-              <Segmented
-                size="sm"
-                value={data?.mcpProfile ?? DEFAULT_MCP_PROFILE}
-                onChange={(profile: McpProfile) => void setMcpProfile(profile).catch(() => toastMsg(t('cap.saveFailed'), 'error'))}
-                options={MCP_PROFILES.map((profile) => ({ value: profile, label: t(`cap.mcpProfile.${profile}`) }))}
-              />
-            </div>
+            <>
+              <span aria-hidden className="h-4 w-px shrink-0 bg-hairline" />
+              <div className="flex shrink-0 items-center gap-2 whitespace-nowrap" title={t('cap.mcpProfile.hint')}>
+                <span className="shrink-0 text-[11.5px] whitespace-nowrap text-ink-3">{t('cap.mcpProfile.label')}</span>
+                <Segmented
+                  size="sm"
+                  value={data?.mcpProfile ?? DEFAULT_MCP_PROFILE}
+                  onChange={(profile: McpProfile) => void setMcpProfile(profile).catch(() => toastMsg(t('cap.saveFailed'), 'error'))}
+                  options={MCP_PROFILES.map((profile) => ({ value: profile, label: t(`cap.mcpProfile.${profile}`) }))}
+                />
+              </div>
+            </>
           )}
           {category === 'context' && (
-            <div className="ml-2 flex items-center gap-2" title={t('cap.ruleSync.hint')}>
-              <span className="text-[11.5px] text-ink-3">{t('cap.ruleSync.label')}</span>
-              <Switch
-                size="sm"
-                on={Boolean(data?.syncCrossCliRules)}
-                label={t('cap.ruleSync.label')}
-                onChange={(value) => void setRuleSync(value).catch(() => toastMsg(t('cap.saveFailed'), 'error'))}
-              />
-            </div>
+            <>
+              <span aria-hidden className="h-4 w-px shrink-0 bg-hairline" />
+              <div className="flex shrink-0 items-center gap-2 whitespace-nowrap" title={t('cap.ruleSync.hint')}>
+                <span className="shrink-0 text-[11.5px] whitespace-nowrap text-ink-3">{t('cap.ruleSync.label')}</span>
+                <Switch
+                  size="sm"
+                  on={Boolean(data?.syncCrossCliRules)}
+                  label={t('cap.ruleSync.label')}
+                  onChange={(value) => void setRuleSync(value).catch(() => toastMsg(t('cap.saveFailed'), 'error'))}
+                />
+              </div>
+            </>
           )}
-          <span className="flex-1" />
+
+          <span className="min-w-[12px] flex-1" />
+
+          {/* Right side: language toggle + translate status */}
           {developer && data?.hasTranslations && (
-            <div role="group" className="flex items-center text-[11.5px]">
+            <div role="group" className="flex shrink-0 items-center gap-0.5 text-[11.5px]">
               {[false, true].map((value) => (
                 <button key={String(value)} type="button" aria-pressed={preferOriginal === value} onClick={() => setShowOriginalDesc(value)}
-                  className={`rounded-md px-1.5 py-1 hover:bg-fill ${preferOriginal === value ? 'bg-accent/10 text-accent' : 'text-ink-3'}`}>
+                  className={`h-7 shrink-0 rounded-md px-2 whitespace-nowrap hover:bg-fill ${preferOriginal === value ? 'bg-accent/10 font-medium text-accent' : 'text-ink-3'}`}>
                   {t(value ? 'ext.translate.original' : 'ext.translate.translated')}
                 </button>
               ))}
             </div>
           )}
           <button type="button" onClick={() => void translate()} disabled={!running && (!untranslated || launching)} title={t('ext.translate.tooltip')}
-            className="flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-ink-2 tabular-nums enabled:hover:bg-fill enabled:hover:text-ink disabled:text-ink-3">
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] whitespace-nowrap text-ink-2 tabular-nums enabled:hover:bg-fill enabled:hover:text-ink disabled:text-ink-3">
             {running && <Spinner size={11} />}<span>{translateLabel}</span>{running && <span className="text-ink-3">· {t('common.cancel')}</span>}
           </button>
         </div>
       )}
+
+      {/* Body: Tier 0 Sidebar (#F7F7F8 / #18181B) -> Tier 1 Main Canvas (#FFFFFF / #1E1E22) */}
       <div className="flex min-h-0 flex-1">
-        <nav aria-label={t('cap.title')} className="w-[188px] shrink-0 space-y-3 overflow-y-auto border-r border-hairline bg-elevated px-2 py-3">
+        <nav
+          aria-label={t('cap.title')}
+          className="w-[196px] shrink-0 space-y-3.5 overflow-y-auto border-r border-hairline bg-(--as-canvas-subtle) px-2.5 py-3"
+        >
           <NavGroup title={t('cap.nav.byType')}>
             {categories.map((id) => (
               <NavRow key={id} label={t(CATEGORY_LABEL[id])} count={view === 'installed' ? counts[id] : undefined}
@@ -988,29 +1477,40 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
               <NavRow label={t('cap.nav.managed')} count={sourceCounts.managed} active={source === 'managed'} onClick={() => setSource('managed')} indent />
             </NavGroup>
           )}
-          {view === 'installed' && !!data?.packs.length && (
+          {view === 'installed' && linkedPacks.length > 0 && (
             <NavGroup title={t('cap.nav.packs')} collapsible>
-              {data.packs.map((pack) => (
+              {linkedPacks.map((pack) => (
                 <NavRow key={pack.id} label={pack.label} count={pack.count} active={source === `pack:${pack.label}`}
                   onClick={() => setSource(source === `pack:${pack.label}` ? null : `pack:${pack.label}`)} indent />
               ))}
             </NavGroup>
           )}
         </nav>
+
         {view === 'installed' ? (
-          <div className="@container min-h-0 min-w-0 flex-1 overflow-y-auto bg-(--as-canvas-subtle) p-4">
+          <div className="@container min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface p-4">
             {!data ? <div className="grid place-items-center py-16"><Spinner size={14} /></div> : visible.length ? (
               <div className="as-store-grid grid gap-3">
                 {visible.slice(0, limit).map((item) => (
-                  <CapabilityCard key={item.id} item={item} projectDir={projectDir} original={original} developer={developer} selected={item.id === selectedId}
-                    onOpen={() => setSelectedId(item.id)} onToast={(title, kind) => toastMsg(title, kind)} />
+                  <CapabilityCard
+                    key={item.id}
+                    item={item}
+                    projectDir={projectDir}
+                    original={original}
+                    developer={developer}
+                    selected={item.id === selectedId}
+                    onOpen={() => setSelectedId(item.id)}
+                    onOpenAuth={() => setAuthDrawerId(item.id)}
+                    onUsed={onClose}
+                    onToast={(title, kind) => toastMsg(title, kind)}
+                  />
                 ))}
                 {limit < visible.length && <div ref={sentinel} aria-hidden className="col-span-full h-px" />}
               </div>
             ) : (
               <div className="flex flex-col items-center gap-3 py-16 text-center">
-                <p className="text-[13px] text-ink-2">{t(query ? 'ext.quickNoMatch' : 'cap.empty')}</p>
-                {!query && (
+                <p className="text-[13px] text-ink-2">{t(query || status !== 'all' || modelFilter !== 'all' ? 'ext.quickNoMatch' : 'cap.empty')}</p>
+                {!query && status === 'all' && modelFilter === 'all' && (
                   <div className="flex gap-2">
                     <button type="button" className={primaryBtn} onClick={() => setAdding(category === 'skills' || category === 'agents' ? 'local' : 'mcp')}><IconPlus size={12} />{t('cap.addImport')}</button>
                     <button type="button" className={ghostBtn} onClick={() => setView('discover')}>{t('cap.view.discover')}</button>
@@ -1036,9 +1536,27 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
             onInstalled={(id) => { setView('installed'); setSelectedId(id) }} />
         )}
       </div>
+
       {selected && view === 'installed' && (
-        <CapabilityDrawer key={selected.id} item={selected} projectDir={projectDir} original={original} developer={developer}
-          onClose={() => setSelectedId(null)} onToast={(title, kind) => toastMsg(title, kind)} />
+        <CapabilityDrawer
+          key={selected.id}
+          item={selected}
+          projectDir={projectDir}
+          original={original}
+          developer={developer}
+          onClose={() => setSelectedId(null)}
+          onOpenAuth={() => setAuthDrawerId(selected.id)}
+          onToast={(title, kind) => toastMsg(title, kind)}
+        />
+      )}
+      {authItem && (
+        <CapabilityAuthDrawer
+          key={authItem.id}
+          item={authItem}
+          projectDir={projectDir}
+          onClose={() => setAuthDrawerId(null)}
+          onToast={(title, kind) => toastMsg(title, kind)}
+        />
       )}
       {adding && (
         <AddCapabilityModal initialTab={adding} onClose={() => setAdding(null)} onToast={(title, kind) => toastMsg(title, kind)}

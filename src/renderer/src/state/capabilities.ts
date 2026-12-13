@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { capabilityId, type CapabilityCatalog, type CapabilityItem, type McpProfile, type StoreCategory } from '@shared/capabilities'
-import type { AgentItem, ExtOverview, McpServer, SkillItem } from '@shared/types'
+import { capabilityId, type CapabilityAuthSaveSecretsInput, type CapabilityCatalog, type CapabilityItem, type CapabilityOAuthProgress, type McpProfile, type StoreCategory } from '@shared/capabilities'
+import type { AgentItem, ExtOverview, McpServer, ProfileKind, SkillItem } from '@shared/types'
 import { useI18n } from './i18n'
 
 /**
@@ -188,6 +188,7 @@ export const countEnabledKind = (catalog: CapabilityCatalog | null, kind: Capabi
 export interface StoreNavRequest {
   category: StoreCategory
   addMcp?: boolean
+  authCapabilityId?: string
   seq: number
 }
 
@@ -195,11 +196,39 @@ let navRequest: StoreNavRequest | null = null
 const navSubs = new Set<() => void>()
 let navSeq = 0
 
-/** Asks the store to open on a category (consumed once by the store view). */
-export function requestStoreView(category: StoreCategory, opts: { addMcp?: boolean } = {}): void {
+/** Asks the store to open on a category (or directly on a capability's auth drawer). */
+export function requestStoreView(category: StoreCategory, opts: { addMcp?: boolean; authCapabilityId?: string } = {}): void {
   navRequest = { category, seq: ++navSeq, ...opts }
   for (const cb of navSubs) cb()
 }
+
+// ---- unified GUI authorization actions --------------------------------------------------------
+
+const oauthProgressMap = new Map<string, CapabilityOAuthProgress>()
+const oauthSubs = new Set<() => void>()
+let oauthRev = 0
+window.agentswitch?.cap?.onOAuthProgress?.((progress) => {
+  oauthProgressMap.set(progress.capabilityId, progress)
+  oauthRev++
+  for (const cb of oauthSubs) cb()
+})
+
+export function useCapabilityOAuthProgress(capabilityId: string | null): CapabilityOAuthProgress | null {
+  useSyncExternalStore((cb) => (oauthSubs.add(cb), () => void oauthSubs.delete(cb)), () => oauthRev)
+  return capabilityId ? oauthProgressMap.get(capabilityId) ?? null : null
+}
+
+export const startCapabilityOAuth = (id: string, cwd: string | null) => window.agentswitch.cap.startOAuth(id, cwd)
+export const cancelCapabilityOAuth = (id: string) => window.agentswitch.cap.cancelOAuth(id)
+export const saveCapabilityAuthSecrets = (id: string, input: CapabilityAuthSaveSecretsInput, cwd: string | null) =>
+  window.agentswitch.cap.saveAuthSecrets(id, input, cwd)
+export const trustCapabilityScript = (id: string, cwd: string | null) => window.agentswitch.cap.trustScript(id, cwd)
+export const checkCapabilityPermission = (id: string, cwd: string | null) => window.agentswitch.cap.checkPermission(id, cwd)
+export const openCapabilityPermissionSettings = (target: 'automation' | 'accessibility' | 'xcode') =>
+  window.agentswitch.cap.openPermissionSettings(target)
+export const setCapabilitySharedClis = (id: string, clis: ProfileKind[], cwd: string | null) =>
+  window.agentswitch.cap.setSharedClis(id, clis, cwd)
+export const revokeCapabilityAuth = (id: string) => window.agentswitch.cap.revokeAuth(id)
 
 export const useStoreNavRequest = () => useSyncExternalStore((cb) => (navSubs.add(cb), () => void navSubs.delete(cb)), () => navRequest)
 

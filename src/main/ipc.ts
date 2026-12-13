@@ -68,8 +68,10 @@ import {
 } from './profiles'
 import { canRevealExtFile, extOverview, listMcp, listSkills, openExtFile, prepareRuleTarget, readExtDetail, readExtFile, writeRuleFile } from './extensions'
 import {
-  getCatalog, getMcpConfig, getStoreCatalog, importFromUrl, importLocalPath, importMcpJson, installStoreEntry, mutate,
-  onCapabilitiesChanged, readCapabilityDetail, saveCapabilityContent, saveMcp, testMcp
+  cancelCapabilityOAuth, checkCapabilitySystemPermission, getCatalog, getMcpConfig, getStoreCatalog, importFromUrl, importLocalPath,
+  importMcpJson, installStoreEntry, mutate, onCapabilitiesChanged, onCapabilityOAuthProgress, openSystemPermissionSettings,
+  readCapabilityDetail, revokeCapabilityAuth, saveCapabilityAuthSecrets, saveCapabilityContent, saveMcp, setCapabilitySharedClis,
+  startCapabilityOAuth, testMcp, trustCapabilityScript
 } from './capabilities/service'
 import { pruneRuntimeFiles } from './capabilities/runtime'
 import { isMcpProfile, type McpConfig } from '@shared/capabilities'
@@ -1659,6 +1661,45 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   })
   ipcMain.handle(IPC.capDetail, (_e, id: unknown) => readCapabilityDetail(capId(id)))
   ipcMain.handle(IPC.capTestMcp, (_e, id: unknown, cwd: unknown) => testMcp(capId(id), cwdArg(cwd)))
+  onCapabilityOAuthProgress((progress) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(IPC.capAuthOAuthProgress, progress)
+    }
+  })
+  ipcMain.handle(IPC.capAuthStartOAuth, (_e, id: unknown, cwd: unknown) => startCapabilityOAuth(capId(id), cwdArg(cwd)))
+  ipcMain.handle(IPC.capAuthCancelOAuth, (_e, id: unknown) => cancelCapabilityOAuth(capId(id)))
+  ipcMain.handle(IPC.capAuthSaveSecrets, (_e, id: unknown, input: unknown, cwd: unknown) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('bad secrets')
+    const raw = input as Record<string, unknown>
+    const cleanMap = (obj: unknown): Record<string, string> | undefined => {
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined
+      const out: Record<string, string> = {}
+      for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+        if (typeof v === 'string' && k.length > 0 && k.length <= 128) out[k] = v
+      }
+      return out
+    }
+    const sharedClis = Array.isArray(raw.sharedClis) ? raw.sharedClis.filter((c): c is ProfileKind => KINDS.includes(c as ProfileKind)) : undefined
+    const capabilityId = capId(id)
+    saveCapabilityAuthSecrets(capabilityId, {
+      capabilityId,
+      env: cleanMap(raw.env),
+      headers: cleanMap(raw.headers),
+      accountLabel: typeof raw.accountLabel === 'string' ? raw.accountLabel.slice(0, 120) : undefined,
+      sharedClis
+    }, cwdArg(cwd))
+  })
+  ipcMain.handle(IPC.capAuthTrustScript, (_e, id: unknown, cwd: unknown) => trustCapabilityScript(capId(id), cwdArg(cwd)))
+  ipcMain.handle(IPC.capAuthCheckPermission, (_e, id: unknown, cwd: unknown) => checkCapabilitySystemPermission(capId(id), cwdArg(cwd)))
+  ipcMain.handle(IPC.capAuthOpenPermissionSettings, (_e, target: unknown) => {
+    if (target !== 'automation' && target !== 'accessibility' && target !== 'xcode') throw new Error('bad permission target')
+    return openSystemPermissionSettings(target)
+  })
+  ipcMain.handle(IPC.capAuthSetSharedClis, (_e, id: unknown, clis: unknown, cwd: unknown) => {
+    const list = Array.isArray(clis) ? clis.filter((c): c is ProfileKind => KINDS.includes(c as ProfileKind)) : []
+    setCapabilitySharedClis(capId(id), list, cwdArg(cwd))
+  })
+  ipcMain.handle(IPC.capAuthRevoke, (_e, id: unknown) => revokeCapabilityAuth(capId(id)))
 
   // ---- onboarding ------------------------------------------------------------------------
   ipcMain.handle(IPC.onboardingGet, (): OnboardingState => ({ completed: readSettings().onboardingCompleted === true, firstRun }))

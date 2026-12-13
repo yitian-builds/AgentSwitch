@@ -67,7 +67,7 @@ import { isInside } from './gitOps'
 import { invalidateFileIndex } from './fileSearch'
 import { createOutputFilter } from './outputFilter'
 import { normalizeCapabilityName } from '@shared/capabilities'
-import { buildCapabilityContext, planRunCapabilities, type RunCapabilityPlan } from './capabilities/runtime'
+import { buildCapabilityContext, ensureAuthProxyReady, planRunCapabilities, type RunCapabilityPlan } from './capabilities/runtime'
 import {
   DispatchConcurrencyPool,
   DispatchWorktreeBatch,
@@ -1939,6 +1939,7 @@ export class Orchestrator {
       const sessionMcpKey = `${threadId}:${cfg.id}`
       const lockedMcpNames = !slimDispatch && resume ? this.sessionMcp.get(sessionMcpKey) : undefined
       const turnPromptText = `${turn.req.text}\n${step.task ?? ''}`
+      await ensureAuthProxyReady(stepCwd)
       capabilityPlan = planRunCapabilities(cfg, stepCwd, {
         acp: acp || cfg.kind === 'kiro',
         mode: slimDispatch ? 'slim' : 'default',

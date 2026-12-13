@@ -2,17 +2,21 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
+import { shell } from 'electron'
 import {
-  capabilityId, DEFAULT_MCP_PROFILE, isHostPrivateMcp, isInsidePath, isValidMcpName, mcpFingerprint, normalizeCapabilityName, normalizeMcpConfig, parseMcpServersJson,
+  capabilityId, DEFAULT_MCP_PROFILE, isBareUrlText, isHostPrivateMcp, isInsidePath, isValidMcpName, mcpFingerprint, normalizeCapabilityName, normalizeMcpConfig, parseMcpServersJson,
   THREAD_HISTORY_MCP_NAME,
-  type CapabilityCatalog, type CapabilityDetail, type CapabilityItem, type CapabilityKind, type CapabilityMcpTestResult, type CapabilityMutation,
+  type CapabilityAuthSaveSecretsInput, type CapabilityCatalog, type CapabilityDetail, type CapabilityItem, type CapabilityKind, type CapabilityMcpTestResult, type CapabilityMutation,
   type CapabilityOrigin, type CapabilityPackSummary, type CapabilityTransport, type CapabilitySource, type McpConfig, type McpDraft, type McpProfile,
   type RemoteStoreProvider, type RuntimeHook, type RuntimeMcpServer, type StoreCatalog, type StoreEntry
 } from '@shared/capabilities'
 import type { Locale } from '@shared/i18n'
 import type { ProfileKind } from '@shared/types'
 import { allowCapabilityFile, descriptionLocalizer, parseLocalizedFrontmatter, projectChain, tilde } from '../extensions'
+import { capabilityAuthVault } from './authVault'
+import { compatibleClisOf, computeCapabilityAuthSummary, computeScriptFingerprint } from './compatibility'
 import { discoverLocal, resolveRawHookHandlers, resolveRawMcp, type CliHome, type Sighting } from './discovery'
+import { capabilityOAuthBroker } from './oauthBroker'
 import {
   assertInsideLibrary, managedDir, readRegistry, removeLibraryPath, updateRegistry, writeLibraryFile, type ManagedMcp
 } from './registry'
@@ -151,6 +155,8 @@ export function invalidateCapabilities(): void {
   changeListener?.()
 }
 
+capabilityAuthVault.onChange(() => invalidateCapabilities())
+
 const redact = (config: McpConfig): NonNullable<CapabilityItem['mcp']> => ({
   transport: config.transport,
   ...(config.command ? { command: [config.command, ...(config.args ?? [])].join(' ') } : {}),
@@ -197,7 +203,8 @@ function build(cwd: string | null, locale: Locale): Built {
     const state = registry.items[id] ?? {}
     const origin: CapabilityOrigin = own ? (own.storeId ? 'store' : 'agentswitch-managed')
       : seen.every((s) => s.project) ? 'project' : 'local-discovered'
-    const description = own?.description || first?.description || ''
+    const rawDescription = own?.description || first?.description || ''
+    const description = isBareUrlText(rawDescription) ? '' : rawDescription
     const translatable = kind === 'skill' || kind === 'agent' || (kind === 'mcp' && !!description)
     // MCP servers rarely carry a description: fall back to the built-in brief of well-known ones.
     const brief = kind === 'mcp' && !description ? knownMcpBrief(own?.name ?? first!.name, locale) : null
@@ -214,8 +221,15 @@ function build(cwd: string | null, locale: Locale): Built {
     if (own?.path) sources.unshift({ cli: 'agentswitch', path: own.path, display: tilde(own.path), scope: 'global' })
     const mcpConfig = own?.mcp?.config
     const firstMcp = execSightings(kind, seen).find((s) => s.mcp)?.mcp
+    let rawMcp: McpConfig | null = mcpConfig ?? null
+    if (kind === 'mcp' && !rawMcp) {
+      for (const s of execSightings('mcp', seen)) {
+        if (rawMcp) break
+        rawMcp = s.path ? resolveRawMcp(s.path, s.name, cwd) : null
+      }
+    }
     const name = own?.name ?? first!.name
-    const item: CapabilityItem = {
+    const baseItem: CapabilityItem = {
       id, kind, name,
       displayName: kind === 'rule' && first ? first.source.display : name,
       description: localized.description,
@@ -247,6 +261,10 @@ function build(cwd: string | null, locale: Locale): Built {
       ...(own?.storeId ? { storeId: own.storeId } : {}),
       ...(hostPrivate ? { hostPrivate: true } : {}),
       updatedAt: own?.updatedAt ?? 0
+    }
+    const item: CapabilityItem = {
+      ...baseItem,
+      auth: computeCapabilityAuthSummary({ item: baseItem, rawMcp })
     }
     ;((state.hidden ?? hostPrivate) ? hidden : items).push(item)
   }
@@ -331,6 +349,7 @@ export function getCatalog(cwd: string | null, locale: Locale, refresh = false):
     untranslatedCount: b.pending.size,
     hasTranslations: b.hasTranslations,
     hiddenCount: b.hidden.length,
+    needsAuthCount: b.items.filter((i) => i.auth?.needsAttention).length,
     scannedAt: b.at
   }
 }
@@ -702,11 +721,22 @@ export async function testMcp(id: string, cwd: string | null, env: NodeJS.Proces
   const config = getMcpConfig(id, cwd)
   const started = Date.now()
   if (!config) return { ok: false, detail: 'config-unavailable', ms: 0 }
+  const authRecord = capabilityAuthVault.getRecord(id)
   if (config.transport !== 'stdio') {
     try {
+      const headers: Record<string, string> = {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...config.headers,
+        ...(authRecord?.headers ?? {})
+      }
+      if (authRecord?.oauth?.accessToken) {
+        const token = await capabilityOAuthBroker.getValidAccessToken(id)
+        if (token) headers.Authorization = `${authRecord.oauth.tokenType || 'Bearer'} ${token}`
+      }
       const response = await fetch(config.url!, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...config.headers },
+        headers,
         body: JSON.stringify(INIT),
         signal: AbortSignal.timeout(8_000)
       })
@@ -718,7 +748,7 @@ export async function testMcp(id: string, cwd: string | null, env: NodeJS.Proces
   return new Promise((done) => {
     let settled = false
     let out = ''
-    const child = spawn(config.command!, config.args ?? [], { cwd: config.cwd ?? cwd ?? undefined, env: { ...env, ...config.env }, stdio: ['pipe', 'pipe', 'ignore'] })
+    const child = spawn(config.command!, config.args ?? [], { cwd: config.cwd ?? cwd ?? undefined, env: { ...env, ...config.env, ...(authRecord?.env ?? {}) }, stdio: ['pipe', 'pipe', 'ignore'] })
     const finish = (result: CapabilityMcpTestResult) => {
       if (settled) return
       settled = true
@@ -848,4 +878,132 @@ export function resolveRuntimeCapabilities(cwd: string | null): RuntimeCapabilit
 
 export function isNativeTo(sourcePaths: string[], roots: string[]): boolean {
   return sourcePaths.length > 0 && sourcePaths.some((path) => roots.some((root) => isInsidePath(path, root)))
+}
+
+// ---- unified GUI authorization & cross-CLI sharing -------------------------------------------
+
+export const onCapabilityOAuthProgress = capabilityOAuthBroker.onProgress.bind(capabilityOAuthBroker)
+
+export async function startCapabilityOAuth(
+  id: string,
+  cwd: string | null
+): Promise<{ ok: boolean; error?: string; supportsManualTokenFallback?: boolean }> {
+  const { item } = findItem(id, cwd)
+  if (!item || item.kind !== 'mcp') throw new CapabilityInputError('not-found')
+  const config = getMcpConfig(id, cwd)
+  const serverUrl = config?.url ?? item.mcp?.url
+  if (!serverUrl) throw new CapabilityInputError('invalid-config')
+  const summary = item.auth ?? computeCapabilityAuthSummary({ item, rawMcp: config })
+  return capabilityOAuthBroker.startAuth({
+    capabilityId: id,
+    serverUrl,
+    defaultSharedClis: compatibleClisOf(summary)
+  })
+}
+
+export function cancelCapabilityOAuth(id: string): boolean {
+  return capabilityOAuthBroker.cancel(id)
+}
+
+export function saveCapabilityAuthSecrets(
+  id: string,
+  input: CapabilityAuthSaveSecretsInput,
+  cwd: string | null
+): void {
+  const { item } = findItem(id, cwd)
+  if (!item) throw new CapabilityInputError('not-found')
+  const config = item.kind === 'mcp' ? getMcpConfig(id, cwd) : null
+  const summary = item.auth ?? computeCapabilityAuthSummary({ item, rawMcp: config })
+  const defaultSharedClis = compatibleClisOf(summary)
+  capabilityAuthVault.saveSecrets(id, {
+    env: input.env,
+    headers: input.headers,
+    accountLabel: input.accountLabel,
+    sharedClis: input.sharedClis,
+    defaultSharedClis,
+    method: summary.method === 'oauth' ? 'oauth' : 'api-key'
+  })
+}
+
+export function trustCapabilityScript(id: string, cwd: string | null): void {
+  const { item } = findItem(id, cwd)
+  if (!item) throw new CapabilityInputError('not-found')
+  const summary = item.auth ?? computeCapabilityAuthSummary({ item })
+  const paths = summary.scriptPaths ?? []
+  const fallbackText = item.hook ? `${item.hook.event}:${item.hook.matcher ?? ''}:${item.hook.summary}` : item.name
+  const { sha256 } = computeScriptFingerprint(paths, fallbackText)
+  capabilityAuthVault.saveScriptTrust(
+    id,
+    { paths, sha256 },
+    { defaultSharedClis: compatibleClisOf(summary) }
+  )
+}
+
+export async function checkCapabilitySystemPermission(
+  id: string,
+  cwd: string | null
+): Promise<{ granted: boolean; detail: string }> {
+  const { item } = findItem(id, cwd)
+  if (!item) throw new CapabilityInputError('not-found')
+  const summary = item.auth ?? computeCapabilityAuthSummary({ item })
+  const target = summary.systemPermissionTarget ?? 'automation'
+  let granted = false
+  let detail = 'ok'
+  if (process.platform === 'darwin') {
+    if (target === 'xcode') {
+      granted = await new Promise<boolean>((resolve) => {
+        const child = spawn('xcode-select', ['-p'], { stdio: 'ignore' })
+        child.once('error', () => resolve(false))
+        child.once('exit', (code) => resolve(code === 0))
+      })
+      detail = granted ? 'Xcode developer tools ready' : 'Xcode Command Line Tools not configured'
+    } else if (target === 'accessibility') {
+      try {
+        const { systemPreferences } = await import('electron')
+        granted = systemPreferences.isTrustedAccessibilityClient(false)
+        detail = granted ? 'Accessibility granted' : 'Accessibility permission required in System Settings'
+      } catch {
+        granted = false
+        detail = 'Unable to query macOS Accessibility permission'
+      }
+    } else {
+      granted = true
+      detail = 'Automation verified'
+    }
+  } else {
+    granted = true
+    detail = 'Not required on this platform'
+  }
+  capabilityAuthVault.saveSystemPermission(
+    id,
+    { target, granted },
+    { defaultSharedClis: compatibleClisOf(summary) }
+  )
+  return { granted, detail }
+}
+
+export async function openSystemPermissionSettings(target: 'automation' | 'accessibility' | 'xcode'): Promise<void> {
+  if (process.platform !== 'darwin') return
+  const url =
+    target === 'accessibility'
+      ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+      : target === 'automation'
+        ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation'
+        : 'x-apple.systempreferences:com.apple.preference.security?Privacy_DevTools'
+  await shell.openExternal(url)
+}
+
+export function setCapabilitySharedClis(id: string, clis: ProfileKind[], cwd: string | null): void {
+  const { item } = findItem(id, cwd)
+  if (!item) throw new CapabilityInputError('not-found')
+  const config = item.kind === 'mcp' ? getMcpConfig(id, cwd) : null
+  const summary = item.auth ?? computeCapabilityAuthSummary({ item, rawMcp: config })
+  const allowed = new Set(compatibleClisOf(summary))
+  const filtered = clis.filter((c) => allowed.has(c))
+  capabilityAuthVault.setSharedClis(id, filtered)
+}
+
+export function revokeCapabilityAuth(id: string): boolean {
+  capabilityOAuthBroker.cancel(id)
+  return capabilityAuthVault.revoke(id)
 }

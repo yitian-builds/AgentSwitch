@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_MCP_PROFILE, MCP_PROFILES, mcpBrief, type CapabilityItem, type McpProfile } from '@shared/capabilities'
+import type { ProfileKind } from '@shared/types'
 import { useEscape } from '../lib/escStack'
 import { matchesExtensionSearch } from '../lib/slashTrigger'
 import { useAppActions } from '../state/AppContext'
@@ -41,10 +42,14 @@ export function mcpPanelCounts(items: readonly CapabilityItem[]): { total: numbe
   return { total, enabled }
 }
 
-export function ComposerMcpPanel({ projectDir, onInsert, onManage, onAdd, onCancel, onDismiss }: {
+export function ComposerMcpPanel({ projectDir, activeDriverKind, onInsert, onAuthorize, onManage, onAdd, onCancel, onDismiss }: {
   projectDir: string | null
+  /** Active composer driver CLI kind, used to flag unsupported connectors for the current model. */
+  activeDriverKind?: ProfileKind | null
   /** Reference the connector by name in the prompt (and close the panel). */
   onInsert: (item: CapabilityItem) => void
+  /** Open the unified GUI authorization & sharing drawer for this connector. */
+  onAuthorize?: (item: CapabilityItem) => void
   onManage: () => void
   onAdd: () => void
   onCancel: () => void
@@ -78,7 +83,13 @@ export function ComposerMcpPanel({ projectDir, onInsert, onManage, onAdd, onCanc
   useEscape(onCancel, true, onCancel)
 
   const fail = () => toast({ kind: 'error', title: t('cap.saveFailed') })
-  const toggle = (item: CapabilityItem, next: boolean) => void setCapabilityEnabled(item.id, next).catch(fail)
+  const toggle = (item: CapabilityItem, next: boolean) => {
+    if (next && item.auth?.needsAttention && onAuthorize) {
+      onAuthorize(item)
+      return
+    }
+    void setCapabilityEnabled(item.id, next).catch(fail)
+  }
   const pin = (item: CapabilityItem) => void setCapabilityPinned(item.id, !item.pinned).catch(fail)
 
   return (
@@ -135,6 +146,12 @@ export function ComposerMcpPanel({ projectDir, onInsert, onManage, onAdd, onCanc
             {rows.map((item, i) => {
               const highlighted = i === index
               const brief = mcpBrief(item)
+              const driverEntry = activeDriverKind
+                ? item.auth?.cliMatrix.find((entry) => entry.kind === activeDriverKind)
+                : undefined
+              const driverUnsupported = driverEntry?.support === 'unsupported'
+              const needsAuth = !!item.auth?.needsAttention
+              const expired = item.auth?.credentialStatus === 'expired'
               return (
                 <div
                   key={item.id}
@@ -150,19 +167,44 @@ export function ComposerMcpPanel({ projectDir, onInsert, onManage, onAdd, onCanc
                     highlighted ? 'border-(--as-border-strong) bg-(--as-active-bg)' : 'border-(--as-border-hairline) bg-surface-2'
                   }`}
                 >
-                  <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <span aria-hidden data-mcp-dot className={`size-1.5 shrink-0 rounded-full ${item.enabled ? 'bg-(--as-switch-on)' : 'bg-ink-3/45'}`} />
                     <span className={`min-w-0 truncate text-[13px] leading-5 font-semibold ${item.enabled ? 'text-ink' : 'text-ink-2'}`}>{item.displayName || item.name}</span>
                     <span className="shrink-0 rounded-[4px] bg-(--as-hover-bg) px-1.5 py-px text-[10.5px] leading-4 text-ink-3">
                       {item.mcp?.transport ?? 'stdio'}
                     </span>
+                    {driverUnsupported && (
+                      <span
+                        title={driverEntry?.unsupportedReason}
+                        className="shrink-0 rounded-[4px] bg-fill px-1.5 py-px text-[10.5px] leading-4 whitespace-nowrap text-ink-3"
+                      >
+                        {t('cap.composer.unsupportedDriver')}
+                      </span>
+                    )}
+                    {needsAuth && (
+                      <button
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          onAuthorize?.(item)
+                        }}
+                        className={`shrink-0 rounded-[4px] px-1.5 py-px text-[10.5px] font-medium leading-4 whitespace-nowrap transition-colors ${
+                          expired
+                            ? 'bg-red-500/12 text-red-700 hover:bg-red-500/20 dark:text-red-400'
+                            : 'bg-amber-500/12 text-amber-700 hover:bg-amber-500/20 dark:text-amber-400'
+                        }`}
+                      >
+                        {t(expired ? 'cap.auth.badgeExpired' : 'cap.auth.badgePending')}
+                      </button>
+                    )}
                     <span className="ml-auto flex shrink-0 items-center gap-1.5">
                       <PinStar pinned={item.pinned} visible={highlighted} onToggle={() => pin(item)} />
                       <Switch size="sm" on={item.enabled} label={t(item.enabled ? 'cap.disable' : 'cap.enable')} onChange={(next) => toggle(item, next)} />
                     </span>
                   </div>
                   <p data-mcp-brief title={brief} className="min-w-0 truncate pl-3.5 text-[12px] leading-[1.45] text-ink-3">
-                    {brief || ' '}
+                    {brief || '\u00a0'}
                   </p>
                 </div>
               )

@@ -1,0 +1,291 @@
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { CapabilityItem, McpConfig } from '@shared/capabilities'
+import { createCapabilityAuthVault, type VaultCipher } from './authVault'
+import { computeCapabilityAuthSummary, computeScriptFingerprint } from './compatibility'
+import { createMcpAuthProxy } from './mcpAuthProxy'
+import { createCapabilityOAuthBroker } from './oauthBroker'
+
+function createMockCipher(available = true): VaultCipher {
+  const key = 0x5a
+  return {
+    available: () => available,
+    encrypt: (plain) => Buffer.from(Buffer.from(plain, 'utf8').map((b) => b ^ key)).toString('base64'),
+    decrypt: (encoded) => Buffer.from(Buffer.from(encoded, 'base64').map((b) => b ^ key)).toString('utf8')
+  }
+}
+
+const tempDirs: string[] = []
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'as-cap-auth-test-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  while (tempDirs.length) {
+    const dir = tempDirs.pop()!
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+describe('CapabilityAuthVault', () => {
+  it('encrypts credentials atomically with mode 0600 and never writes plaintext to disk', () => {
+    const dir = makeTempDir()
+    const vaultFile = join(dir, 'capabilities-auth.enc.json')
+    const vault = createCapabilityAuthVault({ filePath: vaultFile, cipher: createMockCipher(true) })
+
+    vault.saveSecrets('mcp:demo', {
+      headers: { 'X-Demo-Key': 'val-alpha' },
+      env: { DEMO_KEY: 'val-beta' },
+      defaultSharedClis: ['claude', 'codex', 'gemini', 'kiro']
+    })
+
+    const rawDisk = readFileSync(vaultFile, 'utf8')
+    expect(rawDisk).not.toContain('val-alpha')
+    expect(rawDisk).not.toContain('val-beta')
+    const envelope = JSON.parse(rawDisk) as { v: number; enc: string; payload: string }
+    expect(envelope.v).toBe(1)
+    expect(envelope.enc).toBe('safeStorage')
+    expect(statSync(vaultFile).mode & 0o777).toBe(0o600)
+
+    vault.resetCache()
+    const record = vault.getRecord('mcp:demo')
+    expect(record?.headers?.['X-Demo-Key']).toBe('val-alpha')
+    expect(record?.sharedClis).toEqual(['claude', 'codex', 'gemini', 'kiro'])
+    expect(vault.isSharedWith('mcp:demo', 'claude')).toBe(true)
+    expect(vault.isSharedWith('mcp:demo', 'reasonix')).toBe(false)
+
+    vault.setSharedClis('mcp:demo', ['claude', 'gemini'])
+    expect(vault.isSharedWith('mcp:demo', 'codex')).toBe(false)
+    expect(vault.isSharedWith('mcp:demo', 'gemini')).toBe(true)
+
+    expect(vault.revoke('mcp:demo')).toBe(true)
+    expect(vault.getRecord('mcp:demo')).toBeNull()
+  })
+
+  it('refuses to persist plaintext when safeStorage is unavailable', () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(false) })
+    expect(() => vault.saveSecrets('mcp:test', { env: { K: 'v' }, defaultSharedClis: ['claude'] })).toThrow(/safeStorage/i)
+  })
+})
+
+describe('CapabilityOAuthBroker', () => {
+  it('completes OAuth 2.1 + PKCE flow via loopback callback and stores a single shared credential', async () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+    let capturedVerifier = ''
+    let capturedChallenge = ''
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.endsWith('/.well-known/oauth-protected-resource')) {
+        return new Response(JSON.stringify({ authorization_servers: ['https://mock-auth.test'], scopes_supported: ['read'] }), { status: 200 })
+      }
+      if (url.endsWith('/.well-known/oauth-authorization-server')) {
+        return new Response(JSON.stringify({
+          authorization_endpoint: 'https://mock-auth.test/authorize',
+          token_endpoint: 'https://mock-auth.test/token',
+          registration_endpoint: 'https://mock-auth.test/register'
+        }), { status: 200 })
+      }
+      if (url === 'https://mock-auth.test/register') {
+        return new Response(JSON.stringify({ client_id: 'dyn-client-1' }), { status: 201 })
+      }
+      if (url === 'https://mock-auth.test/token') {
+        const params = new URLSearchParams(String(init?.body ?? ''))
+        capturedVerifier = params.get('code_verifier') ?? ''
+        expect(params.get('grant_type')).toBe('authorization_code')
+        expect(params.get('code')).toBe('code-123')
+        return new Response(JSON.stringify({
+          access_token: 'a1',
+          refresh_token: 'r1',
+          token_type: 'Bearer',
+          expires_in: 3600,
+          workspace: 'team-demo'
+        }), { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const broker = createCapabilityOAuthBroker({
+      vault,
+      fetcher: mockFetch as unknown as typeof fetch,
+      openExternal: async (authorizeUrl) => {
+        const parsed = new URL(authorizeUrl)
+        capturedChallenge = parsed.searchParams.get('code_challenge') ?? ''
+        const redirectUri = parsed.searchParams.get('redirect_uri')!
+        const state = parsed.searchParams.get('state')!
+        await fetch(`${redirectUri}?code=code-123&state=${encodeURIComponent(state)}`)
+      }
+    })
+
+    const res = await broker.startAuth({
+      capabilityId: 'mcp:figma',
+      serverUrl: 'https://mock-mcp.test/mcp',
+      defaultSharedClis: ['claude', 'codex', 'gemini', 'kiro']
+    })
+
+    expect(res.ok).toBe(true)
+    const expectedChallenge = createHash('sha256')
+      .update(capturedVerifier)
+      .digest('base64')
+      .replace(/\+/gu, '-')
+      .replace(/\//gu, '_')
+      .replace(/=+$/u, '')
+    expect(capturedChallenge).toBe(expectedChallenge)
+    expect(vault.getRecord('mcp:figma')?.oauth?.accessToken).toBe('a1')
+    expect(vault.getRecord('mcp:figma')?.accountLabel).toBe('team-demo')
+  })
+
+  it('coalesces concurrent token refreshes via Single-Flight and marks expired on failure', async () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+    vault.saveOAuth(
+      'mcp:linear',
+      { accessToken: 'old', refreshToken: 'r1', tokenEndpoint: 'https://mock-auth.test/token', clientId: 'c1', expiresAt: Date.now() - 5000 },
+      { defaultSharedClis: ['claude', 'codex'] }
+    )
+
+    let refreshCalls = 0
+    const mockFetch = vi.fn(async () => {
+      refreshCalls += 1
+      await new Promise((r) => setTimeout(r, 25))
+      return new Response(JSON.stringify({ access_token: 'new-2', refresh_token: 'r2', expires_in: 3600 }), { status: 200 })
+    })
+
+    const broker = createCapabilityOAuthBroker({ vault, fetcher: mockFetch as unknown as typeof fetch })
+    const results = await Promise.all([
+      broker.getValidAccessToken('mcp:linear'),
+      broker.getValidAccessToken('mcp:linear'),
+      broker.getValidAccessToken('mcp:linear'),
+      broker.getValidAccessToken('mcp:linear')
+    ])
+
+    expect(refreshCalls).toBe(1)
+    expect(results).toEqual(['new-2', 'new-2', 'new-2', 'new-2'])
+
+    const failBroker = createCapabilityOAuthBroker({
+      vault,
+      fetcher: vi.fn(async () => new Response('invalid_grant', { status: 400 })) as unknown as typeof fetch
+    })
+    expect(await failBroker.getValidAccessToken('mcp:linear', { forceRefresh: true })).toBeNull()
+    expect(vault.getRecord('mcp:linear')?.expired).toBe(true)
+  })
+})
+
+describe('McpAuthProxy', () => {
+  it('shares one credential across CLIs, returns 403 immediately on pause, and retries once on upstream 401', async () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+    vault.saveOAuth(
+      'mcp:demo',
+      { accessToken: 'v1', refreshToken: 'r1', tokenEndpoint: 'https://mock-auth.test/token', clientId: 'c1', expiresAt: Date.now() + 3600_000 },
+      { defaultSharedClis: ['claude', 'codex', 'gemini'] }
+    )
+
+    let upstreamCalls = 0
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      if (url === 'https://mock-auth.test/token') {
+        return new Response(JSON.stringify({ access_token: 'v2', refresh_token: 'r2', expires_in: 3600 }), { status: 200 })
+      }
+      if (url.startsWith('https://mock-mcp.test')) {
+        upstreamCalls += 1
+        if (headers.Authorization === 'Bearer v1') return new Response('{}', { status: 401 })
+        return new Response(JSON.stringify({ ok: true, auth: headers.Authorization }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'mcp-session-id': 'sess-1' }
+        })
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const broker = createCapabilityOAuthBroker({ vault, fetcher: mockFetch as unknown as typeof fetch })
+    const proxy = createMcpAuthProxy({ vault, oauthBroker: broker, fetcher: mockFetch as unknown as typeof fetch })
+
+    try {
+      const claudeUrl = await proxy.proxyUrlFor('mcp:demo', 'claude', { url: 'https://mock-mcp.test/mcp' })
+      const codexUrl = await proxy.proxyUrlFor('mcp:demo', 'codex', { url: 'https://mock-mcp.test/mcp' })
+
+      const res1 = await fetch(claudeUrl, { method: 'POST', body: '{}' })
+      expect(res1.status).toBe(200)
+      expect(res1.headers.get('mcp-session-id')).toBe('sess-1')
+      expect(await res1.json()).toEqual({ ok: true, auth: 'Bearer v2' })
+      expect(upstreamCalls).toBe(2)
+
+      const res2 = await fetch(codexUrl, { method: 'POST', body: '{}' })
+      expect(res2.status).toBe(200)
+      expect(await res2.json()).toEqual({ ok: true, auth: 'Bearer v2' })
+
+      vault.setSharedClis('mcp:demo', ['claude', 'gemini'])
+      expect((await fetch(codexUrl, { method: 'POST', body: '{}' })).status).toBe(403)
+      expect((await fetch(claudeUrl, { method: 'POST', body: '{}' })).status).toBe(200)
+
+      const badUrl = claudeUrl.replace(/\/mcp\/[^/]+\//u, '/mcp/invalid-session/')
+      expect((await fetch(badUrl, { method: 'POST', body: '{}' })).status).toBe(404)
+    } finally {
+      await proxy.stop()
+    }
+  })
+})
+
+describe('computeCapabilityAuthSummary', () => {
+  it('marks SSE MCP as unsupported on Codex and Reasonix, and OAuth-proxied on Claude/Gemini/Kiro', () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+    const item: Pick<CapabilityItem, 'id' | 'kind' | 'name' | 'origin' | 'sourcePath' | 'sources' | 'mcp' | 'hook' | 'tags' | 'syncCrossCli'> = {
+      id: 'mcp:figma',
+      kind: 'mcp',
+      name: 'figma',
+      origin: 'agentswitch-managed',
+      sources: [],
+      mcp: { transport: 'sse', url: 'https://mock-mcp.test/sse', envKeys: [], headerKeys: [] }
+    }
+    const rawMcp: McpConfig = { transport: 'sse', url: 'https://mock-mcp.test/sse' }
+
+    const summary = computeCapabilityAuthSummary({ item, rawMcp, vault })
+    expect(summary.method).toBe('oauth')
+    expect(summary.credentialStatus).toBe('missing')
+    expect(summary.supportedCount).toBe(3)
+    const byCli = Object.fromEntries(summary.cliMatrix.map((e) => [e.kind, e]))
+    expect(byCli.claude.support).toBe('proxied')
+    expect(byCli.codex.support).toBe('unsupported')
+    expect(byCli.reasonix.support).toBe('unsupported')
+  })
+
+  it('detects Claude-only hook compatibility and marks script-trust expired when script content changes', () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+    const scriptPath = join(dir, 'guard.sh')
+    writeFileSync(scriptPath, 'echo safe\n', 'utf8')
+
+    const item: Pick<CapabilityItem, 'id' | 'kind' | 'name' | 'origin' | 'sourcePath' | 'sources' | 'mcp' | 'hook' | 'tags' | 'syncCrossCli'> = {
+      id: 'hook:claude-guard',
+      kind: 'hook',
+      name: 'claude-guard',
+      origin: 'local-discovered',
+      sourcePath: join(dir, 'settings.json'),
+      sources: [{ cli: 'claude', scope: 'global', path: join(dir, 'settings.json'), display: 'claude-user-settings.json' }],
+      hook: { event: 'PreToolUse', matcher: 'Bash', type: 'command', summary: `sh ${scriptPath}`, protocol: 'claude' }
+    }
+
+    const before = computeCapabilityAuthSummary({ item, vault })
+    expect(before.method).toBe('script-trust')
+    expect(before.credentialStatus).toBe('missing')
+    expect(before.supportedCount).toBe(1)
+
+    const fp = computeScriptFingerprint([scriptPath])
+    vault.saveScriptTrust(item.id, { paths: [scriptPath], sha256: fp.sha256 }, { defaultSharedClis: ['claude'] })
+    expect(computeCapabilityAuthSummary({ item, vault }).credentialStatus).toBe('authorized')
+
+    writeFileSync(scriptPath, 'echo changed\n', 'utf8')
+    expect(computeCapabilityAuthSummary({ item, vault }).credentialStatus).toBe('expired')
+  })
+})

@@ -14,7 +14,7 @@ import type { ReviewNotesState } from '@shared/reviewNotes'
 import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceCacheSnapshot, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
 import type { CommitImportRequest, CommitImportResult, ExportThreadsOptions, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
-import type { CapabilityCatalog, CapabilityDetail, CapabilityMcpTestResult, CapabilityMutation, McpConfig, McpDraft, StoreCatalog } from '@shared/capabilities'
+import type { CapabilityAuthSaveSecretsInput, CapabilityCatalog, CapabilityDetail, CapabilityMcpTestResult, CapabilityMutation, CapabilityOAuthProgress, McpConfig, McpDraft, StoreCatalog } from '@shared/capabilities'
 import {
   IPC,
   type PermissionAnswer,
@@ -382,7 +382,21 @@ const api = {
     install: (entryId: string, values?: Record<string, string>): Promise<string> => ipcRenderer.invoke(IPC.capInstall, entryId, values),
     detail: (id: string): Promise<CapabilityDetail> => ipcRenderer.invoke(IPC.capDetail, id),
     testMcp: (id: string, cwd: string | null): Promise<CapabilityMcpTestResult> => ipcRenderer.invoke(IPC.capTestMcp, id, cwd),
-    onChanged: (cb: () => void) => subscribe<void>(IPC.capChanged, () => cb())
+    onChanged: (cb: () => void) => subscribe<void>(IPC.capChanged, () => cb()),
+    startOAuth: (id: string, cwd: string | null): Promise<{ ok: boolean; error?: string; supportsManualTokenFallback?: boolean }> =>
+      ipcRenderer.invoke(IPC.capAuthStartOAuth, id, cwd),
+    cancelOAuth: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC.capAuthCancelOAuth, id),
+    onOAuthProgress: (cb: (progress: CapabilityOAuthProgress) => void) => subscribe(IPC.capAuthOAuthProgress, cb),
+    saveAuthSecrets: (id: string, input: CapabilityAuthSaveSecretsInput, cwd: string | null): Promise<void> =>
+      ipcRenderer.invoke(IPC.capAuthSaveSecrets, id, input, cwd),
+    trustScript: (id: string, cwd: string | null): Promise<void> => ipcRenderer.invoke(IPC.capAuthTrustScript, id, cwd),
+    checkPermission: (id: string, cwd: string | null): Promise<{ granted: boolean; detail: string }> =>
+      ipcRenderer.invoke(IPC.capAuthCheckPermission, id, cwd),
+    openPermissionSettings: (target: 'automation' | 'accessibility' | 'xcode'): Promise<void> =>
+      ipcRenderer.invoke(IPC.capAuthOpenPermissionSettings, target),
+    setSharedClis: (id: string, clis: ProfileKind[], cwd: string | null): Promise<void> =>
+      ipcRenderer.invoke(IPC.capAuthSetSharedClis, id, clis, cwd),
+    revokeAuth: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC.capAuthRevoke, id)
   },
   onboarding: {
     get: (): Promise<OnboardingState> => ipcRenderer.invoke(IPC.onboardingGet),

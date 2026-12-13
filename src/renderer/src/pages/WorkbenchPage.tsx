@@ -4596,10 +4596,16 @@ function Composer({
             className={'as-composer-skills ' + completionSize}>
             <ComposerMcpPanel
               projectDir={projectDir}
+              activeDriverKind={driver?.kind}
               onInsert={(item) => insertCapability({
                 type: 'mcp',
                 item: { name: item.name, source: 'global', transport: item.mcp?.transport ?? 'stdio', state: item.enabled ? 'on' : 'off', command: item.mcp?.command, url: item.mcp?.url }
               })}
+              onAuthorize={(item) => {
+                dismissQuickSkills()
+                requestStoreView('mcp', { authCapabilityId: item.id })
+                openSettings('extensions')
+              }}
               onDismiss={dismissQuickSkills}
               onCancel={() => {
                 dismissQuickSkills()

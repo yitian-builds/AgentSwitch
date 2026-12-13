@@ -17,6 +17,9 @@ import { projectChain, scanCliHome } from '../extensions'
 import { resolveProfileDir } from '../profiles'
 import { realHome } from '../shellEnv'
 
+import { capabilityAuthVault, type CapabilityAuthVault } from './authVault'
+import { mcpAuthProxy, type McpAuthProxy } from './mcpAuthProxy'
+
 /**
  * Turns the global library into per-run inputs, without touching any CLI config file:
  *
@@ -39,7 +42,7 @@ export interface RunCapabilityPlan {
   mcp: RuntimeMcpServer[]
   /** Hooks in this engine's protocol (others are filtered out). */
   hooks: RuntimeHook[]
-  skipped: { name: string; reason: 'transport' | 'native' | 'channel' | 'tier' }[]
+  skipped: { name: string; reason: 'transport' | 'native' | 'channel' | 'tier' | 'auth' }[]
   /** Folders the CLI already reads natively for this account + project. */
   nativeRoots: string[]
   /** Rules / skills / agents for the orchestrator's context injection. */
@@ -60,6 +63,27 @@ export interface PlanRunCapabilitiesOpts {
   explicitMcp?: readonly string[]
   /** Warm-session MCP allowlist locked when the session was first created (protects prefix cache). */
   lockedMcpNames?: readonly string[]
+  /** Optional vault override (for tests). */
+  authVault?: CapabilityAuthVault
+  /** Optional loopback auth proxy override (for tests). */
+  authProxy?: McpAuthProxy
+}
+
+/** Ensures the on-demand loopback auth proxy is running when any enabled remote MCP has vault credentials. */
+export async function ensureAuthProxyReady(
+  cwd: string | null,
+  vault: CapabilityAuthVault = capabilityAuthVault,
+  proxy: McpAuthProxy = mcpAuthProxy
+): Promise<void> {
+  const runtime = resolveRuntimeCapabilities(cwd)
+  const needsProxy = runtime.mcp.some((server) => {
+    if (server.config.transport === 'stdio' || !server.config.url) return false
+    const record = vault.getRecord(server.id)
+    return Boolean(record && !record.expired && (record.oauth?.accessToken || (record.headers && Object.keys(record.headers).length > 0)))
+  })
+  if (needsProxy) {
+    await proxy.ensureStarted()
+  }
 }
 
 /** Native folders for this account + project (their skills / rules / hooks load without our help). */
@@ -119,6 +143,8 @@ export function planRunCapabilities(
   opts: PlanRunCapabilitiesOpts = {},
   runtime: RuntimeCapabilities = resolveRuntimeCapabilities(cwd)
 ): RunCapabilityPlan {
+  const vault = opts.authVault ?? capabilityAuthVault
+  const proxy = opts.authProxy ?? mcpAuthProxy
   const nativeRoots = nativeRootsFor(cfg, cwd)
   const mode = opts.mode ?? 'default'
   const mcpProfile = opts.mcpProfile ?? runtime.mcpProfile ?? DEFAULT_MCP_PROFILE
@@ -129,7 +155,7 @@ export function planRunCapabilities(
   const locked = opts.lockedMcpNames ? new Set(opts.lockedMcpNames.map(normalizeCapabilityName)) : null
 
   const selected: RuntimeMcpServer[] = []
-  const tierSkipped: { name: string; reason: 'tier' }[] = []
+  const tierSkipped: { name: string; reason: 'tier' | 'auth' }[] = []
   if (support.channel === 'none') {
     selected.push(...runtime.mcp)
   } else {
@@ -155,20 +181,73 @@ export function planRunCapabilities(
           explicit.has(norm)
         )
       }
-      if (keep) selected.push(server)
-      else tierSkipped.push({ name: server.name, reason: 'tier' })
+      if (!keep) {
+        tierSkipped.push({ name: server.name, reason: 'tier' })
+        continue
+      }
+
+      // Apply unified GUI auth & per-CLI sharing gate without touching CLI config directories.
+      const record = vault.getRecord(server.id)
+      if (record) {
+        if (record.expired || !record.sharedClis.includes(cfg.kind)) {
+          tierSkipped.push({ name: server.name, reason: 'auth' })
+          continue
+        }
+        if (server.config.transport === 'stdio' && record.env && Object.keys(record.env).length > 0) {
+          selected.push({
+            ...server,
+            config: {
+              ...server.config,
+              env: { ...(server.config.env ?? {}), ...record.env }
+            }
+          })
+          continue
+        }
+        if (
+          server.config.transport !== 'stdio' &&
+          server.config.url &&
+          (record.oauth?.accessToken || (record.headers && Object.keys(record.headers).length > 0))
+        ) {
+          const proxyUrl = proxy.getProxyUrlSync(server.id, cfg.kind, {
+            url: server.config.url,
+            baseHeaders: server.config.headers
+          })
+          if (proxyUrl) {
+            // Strip Authorization/secret headers so plaintext tokens never enter CLI args or runtime files.
+            const safeHeaders: Record<string, string> = {}
+            for (const [k, v] of Object.entries(server.config.headers ?? {})) {
+              if (!/^authorization$/iu.test(k) && !/\$\{[A-Z0-9_]+\}/u.test(v)) safeHeaders[k] = v
+            }
+            selected.push({
+              ...server,
+              config: {
+                ...server.config,
+                url: proxyUrl,
+                ...(Object.keys(safeHeaders).length ? { headers: safeHeaders } : { headers: undefined })
+              }
+            })
+            continue
+          }
+        }
+      }
+      selected.push(server)
     }
   }
 
   const nativeMatch = support.channel === 'acp' ? nativeGeminiMcpMatch(cfg, cwd) : undefined
   const { usable, skipped } = partitionMcpForEngine(selected, support, nativeRoots, nativeMatch)
+  const allowedHooks = compatibleHooks(cfg.kind, runtime.hooks, nativeRoots).filter((hook) => {
+    const record = vault.getRecord(hook.id)
+    if (!record) return true
+    return !record.expired && record.sharedClis.includes(cfg.kind)
+  })
   return {
     kind: cfg.kind,
     mode,
     mcpProfile,
     syncCrossCliRules,
     mcp: usable,
-    hooks: compatibleHooks(cfg.kind, runtime.hooks, nativeRoots),
+    hooks: allowedHooks,
     skipped: [...tierSkipped, ...skipped.map(({ server, reason }) => ({ name: server.name, reason }))],
     nativeRoots,
     context: { rules: runtime.rules, skills: runtime.skills, agents: runtime.agents }

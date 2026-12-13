@@ -49,6 +49,99 @@ export interface CapabilitySource {
   plugin?: string
 }
 
+/** Fixed display & matrix order for the 5 supported CLI engines. */
+export const CAPABILITY_CLI_ORDER: readonly ProfileKind[] = ['claude', 'codex', 'gemini', 'reasonix', 'kiro']
+
+export type CapabilityAuthMethod =
+  | 'none'
+  | 'oauth'
+  | 'api-key'
+  | 'script-trust'
+  | 'system-permission'
+
+export type CapabilityCredentialStatus =
+  | 'not-required'
+  | 'missing'
+  | 'authorized'
+  | 'expired'
+
+export type CliCapabilitySupportLevel =
+  | 'native'
+  | 'proxied'
+  | 'injected'
+  | 'unsupported'
+
+export type CliShareState =
+  | 'not-required'
+  | 'shared'
+  | 'paused'
+  | 'awaiting-auth'
+  | 'expired'
+  | 'unsupported'
+
+export interface CapabilityAuthFieldSpec {
+  key: string
+  label: string
+  target: 'env' | 'header'
+  secret: boolean
+  required: boolean
+  placeholder?: string
+  /** Only boolean presence is exposed to renderer; plaintext secrets never cross IPC. */
+  hasValue?: boolean
+}
+
+export interface CapabilityCliMatrixEntry {
+  kind: ProfileKind
+  support: CliCapabilitySupportLevel
+  unsupportedReason?: string
+  shareState: CliShareState
+}
+
+export interface CapabilityAuthSummary {
+  required: boolean
+  method: CapabilityAuthMethod
+  credentialStatus: CapabilityCredentialStatus
+  authorizedAt?: number
+  expiresAt?: number
+  accountLabel?: string
+  supportsManualTokenFallback?: boolean
+  fields?: CapabilityAuthFieldSpec[]
+  scriptPaths?: string[]
+  scriptSha256?: string
+  /** Read-only snippet preview for the script-trust drawer. */
+  scriptPreview?: string
+  systemPermissionTarget?: 'automation' | 'accessibility' | 'xcode'
+  /** Always contains all 5 CLIs in CAPABILITY_CLI_ORDER. */
+  cliMatrix: CapabilityCliMatrixEntry[]
+  supportedCount: number
+  sharedCount: number
+  needsAttention: boolean
+}
+
+export type CapabilityOAuthStage =
+  | 'discovering'
+  | 'waiting-browser'
+  | 'exchanging'
+  | 'authorized'
+  | 'failed'
+  | 'cancelled'
+
+export interface CapabilityOAuthProgress {
+  capabilityId: string
+  stage: CapabilityOAuthStage
+  message?: string
+  authorizeUrl?: string
+  supportsManualTokenFallback?: boolean
+}
+
+export interface CapabilityAuthSaveSecretsInput {
+  capabilityId: string
+  env?: Record<string, string>
+  headers?: Record<string, string>
+  accountLabel?: string
+  sharedClis?: ProfileKind[]
+}
+
 export interface CapabilityItem {
   /** Stable global id: `<kind>:<normalized name>` (rules/hooks: content-addressed). */
   id: string
@@ -93,6 +186,8 @@ export interface CapabilityItem {
   agent?: { model: string | null; tools: string | null }
   /** Rule: size of the instruction file. */
   rule?: { bytes: number; scope: 'global' | 'project' | 'managed' | 'plugin' }
+  /** Unified one-time GUI auth status, 5-CLI compatibility matrix, and live sharing state. */
+  auth?: CapabilityAuthSummary
   /** Store id this item was installed from. */
   storeId?: string
   /** MCP private to a host app (ChatGPT / Codex desktop runtime): hidden and off by default. */
@@ -121,6 +216,8 @@ export interface CapabilityCatalog {
   untranslatedCount: number
   hasTranslations: boolean
   hiddenCount: number
+  /** Number of capabilities requiring user authorization or re-authorization. */
+  needsAuthCount?: number
   scannedAt: number
 }
 
@@ -640,8 +737,17 @@ export function mcpSourceLabel(mcp: Pick<NonNullable<CapabilityItem['mcp']>, 'tr
   return mcp.command ? mcpProgramName(mcp.command) : ''
 }
 
-/** One-line MCP summary for compact lists: readable description first, never a raw path. */
+/** True when a description is just a bare URL (e.g. `https://mcp.stripe.com`) rather than a readable summary. */
+export function isBareUrlText(text: string | undefined | null): boolean {
+  if (!text) return false
+  return /^https?:\/\/\S+$/iu.test(text.trim())
+}
+
+/** One-line MCP summary for compact lists: readable description first, never a bare URL or raw path. */
 export function mcpBrief(item: Pick<CapabilityItem, 'description' | 'translatedDescription' | 'mcp'>, original = false): string {
-  const text = (original ? item.description || item.translatedDescription : item.translatedDescription || item.description)?.trim()
-  return text || mcpSourceLabel(item.mcp)
+  const preferred = (original ? item.description || item.translatedDescription : item.translatedDescription || item.description)?.trim()
+  if (preferred && !isBareUrlText(preferred)) return preferred
+  const alt = (original ? item.translatedDescription : item.description)?.trim()
+  if (alt && !isBareUrlText(alt)) return alt
+  return mcpSourceLabel(item.mcp)
 }
