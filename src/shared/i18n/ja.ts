@@ -2711,8 +2711,8 @@ export const ja: Dict = {
   'discover.metricEngines': '対応エンジン',
   'discover.metricUpdated': '最終更新',
   'discover.engineCompat': '5 エンジン対応状況',
-  'discover.openInInstalled': '「インストール済み」で開く',
-  'discover.installL1Button': 'サンドボックスへ導入（ソース確認）',
+  'discover.openInInstalled': '「インストール済み」で管理 →',
+  'discover.installL1Button': 'AgentSwitch に導入',
   'discover.sendToAiInstall': 'メインウィンドウの AI に導入を依頼',
   'discover.sendToAiEvaluate': 'メインウィンドウの AI に適合性を相談',
   'discover.selectHint': '左のリストからツールを選ぶと詳細と導入手順が表示されます',
@@ -2737,5 +2737,15 @@ export const ja: Dict = {
   'discover.compareCountBtn': '比較 ({n}/4)',
   'discover.devSpecTitle': '開発者向け仕様プレビュー',
   'discover.attributionFooter': 'データ提供：agentindex.app 公開カタログ・ゼロテレメトリ',
-  'discover.browseWeb': 'Web 版を見る'
+  'discover.browseWeb': 'Web 版を見る',
+  'discover.compareEmptyHint': '2〜4 件のツールを選んで横並び比較',
+  'discover.tabDetail': 'ツール詳細',
+  'discover.tabCompare': '横並び比較 ({n})',
+  'discover.askAiCompareN': 'この {n} 件をメインウィンドウの AI に比較相談',
+  'discover.compareActionRow': '操作',
+  'discover.lastSyncedAt': '最終同期：{time}',
+  'discover.copyInstallCmd': 'インストールコマンドをコピー',
+  'discover.sendToAiEvaluateL3': 'メインウィンドウの AI に選定を相談',
+  'discover.compareBestList': '上位 {n} 件を比較',
+  'discover.tierL2Short': 'AI 導入'
 }

@@ -59,6 +59,7 @@ const CATEGORY_LABEL: Record<StoreCategory, MsgKey> = {
 
 const ghostBtn = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] whitespace-nowrap text-ink-2 transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-50'
 const primaryBtn = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-(--as-primary-btn-bg) px-2.5 text-[12px] font-medium whitespace-nowrap text-(--as-primary-btn-fg) transition-opacity duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:opacity-90 disabled:opacity-50'
+const secondaryHeaderBtn = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2.5 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-50'
 const amberAuthBtn = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/12 px-2.5 text-[12px] font-medium whitespace-nowrap text-amber-800 transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:bg-amber-500/20 disabled:opacity-50 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25'
 const fieldCls = 'h-8 w-full min-w-0 rounded-md border border-hairline bg-surface px-2.5 text-[12.5px] text-ink outline-none placeholder:text-ink-3 focus:border-accent'
 
@@ -1696,7 +1697,7 @@ export function CapabilityStoreView({
             </button>
           )}
         </label>
-        <button type="button" className={`as-no-drag no-drag ${primaryBtn}`} onClick={() => setAdding('mcp')}><IconPlus size={13} />{t('cap.addImport')}</button>
+        <button type="button" data-store-add-btn data-variant={view === 'discover' ? 'secondary' : 'primary'} className={`as-no-drag no-drag ${view === 'discover' ? secondaryHeaderBtn : primaryBtn}`} onClick={() => setAdding('mcp')}><IconPlus size={13} />{t('cap.addImport')}</button>
         <button type="button" onClick={() => { if (view === 'discover') setDiscoverRefreshSeq((s) => s + 1); else void reload() }} disabled={view === 'installed' && loading} aria-label={t('ext.reload')}
           className="as-no-drag no-drag grid size-7 shrink-0 place-items-center rounded-md text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-60">
           {view === 'installed' && loading ? <Spinner size={12} /> : <IconRefresh size={14} />}

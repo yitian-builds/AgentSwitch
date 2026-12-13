@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AgentIndexActionTier,
   AgentIndexBestList,
@@ -32,6 +32,7 @@ export interface AgentIndexDiscoverViewProps {
   query: string
   refreshSeq: number
   initialSlug?: string | null
+  initialSnapshot?: AgentIndexSnapshot | null
   onJumpToInstalled: (capabilityId: string, openAuth?: boolean) => void
   onCatalogStatsChange?: (stats: { total: number; source: AgentIndexSnapshot['source']; loading: boolean }) => void
 }
@@ -56,8 +57,16 @@ const ENGINE_LABEL: Record<ProfileKind, string> = {
 const PAGE_SIZE = 60
 
 function formatCompactNum(n: number): string {
-  if (n >= 1000) return `${(n / 1000).toFixed(n >= 10000 ? 1 : 1)}k`
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
   return String(n)
+}
+
+function formatSyncTime(val: number | string | null | undefined): string | null {
+  if (val === null || val === undefined || val === '') return null
+  const date = new Date(val)
+  if (Number.isNaN(date.getTime())) return null
+  const pad = (v: number) => String(v).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
 function localizedText(
@@ -71,14 +80,41 @@ function localizedText(
   return fallback
 }
 
-function tierBadgeStyle(tier: AgentIndexActionTier): { labelKey: Parameters<typeof t>[0]; cls: string } {
+function tierBadgeStyle(
+  tier: AgentIndexActionTier,
+  compact = false
+): { labelKey: Parameters<typeof t>[0]; cls: string } {
   if (tier === 'l1-install') {
     return { labelKey: 'discover.tierL1', cls: 'bg-ok-soft text-ok' }
   }
   if (tier === 'l2-ai-assist') {
-    return { labelKey: 'discover.tierL2', cls: 'bg-info-soft text-info' }
+    return { labelKey: compact ? 'discover.tierL2Short' : 'discover.tierL2', cls: 'bg-info-soft text-info' }
   }
-  return { labelKey: 'discover.tierL3', cls: 'bg-black/[0.06] text-ink-2' }
+  return { labelKey: 'discover.tierL3', cls: 'bg-fill text-ink-2' }
+}
+
+/** Pure keyboard-stepping helper for middle list Up/Down navigation (exported for tests). */
+export function stepSelectionIndex(slugs: readonly string[], current: string | null, delta: -1 | 1): string | null {
+  if (slugs.length === 0) return null
+  const idx = current ? slugs.indexOf(current) : -1
+  if (idx < 0) return delta > 0 ? slugs[0] : slugs[slugs.length - 1]
+  const next = Math.max(0, Math.min(slugs.length - 1, idx + delta))
+  return slugs[next]
+}
+
+/** Pure compare list toggle with max-4 cap (exported for tests). */
+export function toggleCompareList(
+  prev: readonly string[],
+  slug: string,
+  max = 4
+): { next: string[]; hitLimit: boolean; added: boolean } {
+  if (prev.includes(slug)) {
+    return { next: prev.filter((s) => s !== slug), hitLimit: false, added: false }
+  }
+  if (prev.length >= max) {
+    return { next: [...prev], hitLimit: true, added: false }
+  }
+  return { next: [...prev, slug], hitLimit: false, added: true }
 }
 
 export function buildL2InstallPrompt(item: AgentIndexCatalogItem, locale: string): string {
@@ -183,11 +219,15 @@ export function buildComparePrompt(items: AgentIndexCatalogItem[], locale: strin
   ].join('\n')
 }
 
+const secondaryActionBtn =
+  'inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 text-[12px] font-medium whitespace-nowrap text-ink-2 transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:border-(--as-border-strong) hover:bg-(--as-hover-bg) hover:text-ink'
+
 export function AgentIndexDiscoverView({
   cwd,
   query,
   refreshSeq,
   initialSlug,
+  initialSnapshot = null,
   onJumpToInstalled,
   onCatalogStatsChange
 }: AgentIndexDiscoverViewProps) {
@@ -195,12 +235,14 @@ export function AgentIndexDiscoverView({
   const { toast } = useAppActions()
   const { uiMode } = useSettings()
   const developer = uiMode !== 'simple'
-  const [snapshot, setSnapshot] = useState<AgentIndexSnapshot | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [snapshot, setSnapshot] = useState<AgentIndexSnapshot | null>(initialSnapshot)
+  const [loading, setLoading] = useState(initialSnapshot === null)
   const [navScope, setNavScope] = useState<NavScope>({ kind: 'all' })
   const [tierFilter, setTierFilter] = useState<'all' | AgentIndexActionTier>('all')
   const [sortBy, setSortBy] = useState<SortKey>('recommended')
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(initialSlug ?? null)
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(
+    initialSlug ?? initialSnapshot?.items[0]?.slug ?? null
+  )
   const [compareSlugs, setCompareSlugs] = useState<string[]>([])
   const [compareMode, setCompareMode] = useState(false)
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
@@ -211,6 +253,9 @@ export function AgentIndexDiscoverView({
   const [previewLoading, setPreviewLoading] = useState(false)
   const [installingL1, setInstallingL1] = useState(false)
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null)
+
+  const primaryActionRef = useRef<HTMLButtonElement>(null)
+  const listContainerRef = useRef<HTMLDivElement>(null)
 
   const loadSnapshot = useCallback(async (forceRefresh = false) => {
     setLoading(true)
@@ -227,11 +272,13 @@ export function AgentIndexDiscoverView({
   }, [cwd, onCatalogStatsChange, toast])
 
   useEffect(() => {
+    if (initialSnapshot && refreshSeq === 0) return
     void loadSnapshot(refreshSeq > 0)
-  }, [loadSnapshot, refreshSeq])
+  }, [initialSnapshot, loadSnapshot, refreshSeq])
 
   // Refresh installed map when capabilities change in Installed tab or after L1 install
   useEffect(() => {
+    if (typeof window === 'undefined' || !window.agentswitch?.cap?.onChanged) return
     const off = window.agentswitch.cap.onChanged(() => {
       void loadSnapshot(false)
     })
@@ -336,18 +383,28 @@ export function AgentIndexDiscoverView({
 
   const toggleCompare = useCallback((slug: string) => {
     setCompareSlugs((prev) => {
-      if (prev.includes(slug)) {
-        const next = prev.filter((s) => s !== slug)
-        if (next.length < 2) setCompareMode(false)
-        return next
-      }
-      if (prev.length >= 4) {
+      const result = toggleCompareList(prev, slug, 4)
+      if (result.hitLimit) {
         toast({ kind: 'info', title: t('discover.compareLimit') })
         return prev
       }
-      return [...prev, slug]
+      if (result.next.length < 2) setCompareMode(false)
+      return result.next
     })
   }, [toast])
+
+  const clearCompare = useCallback(() => {
+    setCompareSlugs([])
+    setCompareMode(false)
+  }, [])
+
+  const openBestListCompare = useCallback(() => {
+    if (!activeBestList) return
+    const topSlugs = filteredItems.slice(0, 4).map((i) => i.slug)
+    if (topSlugs.length < 2) return
+    setCompareSlugs(topSlugs)
+    setCompareMode(true)
+  }, [activeBestList, filteredItems])
 
   const openL1Preview = useCallback(async (item: AgentIndexCatalogItem) => {
     setPreviewItem(item)
@@ -406,58 +463,91 @@ export function AgentIndexDiscoverView({
   }, [])
 
   const visibleItems = filteredItems.slice(0, visibleCount)
+  const visibleSlugs = useMemo(() => visibleItems.map((i) => i.slug), [visibleItems])
+
+  const handleListKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      const delta = e.key === 'ArrowDown' ? 1 : -1
+      const next = stepSelectionIndex(visibleSlugs, selectedSlug, delta)
+      if (next) {
+        setSelectedSlug(next)
+        setCompareMode(false)
+        const el = listContainerRef.current?.querySelector<HTMLElement>(`[data-discover-row="${next}"]`)
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ block: 'nearest' })
+        }
+      }
+    } else if (e.key === 'Enter' && selectedItem) {
+      e.preventDefault()
+      setCompareMode(false)
+      primaryActionRef.current?.focus()
+    }
+  }, [selectedItem, selectedSlug, visibleSlugs])
+
+  const sourceLabel =
+    snapshot?.source === 'live'
+      ? t('discover.sourceLive')
+      : snapshot?.source === 'cache'
+        ? t('discover.sourceCache')
+        : t('discover.sourceBundled')
+  const syncedTime = formatSyncTime(snapshot?.lastSyncedAt ?? snapshot?.generatedAt)
+  const canCompare = compareItems.length >= 2
+  const showRightModeTabs = canCompare || (Boolean(activeBestList) && filteredItems.length >= 2)
 
   return (
-    <div className="relative flex min-h-0 flex-1 overflow-hidden bg-canvas">
-      {/* Column 1: Left Navigation (204px, Tier 0) */}
-      <aside className="flex w-[204px] shrink-0 flex-col border-r border-hairline bg-canvas">
-        <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
+    <div data-discover-view className="relative flex min-h-0 flex-1 overflow-hidden bg-canvas">
+      {/* Column 1: Left Navigation (204px, Tier 0 — no duplicate action-tier group) */}
+      <aside data-discover-nav className="flex w-[204px] shrink-0 flex-col border-r border-hairline bg-canvas">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
+          {/* Group 1: Curated views */}
           <div className="space-y-0.5">
             <button
               type="button"
               onClick={() => { setNavScope({ kind: 'all' }); setCompareMode(false) }}
-              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors duration-150 ${
-                navScope.kind === 'all' ? 'bg-black/[0.08] font-medium text-ink' : 'text-ink-2 hover:bg-black/[0.04] hover:text-ink'
+              className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                navScope.kind === 'all' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
               <span className="truncate">{t('discover.navAll')}</span>
-              <span className="tabular-nums text-[11px] text-ink-3">{items.length}</span>
+              <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{items.length}</span>
             </button>
             <button
               type="button"
               onClick={() => { setNavScope({ kind: 'picks' }); setCompareMode(false) }}
-              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors duration-150 ${
-                navScope.kind === 'picks' ? 'bg-black/[0.08] font-medium text-ink' : 'text-ink-2 hover:bg-black/[0.04] hover:text-ink'
+              className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                navScope.kind === 'picks' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
-              <span className="flex items-center gap-1.5 truncate">
+              <span className="flex min-w-0 items-center gap-1.5 truncate">
                 <Sparkles size={13} className="shrink-0 text-amber-500" />
-                {t('discover.navPicks')}
+                <span className="truncate">{t('discover.navPicks')}</span>
               </span>
-              <span className="tabular-nums text-[11px] text-ink-3">{picksCount}</span>
+              <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{picksCount}</span>
             </button>
             <button
               type="button"
               onClick={() => { setNavScope({ kind: 'trending' }); setCompareMode(false) }}
-              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors duration-150 ${
-                navScope.kind === 'trending' ? 'bg-black/[0.08] font-medium text-ink' : 'text-ink-2 hover:bg-black/[0.04] hover:text-ink'
+              className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                navScope.kind === 'trending' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
               <span className="truncate">{t('discover.navTrending')}</span>
-              <span className="tabular-nums text-[11px] text-ink-3">{trendingCount}</span>
+              <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{trendingCount}</span>
             </button>
             <button
               type="button"
               onClick={() => { setNavScope({ kind: 'l1' }); setTierFilter('all'); setCompareMode(false) }}
-              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors duration-150 ${
-                navScope.kind === 'l1' ? 'bg-black/[0.08] font-medium text-ink' : 'text-ink-2 hover:bg-black/[0.04] hover:text-ink'
+              className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                navScope.kind === 'l1' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
               <span className="truncate">{t('discover.navL1Quick')}</span>
-              <span className="tabular-nums text-[11px] text-ink-3">{l1Count}</span>
+              <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{l1Count}</span>
             </button>
           </div>
 
+          {/* Group 2: Best Lists (Scenario Rankings) with Portal Tooltip */}
           {bestLists.length > 0 && (
             <div className="space-y-1">
               <div className="px-2.5 text-[11px] font-medium tracking-wide text-ink-3">
@@ -466,24 +556,38 @@ export function AgentIndexDiscoverView({
               <div className="space-y-0.5">
                 {bestLists.map((list) => {
                   const active = navScope.kind === 'best-list' && navScope.id === list.id
-                  return (
+                  const titleText = localizedText(list.title, list.titleI18n, locale)
+                  const descText = localizedText(list.description, list.descriptionI18n, locale)
+                  const btn = (
                     <button
-                      key={list.id}
                       type="button"
                       onClick={() => { setNavScope({ kind: 'best-list', id: list.id }); setCompareMode(false) }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors duration-150 ${
-                        active ? 'bg-black/[0.08] font-medium text-ink' : 'text-ink-2 hover:bg-black/[0.04] hover:text-ink'
+                      className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-left text-[12px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                        active ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
                       }`}
                     >
-                      <span className="truncate">{localizedText(list.title, list.titleI18n, locale)}</span>
-                      <span className="shrink-0 tabular-nums text-[11px] text-ink-3">{list.itemSlugs.length}</span>
+                      <span className="min-w-0 truncate">{titleText}</span>
+                      <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{list.itemSlugs.length}</span>
                     </button>
+                  )
+                  return (
+                    <SolidPortalTooltip
+                      key={list.id}
+                      trigger={btn}
+                      content={
+                        <div className="max-w-[240px] space-y-0.5 text-[11.5px]">
+                          <div className="font-semibold text-ink">{titleText}</div>
+                          {descText && <div className="leading-snug text-ink-2">{descText}</div>}
+                        </div>
+                      }
+                    />
                   )
                 })}
               </div>
             </div>
           )}
 
+          {/* Group 3: Categories */}
           <div className="space-y-1">
             <div className="px-2.5 text-[11px] font-medium tracking-wide text-ink-3">
               {t('discover.navCategories')}
@@ -496,57 +600,43 @@ export function AgentIndexDiscoverView({
                     key={cat}
                     type="button"
                     onClick={() => { setNavScope({ kind: 'category', name: cat }); setCompareMode(false) }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors duration-150 ${
-                      active ? 'bg-black/[0.08] font-medium text-ink' : 'text-ink-2 hover:bg-black/[0.04] hover:text-ink'
+                    className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-left text-[12px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                      active ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
                     }`}
                   >
-                    <span className="truncate">{cat}</span>
-                    <span className="shrink-0 tabular-nums text-[11px] text-ink-3">{count}</span>
+                    <span className="min-w-0 truncate">{cat}</span>
+                    <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{count}</span>
                   </button>
                 )
               })}
             </div>
           </div>
-
-          <div className="space-y-1">
-            <div className="px-2.5 text-[11px] font-medium tracking-wide text-ink-3">
-              {t('discover.navActionTier')}
-            </div>
-            <div className="space-y-0.5">
-              {([
-                ['all', t('discover.tierAll')],
-                ['l1-install', t('discover.tierL1')],
-                ['l2-ai-assist', t('discover.tierL2')],
-                ['l3-browse', t('discover.tierL3')]
-              ] as const).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setTierFilter(key)}
-                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors duration-150 ${
-                    tierFilter === key ? 'bg-black/[0.08] font-medium text-ink' : 'text-ink-2 hover:bg-black/[0.04] hover:text-ink'
-                  }`}
-                >
-                  <span className="truncate">{label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
 
-        {/* Source & zero-telemetry status footer */}
-        <div className="border-t border-hairline px-3 py-2.5 text-[11px] text-ink-3">
+        {/* Fixed bottom source status bar (compact, Portal Tooltip for sync time & zero-telemetry) */}
+        <div className="shrink-0 border-t border-hairline bg-canvas px-3 py-2 text-[11px] text-ink-3">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="flex items-center gap-1.5 truncate">
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                snapshot?.source === 'live' ? 'bg-ok' : snapshot?.source === 'cache' ? 'bg-info' : 'bg-muted-dot'
-              }`} />
-              {snapshot?.source === 'live'
-                ? t('discover.sourceLive')
-                : snapshot?.source === 'cache'
-                  ? t('discover.sourceCache')
-                  : t('discover.sourceBundled')}
-            </span>
+            <SolidPortalTooltip
+              trigger={
+                <span className="flex min-w-0 cursor-default items-center gap-1.5 truncate">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      snapshot?.source === 'live' ? 'bg-ok' : snapshot?.source === 'cache' ? 'bg-info' : 'bg-muted-dot'
+                    }`}
+                  />
+                  <span className="truncate">{sourceLabel}</span>
+                </span>
+              }
+              content={
+                <div className="max-w-[230px] space-y-1 text-[11.5px]">
+                  <div className="font-medium text-ink">{sourceLabel}</div>
+                  {syncedTime && (
+                    <div className="tabular-nums text-ink-2">{t('discover.lastSyncedAt', { time: syncedTime })}</div>
+                  )}
+                  <div className="text-ink-3">{t('discover.attributionFooter')}</div>
+                </div>
+              }
+            />
             <SolidPortalTooltip
               content={<span>{t('discover.refreshTooltip')}</span>}
               trigger={
@@ -555,22 +645,20 @@ export function AgentIndexDiscoverView({
                   aria-label={t('discover.refreshTooltip')}
                   onClick={() => void loadSnapshot(true)}
                   disabled={loading}
-                  className="rounded p-1 text-ink-3 hover:bg-black/[0.06] hover:text-ink disabled:opacity-40"
+                  className="grid size-6 shrink-0 place-items-center rounded text-ink-3 transition-colors duration-[160ms] hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-40"
                 >
                   <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
                 </button>
               }
             />
           </div>
-          <div className="mt-1 truncate text-[10.5px] text-ink-3">
-            {t('discover.zeroTelemetryBadge')}
-          </div>
         </div>
       </aside>
 
       {/* Column 2: Middle Tool List (flex-1 min-w-[360px], Tier 1) */}
       <section className="flex min-w-[360px] flex-1 flex-col border-r border-hairline bg-chat-canvas">
-        <div className="flex flex-col gap-2 border-b border-hairline px-4 py-2.5">
+        <div className="flex shrink-0 flex-col gap-2 border-b border-hairline px-4 py-2.5">
+          {/* Row 1: View title + total count | Compare (k/4) + clear × + Sort select */}
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -587,7 +675,7 @@ export function AgentIndexDiscoverView({
                             ? navScope.name
                             : t('discover.navAll')}
                 </h2>
-                <span className="tabular-nums text-[12px] text-ink-3">{filteredItems.length}</span>
+                <span className="shrink-0 tabular-nums text-[12px] text-ink-3">{filteredItems.length}</span>
               </div>
               {activeBestList && (
                 <p className="mt-0.5 truncate text-[11.5px] text-ink-3">
@@ -597,25 +685,63 @@ export function AgentIndexDiscoverView({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
-              {compareSlugs.length > 0 && (
-                <button
-                  type="button"
-                  disabled={compareItems.length < 2}
-                  onClick={() => setCompareMode((m) => !m)}
-                  className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium tabular-nums transition-colors duration-150 disabled:opacity-50 ${
-                    compareMode
-                      ? 'border-accent bg-info-soft text-accent'
-                      : 'border-hairline bg-elevated text-ink-2 hover:text-ink'
-                  }`}
-                >
-                  <Scale size={12} />
-                  {t('discover.compareCountBtn', { n: compareSlugs.length })}
-                </button>
-              )}
+              {/* Compact Compare (k/4) button */}
+              <div className="inline-flex items-center">
+                {(() => {
+                  const k = compareSlugs.length
+                  const btn = (
+                    <button
+                      type="button"
+                      data-discover-compare-btn
+                      aria-pressed={compareMode}
+                      disabled={k < 2}
+                      onClick={() => { if (k >= 2) setCompareMode((m) => !m) }}
+                      className={`inline-flex h-7 items-center gap-1.5 border px-2 text-[11.5px] font-medium whitespace-nowrap tabular-nums transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                        k > 0 ? 'rounded-l-md' : 'rounded-md'
+                      } ${
+                        compareMode && k >= 2
+                          ? 'border-accent bg-info-soft text-accent'
+                          : k >= 2
+                            ? 'border-(--as-border-strong) bg-elevated text-ink hover:bg-(--as-hover-bg)'
+                            : k === 1
+                              ? 'border-hairline bg-elevated text-ink-2 disabled:opacity-90'
+                              : 'border-hairline bg-surface text-ink-3 disabled:opacity-75'
+                      }`}
+                    >
+                      <Scale size={12} />
+                      <span>{t('discover.compareCountBtn', { n: k })}</span>
+                    </button>
+                  )
+                  return k < 2 ? (
+                    <SolidPortalTooltip
+                      trigger={btn}
+                      content={<span>{t('discover.compareEmptyHint')}</span>}
+                    />
+                  ) : btn
+                })()}
+                {compareSlugs.length > 0 && (
+                  <SolidPortalTooltip
+                    content={<span>{t('discover.clearCompare')}</span>}
+                    trigger={
+                      <button
+                        type="button"
+                        data-discover-compare-clear
+                        aria-label={t('discover.clearCompare')}
+                        onClick={clearCompare}
+                        className="grid h-7 w-6 place-items-center rounded-r-md border border-l-0 border-hairline bg-elevated text-ink-3 transition-colors duration-[160ms] hover:bg-(--as-hover-bg) hover:text-ink"
+                      >
+                        <X size={11} />
+                      </button>
+                    }
+                  />
+                )}
+              </div>
+
               <select
+                aria-label={t('discover.sortRecommended')}
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortKey)}
-                className="h-7 rounded-lg border border-hairline bg-elevated px-2 text-[12px] text-ink outline-none focus:border-accent"
+                className="h-7 rounded-md border border-hairline bg-elevated px-2 text-[12px] text-ink outline-none focus:border-accent"
               >
                 <option value="recommended">{t('discover.sortRecommended')}</option>
                 <option value="trending">{t('discover.sortTrending')}</option>
@@ -624,7 +750,12 @@ export function AgentIndexDiscoverView({
               </select>
             </div>
           </div>
-          <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+
+          {/* Row 2: The single action-tier filter pills bar */}
+          <div
+            data-discover-tier-bar
+            className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
             {([
               ['all', t('discover.tierAll')],
               ['l1-install', t('discover.tierL1')],
@@ -636,10 +767,10 @@ export function AgentIndexDiscoverView({
                 type="button"
                 data-tier-pill={key}
                 onClick={() => setTierFilter(key)}
-                className={`h-6 shrink-0 rounded-md px-2 text-[11.5px] transition-colors duration-150 ${
+                className={`h-6 shrink-0 rounded-md px-2 text-[11.5px] whitespace-nowrap transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
                   tierFilter === key
                     ? 'bg-[var(--as-primary-btn-bg)] font-medium text-[var(--as-primary-btn-fg)]'
-                    : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink'
+                    : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
                 }`}
               >
                 {label}
@@ -648,7 +779,13 @@ export function AgentIndexDiscoverView({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-hairline">
+        {/* Dual-zone compact row list with keyboard navigation (ArrowUp / ArrowDown / Enter) */}
+        <div
+          ref={listContainerRef}
+          tabIndex={0}
+          onKeyDown={handleListKeyDown}
+          className="min-h-0 flex-1 divide-y divide-hairline overflow-y-auto outline-none"
+        >
           {loading && items.length === 0 ? (
             <div className="flex h-40 items-center justify-center text-[13px] text-ink-3">
               {t('common.loading')}
@@ -664,75 +801,89 @@ export function AgentIndexDiscoverView({
                 const active = !compareMode && selectedSlug === item.slug
                 const installedId = installedBySlug[item.slug]
                 const inCompare = compareSlugs.includes(item.slug)
-                const badge = tierBadgeStyle(item.actionTier)
+                const badge = tierBadgeStyle(item.actionTier, true)
+                const subMeta =
+                  typeof item.commitWeeks12 === 'number'
+                    ? `${item.commitWeeks12}/12w · ${item.kind.toUpperCase()}`
+                    : `${item.kind.toUpperCase()} · ${item.category}`
+
                 return (
                   <div
                     key={item.slug}
                     role="button"
-                    tabIndex={0}
+                    tabIndex={-1}
+                    data-discover-row={item.slug}
+                    aria-selected={active}
                     onClick={() => { setSelectedSlug(item.slug); setCompareMode(false) }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault()
-                        setSelectedSlug(item.slug)
-                        setCompareMode(false)
-                      }
-                    }}
-                    className={`group flex cursor-pointer items-start gap-3 px-4 py-3 transition-colors duration-150 ${
-                      active ? 'bg-black/[0.06]' : 'hover:bg-black/[0.03]'
+                    className={`group flex cursor-pointer items-start justify-between gap-4 border-l-2 px-4 py-3 transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                      active
+                        ? 'border-l-accent bg-elevated'
+                        : 'border-l-transparent hover:bg-(--as-hover-bg)'
                     }`}
                   >
+                    {/* Left zone: Title + single core badge + 2-line description */}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="truncate text-[13.5px] font-semibold text-ink">{item.name}</span>
-                        <span className="shrink-0 rounded bg-black/[0.06] px-1.5 py-0.5 text-[10.5px] font-medium uppercase text-ink-2">
-                          {item.kind}
-                        </span>
-                        <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10.5px] font-medium ${badge.cls}`}>
-                          {t(badge.labelKey)}
-                        </span>
-                        {installedId && (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-ok-soft px-1.5 py-0.5 text-[10.5px] font-medium text-ok">
+                        {installedId ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-ok-soft px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-ok">
                             <Check size={10} strokeWidth={2.5} />
                             {t('discover.installed')}
                           </span>
+                        ) : (
+                          <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10.5px] leading-none font-medium ${badge.cls}`}>
+                            {t(badge.labelKey)}
+                          </span>
                         )}
                       </div>
-                      <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-2">
+                      <p className="mt-1 line-clamp-2 text-[12.5px] leading-[1.45] text-ink-2">
                         {localizedText(item.tagline, item.taglineI18n, locale)}
                       </p>
-                      <div className="mt-2 flex flex-wrap items-center gap-3 text-[11.5px] text-ink-3 tabular-nums">
-                        <span className="inline-flex items-center gap-1">
-                          <Star size={11} className="text-amber-500" />
-                          {formatCompactNum(item.stars)}
-                        </span>
-                        {typeof item.starsDelta7d === 'number' && item.starsDelta7d > 0 && (
-                          <span className="text-ok">+{formatCompactNum(item.starsDelta7d)} / 7d</span>
-                        )}
-                        {typeof item.commitWeeks12 === 'number' && (
-                          <span>{item.commitWeeks12}/12w</span>
-                        )}
-                        <span className="truncate">{item.category}</span>
-                      </div>
                     </div>
 
-                    <SolidPortalTooltip
-                      content={<span>{inCompare ? t('discover.removeFromCompare') : t('discover.addToCompare')}</span>}
-                      trigger={
-                        <button
-                          type="button"
-                          aria-label={inCompare ? t('discover.removeFromCompare') : t('discover.addToCompare')}
-                          onClick={(e) => { e.stopPropagation(); toggleCompare(item.slug) }}
-                          className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150 ${
-                            inCompare
-                              ? 'border-accent bg-info-soft text-accent'
-                              : 'border-hairline bg-elevated text-ink-3 opacity-0 group-hover:opacity-100 hover:text-ink'
-                          }`}
-                        >
-                          <Scale size={13} />
-                        </button>
-                      }
-                    />
+                    {/* Right zone: Fixed-width aligned metrics + fixed 24px inline compare slot */}
+                    <div className="flex shrink-0 items-center gap-3 pt-0.5">
+                      <div className="w-[128px] text-right tabular-nums">
+                        <div className="flex items-center justify-end gap-1.5 text-[12px] leading-tight">
+                          <span className="inline-flex items-center gap-1 font-medium text-ink">
+                            <Star size={11} className="shrink-0 text-amber-500" />
+                            {formatCompactNum(item.stars)}
+                          </span>
+                          {typeof item.starsDelta7d === 'number' && item.starsDelta7d > 0 && (
+                            <span className="text-[11px] font-medium text-ok">
+                              +{formatCompactNum(item.starsDelta7d)}/7d
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 truncate text-[11px] text-ink-3">
+                          {subMeta}
+                        </div>
+                      </div>
+
+                      <div className="h-6 w-6 shrink-0">
+                        <SolidPortalTooltip
+                          content={<span>{inCompare ? t('discover.removeFromCompare') : t('discover.addToCompare')}</span>}
+                          trigger={
+                            <button
+                              type="button"
+                              data-row-compare={item.slug}
+                              aria-label={inCompare ? t('discover.removeFromCompare') : t('discover.addToCompare')}
+                              aria-pressed={inCompare}
+                              onClick={(e) => { e.stopPropagation(); toggleCompare(item.slug) }}
+                              className={`grid h-6 w-6 place-items-center rounded-md border transition-[opacity,colors] duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                                inCompare
+                                  ? 'border-accent bg-info-soft text-accent opacity-100'
+                                  : `border-hairline bg-surface text-ink-3 hover:border-(--as-border-strong) hover:text-ink ${
+                                      active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                                    }`
+                              }`}
+                            >
+                              {inCompare ? <Check size={12} strokeWidth={2.5} /> : <Scale size={12} />}
+                            </button>
+                          }
+                        />
+                      </div>
+                    </div>
                   </div>
                 )
               })}
@@ -742,7 +893,7 @@ export function AgentIndexDiscoverView({
                   <button
                     type="button"
                     onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
-                    className="rounded-lg border border-hairline bg-elevated px-3.5 py-1.5 text-[12px] font-medium text-ink-2 hover:bg-black/[0.04] hover:text-ink"
+                    className="rounded-md border border-hairline bg-elevated px-3.5 py-1.5 text-[12px] font-medium text-ink-2 transition-colors duration-[160ms] hover:bg-(--as-hover-bg) hover:text-ink"
                   >
                     {t('discover.loadMore', { n: filteredItems.length - visibleCount })}
                   </button>
@@ -751,78 +902,82 @@ export function AgentIndexDiscoverView({
             </>
           )}
         </div>
-
-        {/* Bottom compare tray */}
-        {compareSlugs.length > 0 && (
-          <div className="flex items-center justify-between gap-2 border-t border-hairline bg-canvas px-4 py-2">
-            <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
-              <Scale size={13} className="shrink-0 text-accent" />
-              <span className="shrink-0 text-[12px] font-medium text-ink tabular-nums">
-                {t('discover.compareSelected', { n: compareSlugs.length })}
-              </span>
-              {compareItems.map((ci) => (
-                <span
-                  key={ci.slug}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-hairline bg-elevated px-2 py-0.5 text-[11.5px] text-ink-2"
-                >
-                  {ci.name}
-                  <button
-                    type="button"
-                    onClick={() => toggleCompare(ci.slug)}
-                    className="text-ink-3 hover:text-ink"
-                  >
-                    <X size={11} />
-                  </button>
-                </span>
-              ))}
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => { setCompareSlugs([]); setCompareMode(false) }}
-                className="rounded-lg px-2 py-1 text-[11.5px] text-ink-3 hover:bg-black/[0.05] hover:text-ink"
-              >
-                {t('discover.clearCompare')}
-              </button>
-              <button
-                type="button"
-                disabled={compareItems.length < 2}
-                onClick={() => setCompareMode((m) => !m)}
-                className="rounded-lg bg-[var(--as-primary-btn-bg)] px-2.5 py-1 text-[12px] font-medium text-[var(--as-primary-btn-fg)] disabled:opacity-40"
-              >
-                {compareMode ? t('discover.backToDetail') : t('discover.openCompare')}
-              </button>
-            </div>
-          </div>
-        )}
       </section>
 
-      {/* Column 3: Right Dual-Mode Detail / Compare Pane (440px, Tier 1/2) */}
-      <aside className="flex w-[440px] shrink-0 flex-col bg-chat-canvas">
-        {compareMode && compareItems.length >= 2 ? (
-          <div className="flex min-h-0 flex-1 flex-col">
-            <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
-              <div className="flex items-center gap-2">
-                <Scale size={15} className="text-accent" />
-                <h3 className="text-[14px] font-semibold text-ink">{t('discover.compareTitle')}</h3>
-              </div>
+      {/* Column 3: Right Dual-Mode Detail / Compare Pane (440px, fixed footer layout) */}
+      <aside data-discover-detail className="flex h-full w-[440px] shrink-0 flex-col bg-chat-canvas">
+        {/* Top Detail / Compare switcher when comparing or browsing a Best List */}
+        {showRightModeTabs && (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline px-5 py-2">
+            <div className="inline-flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => setCompareMode(false)}
-                className="rounded-lg p-1 text-ink-3 hover:bg-black/[0.05] hover:text-ink"
+                className={`h-7 rounded-md px-2.5 text-[12px] font-medium transition-colors duration-[160ms] ${
+                  !compareMode ? 'bg-(--as-active-bg) text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
+                }`}
               >
-                <X size={15} />
+                {t('discover.tabDetail')}
               </button>
+              {canCompare ? (
+                <button
+                  type="button"
+                  onClick={() => setCompareMode(true)}
+                  className={`h-7 rounded-md px-2.5 text-[12px] font-medium tabular-nums transition-colors duration-[160ms] ${
+                    compareMode ? 'bg-info-soft text-accent' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
+                  }`}
+                >
+                  {t('discover.tabCompare', { n: compareItems.length })}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={openBestListCompare}
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[12px] font-medium text-ink-2 transition-colors duration-[160ms] hover:bg-(--as-hover-bg) hover:text-ink"
+                >
+                  <Scale size={12} />
+                  {t('discover.compareBestList', { n: Math.min(4, filteredItems.length) })}
+                </button>
+              )}
             </div>
+            {compareMode && (
+              <button
+                type="button"
+                onClick={clearCompare}
+                className="rounded-md px-2 py-1 text-[11.5px] text-ink-3 transition-colors hover:bg-(--as-hover-bg) hover:text-ink"
+              >
+                {t('discover.clearCompare')}
+              </button>
+            )}
+          </div>
+        )}
 
+        {/* Scrollable Middle Body */}
+        {compareMode && canCompare ? (
+          <>
             <div className="min-h-0 flex-1 overflow-auto p-4">
               <table className="w-full border-collapse text-left text-[12px]">
                 <thead>
                   <tr className="border-b border-hairline">
                     <th className="py-2 pr-2 font-medium text-ink-3">{t('discover.compareMetric')}</th>
                     {compareItems.map((ci) => (
-                      <th key={ci.slug} className="py-2 px-2 font-semibold text-ink">
-                        <div className="truncate max-w-[110px]">{ci.name}</div>
+                      <th key={ci.slug} className="px-2 py-2 font-semibold text-ink">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="max-w-[92px] truncate">{ci.name}</span>
+                          <SolidPortalTooltip
+                            content={<span>{t('discover.removeFromCompare')}</span>}
+                            trigger={
+                              <button
+                                type="button"
+                                aria-label={t('discover.removeFromCompare')}
+                                onClick={() => toggleCompare(ci.slug)}
+                                className="grid size-4 shrink-0 place-items-center rounded text-ink-3 hover:bg-(--as-hover-bg) hover:text-ink"
+                              >
+                                <X size={10} />
+                              </button>
+                            }
+                          />
+                        </div>
                       </th>
                     ))}
                   </tr>
@@ -831,13 +986,13 @@ export function AgentIndexDiscoverView({
                   <tr>
                     <td className="py-2 pr-2 text-ink-3">{t('discover.metricStars')}</td>
                     {compareItems.map((ci) => (
-                      <td key={ci.slug} className="py-2 px-2 font-medium text-ink">{formatCompactNum(ci.stars)}</td>
+                      <td key={ci.slug} className="px-2 py-2 font-medium text-ink">{formatCompactNum(ci.stars)}</td>
                     ))}
                   </tr>
                   <tr>
                     <td className="py-2 pr-2 text-ink-3">{t('discover.metric7d')}</td>
                     {compareItems.map((ci) => (
-                      <td key={ci.slug} className="py-2 px-2 text-ok">
+                      <td key={ci.slug} className="px-2 py-2 text-ok">
                         {ci.starsDelta7d ? `+${formatCompactNum(ci.starsDelta7d)}` : '—'}
                       </td>
                     ))}
@@ -845,7 +1000,7 @@ export function AgentIndexDiscoverView({
                   <tr>
                     <td className="py-2 pr-2 text-ink-3">{t('discover.metricActive')}</td>
                     {compareItems.map((ci) => (
-                      <td key={ci.slug} className="py-2 px-2 text-ink-2">
+                      <td key={ci.slug} className="px-2 py-2 text-ink-2">
                         {typeof ci.commitWeeks12 === 'number' ? `${ci.commitWeeks12}/12w` : '—'}
                       </td>
                     ))}
@@ -853,9 +1008,9 @@ export function AgentIndexDiscoverView({
                   <tr>
                     <td className="py-2 pr-2 text-ink-3">{t('discover.metricTier')}</td>
                     {compareItems.map((ci) => {
-                      const b = tierBadgeStyle(ci.actionTier)
+                      const b = tierBadgeStyle(ci.actionTier, true)
                       return (
-                        <td key={ci.slug} className="py-2 px-2">
+                        <td key={ci.slug} className="px-2 py-2">
                           <span className={`inline-block rounded px-1.5 py-0.5 text-[10.5px] font-medium ${b.cls}`}>
                             {t(b.labelKey)}
                           </span>
@@ -866,20 +1021,20 @@ export function AgentIndexDiscoverView({
                   <tr>
                     <td className="py-2 pr-2 text-ink-3">{t('discover.metricLicense')}</td>
                     {compareItems.map((ci) => (
-                      <td key={ci.slug} className="py-2 px-2 text-ink-2">{ci.license ?? '—'}</td>
+                      <td key={ci.slug} className="px-2 py-2 text-ink-2">{ci.license ?? '—'}</td>
                     ))}
                   </tr>
                   <tr>
                     <td className="py-2 pr-2 text-ink-3">{t('discover.metricEngines')}</td>
                     {compareItems.map((ci) => (
-                      <td key={ci.slug} className="py-2 px-2">
+                      <td key={ci.slug} className="px-2 py-2">
                         <div className="flex items-center gap-1">
                           {ENGINES.map((eng) => {
                             const ok = ci.engineCompat?.includes(eng)
                             return (
                               <span
                                 key={eng}
-                                className="h-2 w-2 rounded-full"
+                                className="size-[5px] rounded-full"
                                 style={{
                                   backgroundColor: ok ? CLI_SEMANTIC[eng].color : 'var(--hairline)',
                                   opacity: ok ? 1 : 0.45
@@ -891,33 +1046,83 @@ export function AgentIndexDiscoverView({
                       </td>
                     ))}
                   </tr>
+                  <tr>
+                    <td className="py-2.5 pr-2 text-ink-3">{t('discover.compareActionRow')}</td>
+                    {compareItems.map((ci) => {
+                      const installedId = installedBySlug[ci.slug]
+                      return (
+                        <td key={ci.slug} className="px-2 py-2.5">
+                          {ci.actionTier === 'l1-install' ? (
+                            installedId ? (
+                              <button
+                                type="button"
+                                onClick={() => onJumpToInstalled(installedId, false)}
+                                className="h-6 rounded border border-hairline bg-elevated px-2 text-[11px] font-medium text-ink hover:bg-(--as-hover-bg)"
+                              >
+                                {t('discover.installed')}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void openL1Preview(ci)}
+                                className="h-6 rounded bg-[var(--as-primary-btn-bg)] px-2 text-[11px] font-medium text-[var(--as-primary-btn-fg)] hover:opacity-90"
+                              >
+                                {t('discover.tierL1')}
+                              </button>
+                            )
+                          ) : ci.actionTier === 'l2-ai-assist' ? (
+                            <button
+                              type="button"
+                              onClick={() => void sendPromptToChat(buildL2InstallPrompt(ci, locale), ci.name)}
+                              className="h-6 rounded border border-hairline bg-elevated px-2 text-[11px] font-medium text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink"
+                            >
+                              {t('discover.tierL2Short')}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void sendPromptToChat(buildL3EvaluatePrompt(ci, locale), ci.name)}
+                              className="h-6 rounded border border-hairline bg-elevated px-2 text-[11px] font-medium text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink"
+                            >
+                              {t('discover.tierL3')}
+                            </button>
+                          )}
+                        </td>
+                      )
+                    })}
+                  </tr>
                 </tbody>
               </table>
             </div>
 
-            <div className="border-t border-hairline p-4">
+            <div className="shrink-0 border-t border-hairline px-5 py-3">
               <button
                 type="button"
                 onClick={() => void sendPromptToChat(buildComparePrompt(compareItems, locale), t('discover.compareTitle'))}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--as-primary-btn-bg)] px-4 py-2 text-[12.5px] font-medium text-[var(--as-primary-btn-fg)] transition-opacity duration-150 hover:opacity-90"
+                className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-[var(--as-primary-btn-bg)] px-4 text-[12.5px] font-medium text-[var(--as-primary-btn-fg)] transition-opacity duration-[160ms] hover:opacity-90"
               >
                 <Send size={13} />
-                {t('discover.askAiCompare')}
+                {t('discover.askAiCompareN', { n: compareItems.length })}
               </button>
             </div>
-          </div>
+          </>
         ) : selectedItem ? (
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-5 space-y-5">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
+            {/* Header: 1 core badge + plain-text KIND · Category */}
             <div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="rounded bg-black/[0.06] px-1.5 py-0.5 text-[11px] font-medium uppercase text-ink-2">
-                  {selectedItem.kind}
-                </span>
-                <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${tierBadgeStyle(selectedItem.actionTier).cls}`}>
-                  {t(tierBadgeStyle(selectedItem.actionTier).labelKey)}
-                </span>
-                <span className="rounded bg-black/[0.04] px-1.5 py-0.5 text-[11px] text-ink-3">
-                  {selectedItem.category}
+              <div className="flex items-center gap-2">
+                {installedBySlug[selectedItem.slug] ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-ok-soft px-1.5 py-0.5 text-[11px] leading-none font-medium text-ok">
+                    <Check size={10} strokeWidth={2.5} />
+                    {t('discover.installed')}
+                  </span>
+                ) : (
+                  <span className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] leading-none font-medium ${tierBadgeStyle(selectedItem.actionTier).cls}`}>
+                    {t(tierBadgeStyle(selectedItem.actionTier).labelKey)}
+                  </span>
+                )}
+                <span className="truncate text-[11.5px] text-ink-3">
+                  {selectedItem.kind.toUpperCase()} · {selectedItem.category}
                 </span>
               </div>
               <h3 className="mt-2.5 text-[17px] font-semibold tracking-tight text-ink">{selectedItem.name}</h3>
@@ -939,7 +1144,7 @@ export function AgentIndexDiscoverView({
               </div>
             )}
 
-            {/* Metrics row */}
+            {/* 3 KPI cards (Tier 2 solid, tabular-nums) */}
             <div className="grid grid-cols-3 gap-2 tabular-nums">
               <div className="rounded-xl border border-hairline bg-elevated px-3 py-2.5">
                 <div className="text-[11px] text-ink-3">{t('discover.metricStars')}</div>
@@ -959,7 +1164,7 @@ export function AgentIndexDiscoverView({
               </div>
             </div>
 
-            {/* 5-Engine compatibility */}
+            {/* 5-Engine compatibility with 5px semantic brand dots */}
             <div>
               <div className="text-[11.5px] font-medium text-ink-3">{t('discover.engineCompat')}</div>
               <div className="mt-2 flex flex-wrap gap-1.5">
@@ -973,7 +1178,7 @@ export function AgentIndexDiscoverView({
                       }`}
                     >
                       <span
-                        className="h-2 w-2 rounded-full"
+                        className="size-[5px] shrink-0 rounded-full"
                         style={{ backgroundColor: supported ? CLI_SEMANTIC[eng].color : 'var(--muted-dot)' }}
                       />
                       {ENGINE_LABEL[eng]}
@@ -983,25 +1188,28 @@ export function AgentIndexDiscoverView({
               </div>
             </div>
 
-            {/* Action zone by tier */}
-            <div className="space-y-2.5 pt-1">
+            {/* Action zone by tier (humanized primary copy + unified h-8 secondary buttons) */}
+            <div className="space-y-2 pt-1">
               {selectedItem.actionTier === 'l1-install' ? (
-                <div className="space-y-2">
+                <>
                   {installedBySlug[selectedItem.slug] ? (
                     <button
+                      ref={primaryActionRef}
                       type="button"
+                      data-discover-action="open-installed"
                       onClick={() => onJumpToInstalled(installedBySlug[selectedItem.slug], false)}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg border border-hairline bg-elevated px-4 py-2 text-[13px] font-medium text-ink hover:bg-black/[0.04]"
+                      className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-(--as-border-strong) bg-elevated px-4 text-[13px] font-medium text-ink transition-colors duration-[160ms] hover:bg-(--as-hover-bg)"
                     >
                       <Check size={14} className="text-ok" />
                       {t('discover.openInInstalled')}
                     </button>
                   ) : (
                     <button
+                      ref={primaryActionRef}
                       type="button"
                       data-discover-action="l1-install"
                       onClick={() => void openL1Preview(selectedItem)}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--as-primary-btn-bg)] px-4 py-2 text-[13px] font-medium text-[var(--as-primary-btn-fg)] transition-opacity duration-150 hover:opacity-90"
+                      className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-[var(--as-primary-btn-bg)] px-4 text-[13px] font-medium text-[var(--as-primary-btn-fg)] transition-opacity duration-[160ms] hover:opacity-90"
                     >
                       <ShieldCheck size={14} />
                       {t('discover.installL1Button')}
@@ -1011,44 +1219,51 @@ export function AgentIndexDiscoverView({
                     type="button"
                     data-discover-action="evaluate"
                     onClick={() => void sendPromptToChat(buildL3EvaluatePrompt(selectedItem, locale), selectedItem.name)}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-ink-2 hover:bg-black/[0.04] hover:text-ink"
+                    className={`${secondaryActionBtn} w-full`}
                   >
                     <Send size={12} />
                     {t('discover.sendToAiEvaluate')}
                   </button>
-                </div>
+                </>
               ) : selectedItem.actionTier === 'l2-ai-assist' ? (
                 <>
                   <button
+                    ref={primaryActionRef}
                     type="button"
+                    data-discover-action="l2-install"
                     onClick={() => void sendPromptToChat(buildL2InstallPrompt(selectedItem, locale), selectedItem.name)}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--as-primary-btn-bg)] px-4 py-2 text-[13px] font-medium text-[var(--as-primary-btn-fg)] transition-opacity duration-150 hover:opacity-90"
+                    className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-[var(--as-primary-btn-bg)] px-4 text-[13px] font-medium text-[var(--as-primary-btn-fg)] transition-opacity duration-[160ms] hover:opacity-90"
                   >
                     <Send size={13} />
                     {t('discover.sendToAiInstall')}
                   </button>
                   {selectedItem.installCommand && (
-                    <div className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated px-3 py-2 font-mono text-[11.5px] text-ink-2">
-                      <Terminal size={12} className="shrink-0 text-ink-3" />
-                      <code className="min-w-0 flex-1 truncate">{selectedItem.installCommand}</code>
+                    <>
                       <button
                         type="button"
                         onClick={() => void copyCommand(selectedItem.slug, selectedItem.installCommand!)}
-                        className="shrink-0 rounded p-1 text-ink-3 hover:bg-black/[0.06] hover:text-ink"
+                        className={`${secondaryActionBtn} w-full`}
                       >
                         {copiedSlug === selectedItem.slug ? <Check size={12} className="text-ok" /> : <Copy size={12} />}
+                        {copiedSlug === selectedItem.slug ? t('common.copied') : t('discover.copyInstallCmd')}
                       </button>
-                    </div>
+                      <div className="flex items-center gap-2 rounded-lg border border-hairline bg-elevated px-3 py-1.5 font-mono text-[11px] text-ink-3">
+                        <Terminal size={11} className="shrink-0" />
+                        <code className="min-w-0 flex-1 truncate">{selectedItem.installCommand}</code>
+                      </div>
+                    </>
                   )}
                 </>
               ) : (
                 <button
+                  ref={primaryActionRef}
                   type="button"
+                  data-discover-action="l3-evaluate"
                   onClick={() => void sendPromptToChat(buildL3EvaluatePrompt(selectedItem, locale), selectedItem.name)}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--as-primary-btn-bg)] px-4 py-2 text-[13px] font-medium text-[var(--as-primary-btn-fg)] transition-opacity duration-150 hover:opacity-90"
+                  className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-[var(--as-primary-btn-bg)] px-4 text-[13px] font-medium text-[var(--as-primary-btn-fg)] transition-opacity duration-[160ms] hover:opacity-90"
                 >
                   <Send size={13} />
-                  {t('discover.sendToAiEvaluate')}
+                  {t('discover.sendToAiEvaluateL3')}
                 </button>
               )}
 
@@ -1056,20 +1271,20 @@ export function AgentIndexDiscoverView({
                 <button
                   type="button"
                   onClick={() => toggleCompare(selectedItem.slug)}
-                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] font-medium transition-colors duration-150 ${
+                  className={`flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 text-[12px] font-medium whitespace-nowrap transition-colors duration-[160ms] ${
                     compareSlugs.includes(selectedItem.slug)
                       ? 'border-accent bg-info-soft text-accent'
-                      : 'border-hairline bg-elevated text-ink-2 hover:bg-black/[0.04] hover:text-ink'
+                      : 'border-hairline bg-elevated text-ink-2 hover:border-(--as-border-strong) hover:bg-(--as-hover-bg) hover:text-ink'
                   }`}
                 >
                   <Scale size={12} />
-                  {compareSlugs.includes(selectedItem.slug) ? t('discover.inCompare') : t('discover.addToCompare')}
+                  {compareSlugs.includes(selectedItem.slug) ? t('discover.removeFromCompare') : t('discover.addToCompare')}
                 </button>
                 {selectedItem.repoUrl && (
                   <button
                     type="button"
                     onClick={() => void window.agentswitch.sys.openExternal(selectedItem.repoUrl)}
-                    className="flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-ink-2 hover:bg-black/[0.04] hover:text-ink"
+                    className={secondaryActionBtn}
                   >
                     <ExternalLink size={12} />
                     GitHub
@@ -1079,7 +1294,7 @@ export function AgentIndexDiscoverView({
                   <button
                     type="button"
                     onClick={() => void window.agentswitch.sys.openExternal(selectedItem.pageUrl)}
-                    className="flex items-center gap-1.5 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-ink-2 hover:bg-black/[0.04] hover:text-ink"
+                    className={secondaryActionBtn}
                   >
                     <ExternalLink size={12} />
                     AgentIndex
@@ -1106,48 +1321,55 @@ export function AgentIndexDiscoverView({
               </details>
             )}
 
-            {/* Metadata footer */}
-            <div className="space-y-1.5 border-t border-hairline pt-4 text-[12px] text-ink-3">
-              {selectedItem.license && (
-                <div className="flex justify-between">
-                  <span>{t('discover.metricLicense')}</span>
-                  <span className="text-ink-2">{selectedItem.license}</span>
-                </div>
-              )}
-              {selectedItem.updatedAt && (
-                <div className="flex justify-between tabular-nums">
-                  <span>{t('discover.metricUpdated')}</span>
-                  <span className="text-ink-2">{selectedItem.updatedAt}</span>
-                </div>
-              )}
-              {selectedItem.tags && selectedItem.tags.length > 0 && (
-                <div className="flex flex-wrap gap-1 pt-1">
-                  {selectedItem.tags.map((tag) => (
-                    <span key={tag} className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[11px] text-ink-3">
-                      #{tag}
-                    </span>
-                  ))}
-                </div>
-              )}
-              <div className="flex items-center justify-between gap-2 pt-3 text-[11px] text-ink-3">
-                <span className="truncate">{t('discover.attributionFooter')}</span>
-                <button
-                  type="button"
-                  onClick={() => void window.agentswitch.sys.openExternal('https://agentindex.app')}
-                  className="inline-flex shrink-0 items-center gap-0.5 text-ink-2 hover:text-ink"
-                >
-                  {t('discover.browseWeb')}
-                  <ExternalLink size={10} />
-                </button>
+            {/* Metadata block */}
+            {(selectedItem.license || selectedItem.updatedAt || (selectedItem.tags && selectedItem.tags.length > 0)) && (
+              <div className="space-y-1.5 border-t border-hairline pt-4 text-[12px] text-ink-3">
+                {selectedItem.license && (
+                  <div className="flex justify-between">
+                    <span>{t('discover.metricLicense')}</span>
+                    <span className="text-ink-2">{selectedItem.license}</span>
+                  </div>
+                )}
+                {selectedItem.updatedAt && (
+                  <div className="flex justify-between tabular-nums">
+                    <span>{t('discover.metricUpdated')}</span>
+                    <span className="text-ink-2">{selectedItem.updatedAt}</span>
+                  </div>
+                )}
+                {selectedItem.tags && selectedItem.tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {selectedItem.tags.map((tag) => (
+                      <span key={tag} className="rounded bg-fill px-1.5 py-0.5 text-[11px] text-ink-3">
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
-            </div>
+            )}
           </div>
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-ink-3">
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-ink-3">
             <Layers size={20} />
             <p className="text-[12.5px]">{t('discover.selectHint')}</p>
           </div>
         )}
+
+        {/* Fixed Bottom Attribution Footer */}
+        <footer
+          data-discover-attribution-footer
+          className="flex shrink-0 items-center justify-between gap-2 border-t border-hairline bg-canvas px-5 py-2.5 text-[11px] text-ink-3"
+        >
+          <span className="truncate">{t('discover.attributionFooter')}</span>
+          <button
+            type="button"
+            onClick={() => void window.agentswitch.sys.openExternal('https://agentindex.app')}
+            className="inline-flex shrink-0 items-center gap-1 text-ink-2 transition-colors hover:text-ink"
+          >
+            {t('discover.browseWeb')}
+            <ExternalLink size={10} />
+          </button>
+        </footer>
       </aside>
 
       {/* L1 Install Source & Command Preview Modal (Solid surface, no backdrop-blur) */}
@@ -1171,7 +1393,7 @@ export function AgentIndexDiscoverView({
                 type="button"
                 disabled={installingL1}
                 onClick={() => setPreviewItem(null)}
-                className="rounded-lg p-1 text-ink-3 hover:bg-black/[0.06] hover:text-ink"
+                className="rounded-lg p-1 text-ink-3 hover:bg-(--as-hover-bg) hover:text-ink"
               >
                 <X size={15} />
               </button>
@@ -1236,7 +1458,7 @@ export function AgentIndexDiscoverView({
                 type="button"
                 disabled={installingL1}
                 onClick={() => setPreviewItem(null)}
-                className="rounded-lg border border-hairline bg-canvas px-3.5 py-1.5 text-[12.5px] font-medium text-ink-2 hover:bg-black/[0.04]"
+                className="rounded-lg border border-hairline bg-canvas px-3.5 py-1.5 text-[12.5px] font-medium text-ink-2 hover:bg-(--as-hover-bg)"
               >
                 {t('common.cancel')}
               </button>
