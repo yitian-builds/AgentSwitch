@@ -2456,6 +2456,8 @@ export const zhCN = {
   'wb.interruptedResumePromptModifiedFiles': '- 中断前已改动文件：{files}',
   // Capability store
   'cap.title': '能力商店',
+  'cap.composer.storeTooltip': '打开能力商店窗口（管理已安装能力与探索 AgentIndex）',
+  'cap.composer.storePendingAuth': '{n} 项已启用能力待授权或已过期',
   'cap.view.installed': '已安装',
   'cap.view.discover': '探索商店',
   'cap.searchPlaceholder': '搜索名称、简介或合集包',

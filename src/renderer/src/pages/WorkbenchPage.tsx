@@ -18,7 +18,7 @@ import { defaultContextWindowFor, getProviderCapabilities } from '@shared/provid
 import type { AutoApprove, ModelOption, ProfileId, ProfileState, RepoBranches, ThreadWorktree, ThreadWorktreeLost, ThreadWorktreeMergeMode, ThreadWorktreeMergeResult, ThreadWorktreeStatus } from '@shared/types'
 import { AnchoredPopover } from '../components/AnchoredPopover'
 import { ComposerAddMenu, insertComposerTrigger } from '../components/ComposerAddMenu'
-import { ComposerToolbar } from '../components/ComposerToolbar'
+import { CapabilityStoreButton, ComposerToolbar, countEnabledNeedsAuth } from '../components/ComposerToolbar'
 import { QuickSkillsButton, QuickSkillsPopover } from '../components/Extensions'
 import { FileSearchMenu } from '../components/FileSearchMenu'
 import {
@@ -3868,7 +3868,8 @@ function Composer({
   const [capabilityReferences, setCapabilityReferences] = useState<ReadonlyMap<string, QuickCapabilityItem['type']>>(() => new Map())
   // Skills, agents and MCP come from the global capability library: the same set for every
   // CLI and account (see src/main/capabilities). Nothing here depends on the active driver.
-  const capabilities = useCapabilities(projectDir, !!slash || addMenuOpen)
+  const capabilities = useCapabilities(projectDir, true)
+  const pendingCapabilityAuthCount = countEnabledNeedsAuth(capabilities.data)
   const overviewData = useMemo(() => catalogToOverview(capabilities.data), [capabilities.data])
   const overview = { data: overviewData, loading: capabilities.loading }
   const [advancedSkills, setAdvancedSkills] = useState(false)
@@ -4942,6 +4943,18 @@ function Composer({
                   setFile(null)
                   // Same card panel as `+ → Skills`; typing `/` keeps the lightweight inline menu.
                   setSlash({ mode: 'picker', query: '', index: 0, category: 'skills' })
+                }}
+              />
+            }
+            capabilityStore={
+              <CapabilityStoreButton
+                pendingAuthCount={pendingCapabilityAuthCount}
+                onOpen={() => {
+                  setAddMenuOpen(false)
+                  dismissQuickSkills()
+                  setMention(null)
+                  setFile(null)
+                  void window.agentswitch.store?.openWindow?.({ cwd: projectDir ?? undefined })
                 }}
               />
             }

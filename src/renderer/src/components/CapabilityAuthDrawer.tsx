@@ -59,15 +59,19 @@ export function SolidPortalTooltip({
   trigger,
   content,
   align = 'left',
+  side = 'auto',
+  openOnClick = true,
   triggerClassName = 'inline-flex'
 }: {
   trigger: ReactNode
   content: ReactNode
   align?: 'left' | 'right'
+  side?: 'auto' | 'top'
+  openOnClick?: boolean
   triggerClassName?: string
 }) {
   const [open, setOpen] = useState(false)
-  const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number } | null>(null)
   const triggerRef = useRef<HTMLSpanElement>(null)
   const tipRef = useRef<HTMLDivElement>(null)
 
@@ -81,8 +85,11 @@ export function SolidPortalTooltip({
         ? Math.max(8, Math.min(window.innerWidth - tipWidth - 8, rect.right - tipWidth))
         : Math.max(8, Math.min(window.innerWidth - tipWidth - 8, rect.left))
     const spaceBelow = window.innerHeight - rect.bottom
-    const top = spaceBelow > 160 ? rect.bottom + 6 : Math.max(8, rect.top - 120)
-    setPos({ top, left })
+    if (side === 'top' || spaceBelow <= 160) {
+      setPos({ bottom: Math.max(8, window.innerHeight - rect.top + 6), left })
+      return
+    }
+    setPos({ top: rect.bottom + 6, left })
   }
 
   useEscape(() => setOpen(false), open)
@@ -110,7 +117,13 @@ export function SolidPortalTooltip({
         className={triggerClassName}
         onMouseEnter={() => { updatePos(); setOpen(true) }}
         onMouseLeave={() => setOpen(false)}
+        onFocus={() => { updatePos(); setOpen(true) }}
+        onBlur={() => setOpen(false)}
         onClick={(event) => {
+          if (!openOnClick) {
+            setOpen(false)
+            return
+          }
           event.stopPropagation()
           updatePos()
           setOpen((v) => !v)
@@ -122,7 +135,7 @@ export function SolidPortalTooltip({
         <div
           ref={tipRef}
           role="tooltip"
-          style={{ top: pos.top, left: pos.left, width: 260 }}
+          style={{ ...(pos.top !== undefined ? { top: pos.top } : { bottom: pos.bottom }), left: pos.left, width: 260 }}
           onClick={(event) => event.stopPropagation()}
           className="fixed z-50 rounded-lg border border-(--as-border-strong) bg-elevated p-2.5 text-[11.5px] leading-[1.45] text-ink shadow-[0_8px_24px_rgba(0,0,0,0.14)]"
         >

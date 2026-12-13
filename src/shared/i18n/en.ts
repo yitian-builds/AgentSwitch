@@ -2432,6 +2432,8 @@ export const en: Dict = {
   'wb.interruptedResumePromptModifiedFiles': '- Files modified before interruption: {files}',
   // Capability store
   'cap.title': 'Capability Store',
+  'cap.composer.storeTooltip': 'Open Capability Store window (manage installed capabilities & explore AgentIndex)',
+  'cap.composer.storePendingAuth': '{n} enabled capability(ies) need authorization',
   'cap.view.installed': 'Installed',
   'cap.view.discover': 'Discover',
   'cap.searchPlaceholder': 'Search names, descriptions or packs',

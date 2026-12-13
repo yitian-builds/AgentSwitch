@@ -21,14 +21,16 @@ const notify = () => {
 }
 
 let changeTimer: number | undefined
-window.agentswitch.cap.onChanged(() => {
-  // Coalesce bursts (translation batches, bulk imports).
-  window.clearTimeout(changeTimer)
-  changeTimer = window.setTimeout(() => {
-    for (const key of store.keys()) stale.add(key)
-    notify()
-  }, 120)
-})
+if (typeof window !== 'undefined') {
+  window.agentswitch?.cap?.onChanged?.(() => {
+    // Coalesce bursts (translation batches, bulk imports).
+    window.clearTimeout(changeTimer)
+    changeTimer = window.setTimeout(() => {
+      for (const key of store.keys()) stale.add(key)
+      notify()
+    }, 120)
+  })
+}
 
 export function invalidateCapabilities(): void {
   for (const key of store.keys()) stale.add(key)
@@ -207,11 +209,13 @@ export function requestStoreView(category: StoreCategory, opts: { addMcp?: boole
 const oauthProgressMap = new Map<string, CapabilityOAuthProgress>()
 const oauthSubs = new Set<() => void>()
 let oauthRev = 0
-window.agentswitch?.cap?.onOAuthProgress?.((progress) => {
-  oauthProgressMap.set(progress.capabilityId, progress)
-  oauthRev++
-  for (const cb of oauthSubs) cb()
-})
+if (typeof window !== 'undefined') {
+  window.agentswitch?.cap?.onOAuthProgress?.((progress) => {
+    oauthProgressMap.set(progress.capabilityId, progress)
+    oauthRev++
+    for (const cb of oauthSubs) cb()
+  })
+}
 
 export function useCapabilityOAuthProgress(capabilityId: string | null): CapabilityOAuthProgress | null {
   useSyncExternalStore((cb) => (oauthSubs.add(cb), () => void oauthSubs.delete(cb)), () => oauthRev, () => oauthRev)

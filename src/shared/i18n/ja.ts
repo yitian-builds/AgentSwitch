@@ -2432,6 +2432,8 @@ export const ja: Dict = {
   'wb.interruptedResumePromptModifiedFiles': '- 中断前に変更されたファイル：{files}',
   // Capability store
   'cap.title': '機能ストア',
+  'cap.composer.storeTooltip': '機能ストアウィンドウを開く（インストール済み機能の管理と AgentIndex の探索）',
+  'cap.composer.storePendingAuth': '{n} 件の有効な機能が認証待ちまたは期限切れ',
   'cap.view.installed': 'インストール済み',
   'cap.view.discover': 'ストアを探す',
   'cap.searchPlaceholder': '名前・説明・パックを検索',

@@ -2454,6 +2454,8 @@ export const zhTW: Dict = {
   'wb.interruptedResumePromptModifiedFiles': '- 中斷前已改動檔案：{files}',
   // Capability store
   'cap.title': '能力商店',
+  'cap.composer.storeTooltip': '開啟能力商店視窗（管理已安裝能力與探索 AgentIndex）',
+  'cap.composer.storePendingAuth': '{n} 項已啟用能力待授權或已過期',
   'cap.view.installed': '已安裝',
   'cap.view.discover': '探索商店',
   'cap.searchPlaceholder': '搜尋名稱、簡介或合集包',
