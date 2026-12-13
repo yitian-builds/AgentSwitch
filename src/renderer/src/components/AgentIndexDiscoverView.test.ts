@@ -3,6 +3,14 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentIndexCatalogItem, AgentIndexSnapshot } from '@shared/agentIndex'
 
+vi.mock('../state/i18n', async () => {
+  const { translate } = await import('@shared/i18n')
+  return {
+    t: (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) => translate('en', key, vars),
+    useI18n: () => ({ pref: 'system', locale: 'en' }),
+    currentLocale: () => 'en'
+  }
+})
 vi.mock('../state/settings', () => ({
   useSettings: () => ({ uiMode: 'developer' })
 }))

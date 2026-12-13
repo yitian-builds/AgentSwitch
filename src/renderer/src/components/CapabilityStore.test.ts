@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { CapabilityAuthSummary, CapabilityItem } from '@shared/capabilities'
 
+vi.mock('../state/theme', () => ({ useTheme: () => ({ mode: 'system', dark: false }) }))
+vi.mock('../state/i18n', async () => {
+  const { translate } = await import('@shared/i18n')
+  return {
+    t: (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) => translate('en', key, vars),
+    useI18n: () => ({ pref: 'system', locale: 'en' }),
+    currentLocale: () => 'en'
+  }
+})
 vi.mock('../state/AppContext', () => ({
   useAppActions: () => ({ toast: vi.fn() })
 }))
