@@ -11,13 +11,23 @@ installAutoHideScrollbars()
 initWindowZoomBridge()
 
 const root = createRoot(document.getElementById('root')!)
-const isGitWindow = new URLSearchParams(window.location.search).get('window') === 'git'
+const windowMode = new URLSearchParams(window.location.search).get('window')
+const isGitWindow = windowMode === 'git'
+const isStoreWindow = windowMode === 'store'
 
 if (isGitWindow) {
   void import('./GitWorkbenchApp').then(({ default: GitWorkbenchApp }) => {
     root.render(
       <StrictMode>
         <GitWorkbenchApp />
+      </StrictMode>
+    )
+  })
+} else if (isStoreWindow) {
+  void import('./CapabilitiesStoreApp').then(({ default: CapabilitiesStoreApp }) => {
+    root.render(
+      <StrictMode>
+        <CapabilitiesStoreApp />
       </StrictMode>
     )
   })

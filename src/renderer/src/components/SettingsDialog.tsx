@@ -12,7 +12,6 @@ import { openOnboarding } from '../state/onboarding'
 import { sendKeys, setSetting, useSettings, type SendKey } from '../state/settings'
 import { KIND_META, accountBadge, isReady } from '../lib/ui'
 import { BrandMark, KindAvatar, Segmented } from './common'
-import { CapabilityStoreView } from './CapabilityStore'
 import { ExportThreadsDialog, ImportThreadsDialog, todayStamp } from './ThreadTransferDialog'
 import { TransferProgressModal } from './TransferProgressModal'
 import { SheetCloseButton, WorkspaceSheetModal } from './WorkspaceSheetModal'
@@ -359,7 +358,7 @@ export function SettingsDialog() {
     setQ('')
     openSettings(id)
   }
-  const fillSection = !searching && section === 'extensions'
+
 
   return (
     <SettingsTransfer>
@@ -416,16 +415,16 @@ export function SettingsDialog() {
         </nav>
       </aside>
 
-      <section className={`flex min-h-0 min-w-0 flex-1 flex-col ${fillSection ? '' : 'bg-[#F7F7F8] dark:bg-[#18191C]'}`}>
-        {!fillSection && <header className="flex h-14 shrink-0 items-center gap-3 border-b border-hairline pr-3 pl-7">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-[#F7F7F8] dark:bg-[#18191C]">
+        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-hairline pr-3 pl-7">
           <h1 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-tight text-ink">
             {searching ? t('set.searchResults') : t(SECTION_KEY[section])}
             {searching && hits.length > 0 && <span className="ml-2 text-[13px] font-normal text-ink-3 tabular-nums">{t('set.searchCount', { n: hits.length })}</span>}
           </h1>
           <SheetCloseButton onClick={closeSettings} label={t('set.close')} />
-        </header>}
-        <div className={fillSection ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden' : 'as-settings-scroll min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain'}>
-          <div className={fillSection ? 'flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden' : 'as-settings-content @container/settings w-full px-7 py-5'}>
+        </header>
+        <div className="as-settings-scroll min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
+          <div className="as-settings-content @container/settings w-full px-7 py-5">
             {searching ? <Results hits={hits} query={query} onClear={clearSearch} onOpen={go} /> : <Section id={section} onClose={closeSettings} />}
           </div>
         </div>
@@ -435,9 +434,80 @@ export function SettingsDialog() {
   )
 }
 
+function ExtensionsSettingsPanel({ onClose }: { onClose?: () => void }) {
+  const { toast } = useAppActions()
+  const [syncEnabled, setSyncEnabled] = useState(true)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    void window.agentswitch.store?.agentIndexGetSettings?.().then((res) => {
+      if (alive && res) setSyncEnabled(res.syncEnabled)
+    })
+    return () => { alive = false }
+  }, [])
+
+  const openStore = (tab: 'installed' | 'discover') => {
+    void window.agentswitch.store?.openWindow?.({ tab })
+    onClose?.()
+  }
+
+  const toggleSync = async (next: boolean) => {
+    setSyncEnabled(next)
+    setBusy(true)
+    try {
+      await window.agentswitch.store?.agentIndexSetSyncEnabled?.(next)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const clearCache = async () => {
+    setBusy(true)
+    try {
+      await window.agentswitch.store?.agentIndexClearCache?.()
+      toast({ kind: 'success', title: t('set.agentIndexCacheCleared') })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div data-extensions-view="true" className="space-y-4">
+      <SettingsSection title={t('set.extensions')}>
+        <SettingsCard>
+          <SettingsRow label={t('set.extensionsStoreTitle')} hint={t('set.extensionsStoreDesc')}>
+            <div className="flex items-center gap-2">
+              <button type="button" className={btn} onClick={() => openStore('installed')}>
+                {t('cap.view.installed')}
+              </button>
+              <button type="button" className="inline-flex h-7 items-center gap-1.5 rounded-md bg-(--as-primary-btn-bg) px-3 text-[12.5px] font-medium text-(--as-primary-btn-fg) transition-opacity hover:opacity-90" onClick={() => openStore('discover')}>
+                {t('cap.view.discover')}
+              </button>
+            </div>
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+
+      <SettingsSection title={t('set.agentIndexSection')}>
+        <SettingsCard>
+          <SettingsRow label={t('set.agentIndexSyncTitle')} hint={t('set.agentIndexSyncDesc')}>
+            <Toggle on={syncEnabled} disabled={busy} label={t('set.agentIndexSyncTitle')} onChange={(v) => void toggleSync(v)} />
+          </SettingsRow>
+          <SettingsRow label={t('set.agentIndexClearCacheTitle')} hint={t('set.agentIndexClearCacheDesc')}>
+            <button type="button" className={btn} disabled={busy} onClick={() => void clearCache()}>
+              {t('set.agentIndexClearCacheBtn')}
+            </button>
+          </SettingsRow>
+        </SettingsCard>
+      </SettingsSection>
+    </div>
+  )
+}
+
 function Section({ id, onClose }: { id: SettingsTab; onClose?: () => void }) {
   if (id === 'about') return <About />
-  if (id === 'extensions') return <CapabilityStoreView onClose={onClose} />
+  if (id === 'extensions') return <ExtensionsSettingsPanel onClose={onClose} />
   return (
     <div className="space-y-4">
       {id === 'usage' && <UsageSummary />}

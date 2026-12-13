@@ -935,8 +935,7 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
       return
     }
     if (action.type === 'manage-mcp') {
-      requestStoreView('mcp')
-      openSettings('extensions')
+      void window.agentswitch.store.openWindow({ tab: 'installed', category: 'mcp', cwd: workDir ?? undefined })
       return
     }
     if (action.type === 'switch-account') {
@@ -1047,6 +1046,17 @@ export const WorkbenchPage = memo(function WorkbenchPage() {
     window.addEventListener(COMPOSER_INSERT_EVENT, onInsert)
     return () => window.removeEventListener(COMPOSER_INSERT_EVENT, onInsert)
   }, [])
+  // Receive structured prompts from the standalone Capability & Discovery Store window (append only, never auto-submit).
+  useEffect(() => {
+    return window.agentswitch.store?.onSendToChat?.(({ prompt }) => {
+      if (!prompt) return
+      setComposerSeed((prev) => ({ seq: (prev?.seq ?? 0) + 1, text: prompt, atts: [], quote: null, append: true }))
+    })
+  }, [])
+  // Sync current workspace directory to the standalone Store window.
+  useEffect(() => {
+    window.agentswitch.store?.pushWorkspace?.(workDir ?? null)
+  }, [workDir])
   const [fileRefSeed, setFileRefSeed] = useState<FileRefSeed | null>(null)
   const [quoteSeed, setQuoteSeed] = useState<{ seq: number; quote: MessageQuote } | null>(null)
   const [rewindModal, setRewindModal] = useState<{
@@ -4603,8 +4613,7 @@ function Composer({
               })}
               onAuthorize={(item) => {
                 dismissQuickSkills()
-                requestStoreView('mcp', { authCapabilityId: item.id })
-                openSettings('extensions')
+                void window.agentswitch.store.openWindow({ tab: 'installed', category: 'mcp', capabilityId: item.id, drawerTab: 'auth', cwd: projectDir ?? undefined })
               }}
               onDismiss={dismissQuickSkills}
               onCancel={() => {
@@ -4613,13 +4622,11 @@ function Composer({
               }}
               onManage={() => {
                 dismissQuickSkills()
-                requestStoreView('mcp')
-                openSettings('extensions')
+                void window.agentswitch.store.openWindow({ tab: 'installed', category: 'mcp', cwd: projectDir ?? undefined })
               }}
               onAdd={() => {
                 dismissQuickSkills()
-                requestStoreView('mcp', { addMcp: true })
-                openSettings('extensions')
+                void window.agentswitch.store.openWindow({ tab: 'installed', category: 'mcp', cwd: projectDir ?? undefined })
               }}
             />
           </AnchoredPopover>
@@ -4642,8 +4649,7 @@ function Composer({
               }}
               onManage={() => {
                 dismissQuickSkills()
-                requestStoreView('skills')
-                openSettings('extensions')
+                void window.agentswitch.store.openWindow({ tab: 'installed', category: 'skills', cwd: projectDir ?? undefined })
               }}
             />
           </AnchoredPopover>
@@ -4673,8 +4679,7 @@ function Composer({
               }}
               onManage={() => {
                 dismissQuickSkills()
-                requestStoreView('all')
-                openSettings('extensions')
+                void window.agentswitch.store.openWindow({ tab: 'installed', category: 'all', cwd: projectDir ?? undefined })
               }}
             />
           </AnchoredPopover>

@@ -73,6 +73,7 @@ import {
   readCapabilityDetail, revokeCapabilityAuth, saveCapabilityAuthSecrets, saveCapabilityContent, saveMcp, setCapabilitySharedClis,
   startCapabilityOAuth, testMcp, trustCapabilityScript
 } from './capabilities/service'
+import { agentIndexProvider, clearAgentIndexCache, getAgentIndexSettings, setAgentIndexSyncEnabled } from './capabilities/agentIndexProvider'
 import { pruneRuntimeFiles } from './capabilities/runtime'
 import { isMcpProfile, type McpConfig } from '@shared/capabilities'
 import { readSettings, writeSettings } from './appSettings'
@@ -149,6 +150,7 @@ import { clearGitCommandLog, git, gitCommandLog, gitConflictFile, gitFileBaselin
 import { ProjectContinuity } from './projectContinuity'
 import { GitMetaWatcher } from './gitMetaWatcher'
 import { broadcastGitRepoChanged, gitWindowManager } from './gitWindowManager'
+import { storeWindowManager } from './storeWindowManager'
 import { windowZoomController } from './windowZoom'
 import { invalidateFileIndex, searchProjectFiles, setFileSearchCacheStore } from './fileSearch'
 import { allowFile, allowedAttachmentPath, allowRoot, attachmentsDir, fileAccessSnapshot, isAllowedEditorAttachment, isAllowedEditorWorkspace, isAllowedPath } from './fileProtocol'
@@ -1700,6 +1702,46 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     setCapabilitySharedClis(capId(id), list, cwdArg(cwd))
   })
   ipcMain.handle(IPC.capAuthRevoke, (_e, id: unknown) => revokeCapabilityAuth(capId(id)))
+
+  // ---- standalone capability & discovery store window + AgentIndex -----------------------------
+  ipcMain.handle(IPC.storeOpenWindow, (_e, params: unknown) => storeWindowManager.openWindow(params))
+  ipcMain.handle(IPC.storePushWorkspace, (_e, cwd: unknown) => {
+    storeWindowManager.pushWorkspaceChanged(cwdArg(cwd))
+  })
+  ipcMain.handle(IPC.storeSendToChat, (_e, raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('bad payload')
+    const payload = raw as Record<string, unknown>
+    const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim().slice(0, 32_000) : ''
+    if (!prompt) return { ok: false }
+    const title = typeof payload.title === 'string' ? payload.title.slice(0, 200) : undefined
+    const focusMain = payload.focusMain !== false
+    const mainWin = getWindow()
+    if (mainWin && !mainWin.isDestroyed()) {
+      if (focusMain) {
+        if (mainWin.isMinimized()) mainWin.restore()
+        mainWin.show()
+        mainWin.focus()
+      }
+      if (!mainWin.webContents.isDestroyed()) {
+        mainWin.webContents.send(IPC.storeSendToChat, { prompt, title, focusMain })
+      }
+      return { ok: true }
+    }
+    return { ok: false }
+  })
+  ipcMain.handle(IPC.agentIndexCatalog, (_e, cwd: unknown, refresh: unknown) =>
+    agentIndexProvider.getSnapshot({ cwd: cwdArg(cwd), refresh: refresh === true }))
+  ipcMain.handle(IPC.agentIndexInstallSpec, (_e, slug: unknown, cwd: unknown) => {
+    if (typeof slug !== 'string' || !slug || slug.length > 200) throw new Error('bad slug')
+    return agentIndexProvider.getInstallSpecPreview(slug, cwdArg(cwd))
+  })
+  ipcMain.handle(IPC.agentIndexInstallL1, (_e, slug: unknown, cwd: unknown) => {
+    if (typeof slug !== 'string' || !slug || slug.length > 200) throw new Error('bad slug')
+    return agentIndexProvider.installL1(slug, cwdArg(cwd))
+  })
+  ipcMain.handle(IPC.agentIndexGetSettings, () => getAgentIndexSettings())
+  ipcMain.handle(IPC.agentIndexSetSyncEnabled, (_e, enabled: unknown) => setAgentIndexSyncEnabled(enabled === true))
+  ipcMain.handle(IPC.agentIndexClearCache, () => clearAgentIndexCache())
 
   // ---- onboarding ------------------------------------------------------------------------
   ipcMain.handle(IPC.onboardingGet, (): OnboardingState => ({ completed: readSettings().onboardingCompleted === true, firstRun }))

@@ -24,6 +24,7 @@ import { getActiveTransferType } from './threadTransfer'
 import { writeCrashLog } from './crashLog'
 import { appUpdater } from './appUpdater'
 import { gitWindowManager } from './gitWindowManager'
+import { storeWindowManager } from './storeWindowManager'
 import { initProcessRegistry, type ProcessRegistry } from './processRegistry'
 import { pruneIsolatedHomeCaches } from './profileCaches'
 import type { Orchestrator } from './orchestrator'
@@ -370,6 +371,7 @@ app.whenReady().then(async () => {
       console.warn('[extensions] Could not flush translation cache')
     }
     gitWindowManager.destroyAll()
+    storeWindowManager.destroyAll()
     appUpdater.dispose()
     ipc.sentinel.stop()
     ipc.editorWatcher.unwatchAll()
@@ -399,6 +401,7 @@ app.whenReady().then(async () => {
 app.on('before-quit', (event) => {
   if (quitApproved) {
     gitWindowManager.destroyAll()
+    storeWindowManager.destroyAll()
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
     return
   }

@@ -15,6 +15,7 @@ import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, 
 import type { CommitImportRequest, CommitImportResult, ExportThreadsOptions, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
 import type { CapabilityAuthSaveSecretsInput, CapabilityCatalog, CapabilityDetail, CapabilityMcpTestResult, CapabilityMutation, CapabilityOAuthProgress, McpConfig, McpDraft, StoreCatalog } from '@shared/capabilities'
+import type { AgentIndexInstallSpecPreview, AgentIndexL1InstallResult, AgentIndexSettings, AgentIndexSnapshot, StoreNavigateEvent, StoreOpenParams, StoreOpenWindowResult, StoreSendToChatPayload, StoreWorkspaceChangedEvent } from '@shared/agentIndex'
 import {
   IPC,
   type PermissionAnswer,
@@ -397,6 +398,30 @@ const api = {
     setSharedClis: (id: string, clis: ProfileKind[], cwd: string | null): Promise<void> =>
       ipcRenderer.invoke(IPC.capAuthSetSharedClis, id, clis, cwd),
     revokeAuth: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC.capAuthRevoke, id)
+  },
+  /** Standalone two-in-one Capability & Discovery Store window + AgentIndex catalog. */
+  store: {
+    openWindow: (params?: StoreOpenParams): Promise<StoreOpenWindowResult> =>
+      ipcRenderer.invoke(IPC.storeOpenWindow, params),
+    pushWorkspace: (cwd: string | null): Promise<void> =>
+      ipcRenderer.invoke(IPC.storePushWorkspace, cwd),
+    sendToChat: (payload: StoreSendToChatPayload): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke(IPC.storeSendToChat, payload),
+    onNavigate: (cb: (event: StoreNavigateEvent) => void) => subscribe(IPC.storeNavigate, cb),
+    onWorkspaceChanged: (cb: (event: StoreWorkspaceChangedEvent) => void) => subscribe(IPC.storeWorkspaceChanged, cb),
+    onSendToChat: (cb: (payload: StoreSendToChatPayload) => void) => subscribe(IPC.storeSendToChat, cb),
+    agentIndexCatalog: (cwd: string | null, refresh = false): Promise<AgentIndexSnapshot> =>
+      ipcRenderer.invoke(IPC.agentIndexCatalog, cwd, refresh),
+    agentIndexInstallSpec: (slug: string, cwd: string | null): Promise<AgentIndexInstallSpecPreview> =>
+      ipcRenderer.invoke(IPC.agentIndexInstallSpec, slug, cwd),
+    agentIndexInstallL1: (slug: string, cwd: string | null): Promise<AgentIndexL1InstallResult> =>
+      ipcRenderer.invoke(IPC.agentIndexInstallL1, slug, cwd),
+    agentIndexGetSettings: (): Promise<AgentIndexSettings> =>
+      ipcRenderer.invoke(IPC.agentIndexGetSettings),
+    agentIndexSetSyncEnabled: (enabled: boolean): Promise<AgentIndexSettings> =>
+      ipcRenderer.invoke(IPC.agentIndexSetSyncEnabled, enabled),
+    agentIndexClearCache: (): Promise<AgentIndexSettings> =>
+      ipcRenderer.invoke(IPC.agentIndexClearCache)
   },
   onboarding: {
     get: (): Promise<OnboardingState> => ipcRenderer.invoke(IPC.onboardingGet),
