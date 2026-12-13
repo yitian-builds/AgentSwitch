@@ -249,7 +249,7 @@ async function coordinateShutdown(reason: ShutdownReason, win: BrowserWindow | n
   }
 }
 
-function createWindow(editorWatcher: EditorFileWatcher, workspaceWatcher: WorkspaceSingleWatcher): void {
+function createWindow(editorWatcher: EditorFileWatcher, workspaceWatcher: WorkspaceSingleWatcher, onFirstShow?: () => void): void {
   const saved = loadWindowBounds()
   mainWindow = new BrowserWindow({
     width: saved.width,
@@ -291,6 +291,7 @@ function createWindow(editorWatcher: EditorFileWatcher, workspaceWatcher: Worksp
     if (saved.maximized && !saved.fullScreen) mainWindow.maximize()
     mainWindow.show()
     if (saved.fullScreen && !mainWindow.isFullScreen()) mainWindow.setFullScreen(true)
+    onFirstShow?.()
   })
   mainWindow.on('closed', () => {
     editorWatcher.unwatchAll()
@@ -375,6 +376,7 @@ app.whenReady().then(async () => {
     gitWindowManager.destroyAll()
     storeWindowManager.destroyAll()
     appUpdater.dispose()
+    ipc.startupEngineSync.dispose()
     ipc.sentinel.stop()
     ipc.editorWatcher.unwatchAll()
     ipc.workspaceWatcher.unsubscribe()
@@ -393,7 +395,9 @@ app.whenReady().then(async () => {
     }
   })
 
-  createWindow(ipc.editorWatcher, ipc.workspaceWatcher)
+  createWindow(ipc.editorWatcher, ipc.workspaceWatcher, () => {
+    ipc.startupEngineSync.scheduleStartupSync()
+  })
   appUpdater.scheduleStartupCheck()
   app.on('activate', () => {
     if (!mainWindow || mainWindow.isDestroyed()) createWindow(ipc.editorWatcher, ipc.workspaceWatcher)

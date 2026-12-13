@@ -18,16 +18,36 @@ export type {
 export type ProfileId = string
 export type ProfileKind = 'claude' | 'gemini' | 'codex' | 'reasonix' | 'kiro'
 
-export type CliUpdateSource = 'update' | 'install' | 'config'
+export type CliUpdateSource = 'update' | 'install' | 'config' | 'auto'
 
 export interface CliUpdatedEvent {
   kind: ProfileKind
   version: string | null
+  previousVersion?: string | null
   binaryPath: string | null
   hasRunningTasks: boolean
   source: CliUpdateSource
+  silent?: boolean
   updatedAt: number
   affectedProfileIds: ProfileId[]
+}
+
+export type EngineAutoSyncStatus = 'idle' | 'syncing' | 'updated' | 'up-to-date' | 'deferred' | 'error'
+
+export interface EngineAutoSyncKindState {
+  lastCliCheckAt: number | null
+  lastModelsSyncAt: number | null
+  status: EngineAutoSyncStatus
+  deferred?: boolean
+  lastUpdatedVersion?: string | null
+  lastError?: string | null
+}
+
+export interface EngineAutoSyncState {
+  enabled: boolean
+  running: boolean
+  lastRunAt: number | null
+  engines: Partial<Record<ProfileKind, EngineAutoSyncKindState>>
 }
 
 /** How an API-key account reaches its model. deepseek/custom are Claude Code only. */
@@ -1032,6 +1052,9 @@ export const IPC = {
   cliInstallProgress: 'cli:installProgress',
   cliVersion: 'cli:version',
   cliUpdated: 'cli:updated',
+  cliAutoSyncGetState: 'cli:autoSyncGetState',
+  cliAutoSyncSetEnabled: 'cli:autoSyncSetEnabled',
+  cliAutoSyncChanged: 'cli:autoSyncChanged',
   proxyGet: 'sys:proxyGet',
   proxySet: 'sys:proxySet',
   ptyStart: 'pty:start',

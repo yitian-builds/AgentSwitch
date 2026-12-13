@@ -13,7 +13,7 @@ import { loadEditorLayoutPrefs, resolveTrafficLightOwner, saveEditorLayoutPrefs,
 import { KIND_META, isReady, isSignedIn } from '../lib/ui'
 import { canUseOAuthLogin } from '@shared/providerCapabilities'
 import { t } from './i18n'
-import { forgetAccountModels, loadModels, reloadAccountModels } from './models'
+import { applyUpdatedModelList, forgetAccountModels, loadModels, reloadAccountModels } from './models'
 
 export type Page = 'workbench' | 'engines' | 'usage'
 export type SettingsSection = 'general' | 'appearance' | 'engines' | 'usage' | 'extensions' | 'data' | 'developer' | 'shortcuts' | 'about'
@@ -279,10 +279,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [dismissToast]
   )
 
-  useEffect(() => window.agentswitch.models.onChanged(({ profileId }) => { void reloadAccountModels(profileId) }), [])
+  useEffect(() => window.agentswitch.models.onChanged(({ profileId, list }) => {
+    if (list?.models?.length) applyUpdatedModelList(list)
+    else void reloadAccountModels(profileId)
+  }), [])
 
   useEffect(() => window.agentswitch.cli.onUpdated((event) => {
-    const { kind, binaryPath, version, source, affectedProfileIds, hasRunningTasks } = event
+    const { kind, binaryPath, version, previousVersion, source, affectedProfileIds, hasRunningTasks } = event
     versionProbes.current.set(kind, { binaryPath })
     setCliVersions((previous) => ({ ...previous, [kind]: version }))
     const ids = new Set(affectedProfileIds)
@@ -290,6 +293,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     for (const id of ids) void reloadAccountModels(id)
 
     if (source === 'config') return
+    if (source === 'auto') {
+      const nextVer = version?.replace(/^v/i, '').trim() ?? ''
+      const prevVer = previousVersion?.replace(/^v/i, '').trim() ?? ''
+      if (nextVer && nextVer !== prevVer) {
+        toast({ kind: 'success', title: t('eng.autoUpdatedToast', { name: KIND_META[kind].cli, v: nextVer }) })
+      }
+      return
+    }
     const verb = t(source === 'update' ? 'install.verbUpdate' : 'install.verbInstall')
     const title = t('install.done', { name: KIND_META[kind].cli, verb })
     const desc = version

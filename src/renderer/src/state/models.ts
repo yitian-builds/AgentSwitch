@@ -20,12 +20,25 @@ export function loadModels(id: ProfileId, refresh = false): Promise<ModelList | 
 }
 
 export function reloadAccountModels(id: ProfileId): Promise<ModelList | null> {
-  return requestModels(id, false, true)
+  return requestModels(id, false, false)
+}
+
+/**
+ * Hot-swaps an account's model list from a main-process broadcast without
+ * triggering a redundant round-trip. Empty lists are ignored so an offline or
+ * failed refresh never wipes a valid cached list.
+ */
+export function applyUpdatedModelList(list: ModelList): void {
+  if (!list || !Array.isArray(list.models) || list.models.length === 0) return
+  lists.set(list.profileId, list)
+  notify()
 }
 
 function requestModels(id: ProfileId, refresh: boolean, clearOnError = false): Promise<ModelList | null> {
   const request = window.agentswitch.models.list(id, refresh).then((list) => {
-    if (loading.get(id) === request) lists.set(id, list)
+    if (loading.get(id) === request) {
+      if (list.models.length > 0 || !lists.has(id)) lists.set(id, list)
+    }
     return list
   }).catch(() => {
     if (clearOnError && loading.get(id) === request) lists.delete(id)

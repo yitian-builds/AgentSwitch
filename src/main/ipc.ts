@@ -105,6 +105,8 @@ import { GitHubError } from './githubCli'
 import type { PullRequestAction, PullRequestChecks, PullRequestResult } from '@shared/types'
 import { writeCrashLog } from './crashLog'
 import { createCliUpdateHandler } from './cliUpdate'
+import { createStartupEngineSync, type StartupEngineSyncController } from './startupEngineSync'
+import { getProviderCapabilities } from '@shared/providerCapabilities'
 import type { ApiKeyConfig } from '@shared/types'
 
 function assertConnect(kind: ProfileKind, v: unknown): ProfileConnect {
@@ -145,7 +147,7 @@ import { cwdExists, historyStat, listHistory, openHistory, searchHistory, writeH
 import { deleteThreadData, reviewNotesRoot, trashHistorySession } from './threadDelete'
 import { clearAccountRateLimitState, clearAccountUsageCache, getAccountQuotaRateLimit, nextQuotaRateLimitExpiry, onQuotaReconcile, onUsageChange, pruneExpiredQuotaErrors, pauseAccountQuota, refreshAccountQuota, refreshUsage, setCustomPrice, syncPrices, snapshot as usageSnapshot, startUsage } from './usage'
 import { onRequestLogChange, queryRequestLogs, summarizeAccountWindowLogs } from './requestLog'
-import { forgetModels, forgetModelsByKind, listModels, refreshModelsByKind, setKiroModelsListener } from './models'
+import { forgetModels, invalidateModelRuntimeByKind, listModels, refreshModelsByKind, setModelsChangedListener } from './models'
 import { gitChanges, gitCommitDetail, gitStashDetail } from './gitChanges'
 import { clearGitCommandLog, git, gitCommandLog, gitConflictFile, gitFileBaseline, gitGraph, gitLog, gitMutate, gitRemotes, gitStashes, gitStatus, gitTags, invalidateGitStatus, isInside, parseStatus, redactGitSecrets } from './gitOps'
 import { ProjectContinuity } from './projectContinuity'
@@ -203,6 +205,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
   editorWatcher: EditorFileWatcher
   workspaceWatcher: WorkspaceSingleWatcher
   sentinel: RoutineScheduler
+  startupEngineSync: StartupEngineSyncController
   broadcastAll: () => void
 } {
   const send = (channel: string, payload: unknown): void => {
@@ -210,7 +213,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     if (w && !w.isDestroyed()) w.webContents.send(channel, payload)
   }
 
-  setKiroModelsListener((profileId) => send(IPC.modelsChanged, { profileId }))
+  setModelsChangedListener((profileId, list) => send(IPC.modelsChanged, { profileId, ...(list ? { list } : {}) }))
 
   ipcMain.on(IPC.windowFullScreenGetSync, (e) => {
     const senderWindow = BrowserWindow.fromWebContents(e.sender) ?? getWindow()
@@ -316,6 +319,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
         if (e.exitCode === 0 && kindBinaryPath(installKind)) void onCliUpdated(installKind, { source })
       }
       if (e.mode === 'login') finishLogin(e.sessionId, e.exitCode === 0, e)
+      if ((e.mode === 'run' || e.mode === 'test') && hasProfile(e.sessionId)) {
+        startupEngineSync.notifyEngineIdle(getConfig(e.sessionId).kind)
+      }
       send(IPC.ptyExit, e)
     },
     onUrl: (e) => { ptyData.flush(e.sessionId); send(IPC.ptyUrl, e) },
@@ -352,6 +358,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
         if (bounded.kind === 'turn-end') {
           chatEvents.flushPrefix(bounded.threadId)
           chatStore.vault.scheduleSnapshot(bounded.threadId)
+          startupEngineSync.notifyEngineIdle()
         }
         chatEvents.push(bounded, isChatDelta(bounded))
       }
@@ -366,6 +373,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     (pid) => ptys.clearRateLimit(pid),
     stallWatchdog
   )
+  const isProfileRunning = (id: ProfileId): boolean => {
+    const mode = ptys.sessionMode(id)
+    return orchestrator.isRunning(id) || mode === 'run' || mode === 'test' || agyAcpPool.hasActive(id) || kiroAcpPool.hasActive(id)
+  }
+
   const onCliUpdated = createCliUpdateHandler({
     invalidateCliPathCache,
     invalidateCliVersionCache,
@@ -376,11 +388,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     retireCodexAppServerOnCliUpdate: () => codexAppServerPool.retireOnCliUpdate(),
     retireClaudeStreamOnCliUpdate: () => claudeStreamPool.retireOnCliUpdate(),
     listProfiles: listConfigs,
-    isProfileRunning: (id) => {
-      const mode = ptys.sessionMode(id)
-      return orchestrator.isRunning(id) || mode === 'run' || mode === 'test' || agyAcpPool.hasActive(id) || kiroAcpPool.hasActive(id)
-    },
-    forgetModelsByKind,
+    isProfileRunning,
+    forgetModelsByKind: invalidateModelRuntimeByKind,
     refreshModelsByKind,
     broadcastState: () => send(IPC.stateChanged, snapshot()),
     broadcastCliUpdated: (event) => send(IPC.cliUpdated, event)
@@ -390,6 +399,19 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     broadcastProgress: (state) => send(IPC.cliInstallProgress, state),
     broadcastState: () => broadcast(),
     onCliUpdated
+  })
+
+  const startupEngineSync = createStartupEngineSync({
+    readSettings,
+    writeSettings,
+    getInstalledKinds: () => KINDS.filter((kind) => Boolean(kindBinaryPath(kind))),
+    canUpdateKind: (kind) => !getProviderCapabilities(kind).isUnmaintained || Boolean(getKindConfig(kind).updateCommand),
+    isKindBusy: (kind) => listConfigs().some((cfg) => cfg.kind === kind && isProfileRunning(cfg.id)),
+    isKindUpdating: (kind) => cliInstaller.hasActiveJob(kind) || ptys.sessionMode(installSessionId(kind)) !== null,
+    probeCliVersion: (kind) => cliVersion(kind, false),
+    runSilentCliUpdate: (kind, previousVersion) => cliInstaller.start(kind, true, { silent: true, previousVersion }),
+    refreshModelsByKind,
+    broadcastState: (state) => send(IPC.cliAutoSyncChanged, state)
   })
 
   // ---- login success watcher ----------------------------------------------------
@@ -560,6 +582,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     cliInstaller.cancel(assertKind(kind))
   })
   ipcMain.handle(IPC.cliInstallState, () => cliInstaller.getAllStates())
+  ipcMain.handle(IPC.cliAutoSyncGetState, () => startupEngineSync.getState())
+  ipcMain.handle(IPC.cliAutoSyncSetEnabled, (_e, enabled: unknown) => startupEngineSync.setEnabled(enabled === true))
   ipcMain.handle(IPC.proxyGet, (): string => {
     const raw = readSettings().networkProxy
     return typeof raw === 'string' ? raw : ''
@@ -2161,7 +2185,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     }
   })
 
-  return { ptys, orchestrator, editorWatcher, workspaceWatcher, sentinel, broadcastAll: broadcast }
+  return { ptys, orchestrator, editorWatcher, workspaceWatcher, sentinel, startupEngineSync, broadcastAll: broadcast }
 }
 
 const setupIO = { read: readSettings, write: writeSettings }

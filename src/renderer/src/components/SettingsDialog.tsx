@@ -3,7 +3,7 @@ import { openSessionVault } from './SessionVault'
 import { SettingsCard, SettingsKbd, SettingsRow, SettingsSection } from './SettingsPrimitives'
 import { UiModeControl } from './UiModeControl'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
-import { KINDS, type HistoryEntry, type NodeRuntimeInfo, type ProfileKind, type ThemeMode } from '@shared/types'
+import { KINDS, type EngineAutoSyncState, type HistoryEntry, type NodeRuntimeInfo, type ProfileKind, type ThemeMode } from '@shared/types'
 import { LOCALES, LOCALE_NAMES, translate, type LanguagePref, type MsgKey } from '@shared/i18n'
 import { useAppActions, useAppData, useAppDrawer, useAppOverlays, type SettingsSection as SettingsTab } from '../state/AppContext'
 import { setLanguage, t, useI18n } from '../state/i18n'
@@ -93,8 +93,8 @@ const ITEMS: Item[] = [
     section: 'engines',
     title: 'set.engines',
     hint: 'set.enginesDesc',
-    keys: ['eng.checkUpdate', 'eng.install', 'eng.installed', 'eng.notInstalled'],
-    words: 'engines cli claude codex gemini kiro update install version 模型 引擎 更新 安装 版本 エンジン アップデート',
+    keys: ['set.enginesAutoSync', 'eng.checkUpdate', 'eng.install', 'eng.installed', 'eng.notInstalled'],
+    words: 'engines cli claude codex gemini kiro update install version auto sync 模型 引擎 更新 安装 版本 自动 同步 自動 エンジン アップデート',
     Body: ({ title, onOpen }) => (
       <button type="button" className="w-full px-4 py-3 text-left hover:bg-fill" onClick={onOpen}>
         <span className="block text-[13.5px] text-ink">{title}</span>
@@ -529,9 +529,69 @@ function EnginesSettingsPanel({ onClose }: { onClose?: () => void }) {
   const developer = useSettings().uiMode === 'developer'
   const { kindState, cliVersions, cliInstallStates } = useAppData()
   const { install, cancelInstall, dismissInstallState, openSettings, openCliConfig, navigate } = useAppActions()
+  const [autoSync, setAutoSync] = useState<EngineAutoSyncState | null>(null)
+  const [savingAutoSync, setSavingAutoSync] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    void window.agentswitch.cli?.autoSyncState?.().then((state) => {
+      if (alive && state) setAutoSync(state)
+    })
+    const off = window.agentswitch.cli?.onAutoSyncChanged?.((state) => {
+      if (alive) setAutoSync(state)
+    })
+    return () => {
+      alive = false
+      off?.()
+    }
+  }, [])
+
+  const autoSyncEnabled = autoSync?.enabled ?? true
+  const hasDeferred = Boolean(autoSync && Object.values(autoSync.engines).some((k) => k?.status === 'deferred'))
+  const toggleAutoSync = async (next: boolean) => {
+    setSavingAutoSync(true)
+    setAutoSync((prev) => (prev ? { ...prev, enabled: next } : { enabled: next, running: false, lastRunAt: null, engines: {} }))
+    try {
+      const updated = await window.agentswitch.cli?.setAutoSyncEnabled?.(next)
+      if (updated) setAutoSync(updated)
+    } finally {
+      setSavingAutoSync(false)
+    }
+  }
+
+  const autoSyncStatusText = autoSync?.running
+    ? t('eng.autoSyncRunning')
+    : hasDeferred
+      ? t('eng.autoSyncDeferred')
+      : autoSync?.lastRunAt
+        ? t('eng.autoSyncLast', { ago: fmtAgo(autoSync.lastRunAt) })
+        : t('eng.autoSyncNever')
 
   return (
     <div data-engines-settings="true" className="space-y-4">
+      <SettingsCard>
+        <SettingsRow
+          label={t('set.enginesAutoSync')}
+          hint={
+            <span className="flex flex-col gap-0.5">
+              <span>{t('set.enginesAutoSyncHint')}</span>
+              {autoSyncEnabled && (
+                <span data-engine-autosync-status="true" className="inline-flex items-center gap-1.5 text-[11.5px] text-ink-3 tabular-nums">
+                  {autoSync?.running && <Spinner size={11} />}
+                  <span>{autoSyncStatusText}</span>
+                </span>
+              )}
+            </span>
+          }
+        >
+          <Toggle
+            on={autoSyncEnabled}
+            disabled={savingAutoSync}
+            label={t('set.enginesAutoSync')}
+            onChange={(v) => void toggleAutoSync(v)}
+          />
+        </SettingsRow>
+      </SettingsCard>
       <SettingsSection title={t('set.engines')} hint={t('set.enginesDesc')}>
         <SettingsCard>
           {KINDS.map((kind) => {

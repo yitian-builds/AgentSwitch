@@ -159,10 +159,13 @@ describe('SettingsDialog', () => {
     expect(markup).toMatch(/<mark[^>]*>About<\/mark>/)
   })
 
-  it('renders Model Engines entry and update/install actions in Simple Mode while hiding developer-only items', () => {
+  it('renders Model Engines entry, auto-sync toggle, and update/install actions in Simple Mode while hiding developer-only items', () => {
     fixture.uiMode = 'simple'
     const markup = renderDialog('engines')
     expect(markup).toContain(translate('en', 'set.engines'))
+    expect(markup).toContain(renderToStaticMarkup(createElement('span', null, translate('en', 'set.enginesAutoSync'))).slice(6, -7))
+    expect(markup).toContain('role="switch"')
+    expect(markup).toContain('aria-checked="true"')
     expect(markup).toContain(translate('en', 'eng.checkUpdate'))
     expect(markup).toContain(translate('en', 'eng.install'))
     expect(markup).toContain('v2.1.0')

@@ -3,6 +3,8 @@ import type { AcpRetireSummary } from './acp/pool'
 
 export interface CliUpdateMeta {
   source?: CliUpdateSource
+  previousVersion?: string | null
+  silent?: boolean
 }
 
 export interface CliUpdateDeps {
@@ -24,6 +26,8 @@ export interface CliUpdateDeps {
 
 interface PendingUpdate {
   source: CliUpdateSource
+  previousVersion?: string | null
+  silent?: boolean
   request: Promise<CliUpdatedEvent>
 }
 
@@ -31,7 +35,8 @@ export function createCliUpdateHandler(deps: CliUpdateDeps): (engineKind: Profil
   const running = new Map<ProfileKind, Promise<CliUpdatedEvent>>()
   const queued = new Map<ProfileKind, PendingUpdate>()
 
-  async function finish(kind: ProfileKind, source: CliUpdateSource): Promise<CliUpdatedEvent> {
+  async function finish(kind: ProfileKind, meta: Required<Pick<CliUpdateMeta, 'source'>> & Pick<CliUpdateMeta, 'previousVersion' | 'silent'>): Promise<CliUpdatedEvent> {
+    const { source, previousVersion, silent } = meta
     const warn = (step: string, error: unknown) => console.warn(`[${kind}] CLI update: ${step}`, error)
     const attempt = <T>(step: string, run: () => T): T | undefined => {
       try {
@@ -65,16 +70,26 @@ export function createCliUpdateHandler(deps: CliUpdateDeps): (engineKind: Profil
     })
 
     const version = (await versionRequest) ?? null
-    const event: CliUpdatedEvent = { kind, version, binaryPath, hasRunningTasks, source, updatedAt: Date.now(), affectedProfileIds }
+    const event: CliUpdatedEvent = {
+      kind,
+      version,
+      ...(previousVersion !== undefined ? { previousVersion } : {}),
+      binaryPath,
+      hasRunningTasks,
+      source,
+      ...(silent !== undefined ? { silent } : {}),
+      updatedAt: Date.now(),
+      affectedProfileIds
+    }
     attempt('broadcast state', deps.broadcastState)
     attempt('broadcast update', () => deps.broadcastCliUpdated(event))
     return event
   }
 
-  return (kind, { source = 'update' } = {}) => {
+  return (kind, { source = 'update', previousVersion, silent } = {}) => {
     const previous = running.get(kind)
     if (!previous) {
-      const request = Promise.resolve().then(() => finish(kind, source)).finally(() => {
+      const request = Promise.resolve().then(() => finish(kind, { source, previousVersion, silent })).finally(() => {
         if (running.get(kind) === request) running.delete(kind)
       })
       running.set(kind, request)
@@ -83,15 +98,21 @@ export function createCliUpdateHandler(deps: CliUpdateDeps): (engineKind: Profil
 
     const pending = queued.get(kind)
     if (pending) {
-      if (source === 'update' || (source === 'install' && pending.source === 'config')) pending.source = source
+      if (source === 'update' || (source === 'install' && (pending.source === 'config' || pending.source === 'auto'))) {
+        pending.source = source
+        pending.silent = silent
+      }
+      if (previousVersion !== undefined) pending.previousVersion = previousVersion
       return pending.request
     }
 
     const next: PendingUpdate = {
       source,
+      previousVersion,
+      silent,
       request: previous.then(() => {
         queued.delete(kind)
-        return finish(kind, next.source)
+        return finish(kind, { source: next.source, previousVersion: next.previousVersion, silent: next.silent })
       }).finally(() => {
         if (running.get(kind) === next.request) running.delete(kind)
       })

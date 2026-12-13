@@ -65,10 +65,17 @@ export class CliUpdateTimeoutError extends Error {
   }
 }
 
+export interface CliInstallStartOptions {
+  /** Background auto-update mode: suppresses error/progress UI broadcasts and promotes cleanly if manual click arrives. */
+  silent?: boolean
+  /** Version recorded before running update so callers/UI can distinguish real version upgrades. */
+  previousVersion?: string | null
+}
+
 export interface CliInstallerDeps {
   broadcastProgress: (state: CliInstallProgressState) => void
   broadcastState: () => void
-  onCliUpdated: (kind: ProfileKind, meta: { source: CliInstallAction }) => Promise<CliUpdatedEvent>
+  onCliUpdated: (kind: ProfileKind, meta: { source: CliInstallAction | 'auto'; previousVersion?: string | null; silent?: boolean }) => Promise<CliUpdatedEvent>
   network?: CliInstallerNetworkDeps
   tempRoot?: string
   /** Optional overrides primarily used by unit tests. */
@@ -90,6 +97,9 @@ interface ActiveJob {
   controller: AbortController
   killChild: (() => void) | null
   tempDir: string | null
+  silent: boolean
+  previousVersion?: string | null
+  promise: Promise<CliInstallProgressState>
 }
 
 /** Extract npm package spec from commands like `npm install -g @openai/codex@latest` or `npm i -g reasonix`. */
@@ -241,13 +251,22 @@ export class CliInstallerManager {
   }
 
   isInstalling(kind: ProfileKind): boolean {
+    const job = this.jobs.get(kind)
+    if (job?.silent) return false
     const st = this.states.get(kind)
     return !!st && isCliInstallActiveStage(st.stage)
   }
 
+  hasActiveJob(kind: ProfileKind): boolean {
+    return this.jobs.has(kind)
+  }
+
   getAllStates(): Partial<Record<ProfileKind, CliInstallProgressState>> {
     const out: Partial<Record<ProfileKind, CliInstallProgressState>> = {}
-    for (const [k, v] of this.states.entries()) out[k] = v
+    for (const [k, v] of this.states.entries()) {
+      if (this.jobs.get(k)?.silent) continue
+      out[k] = v
+    }
     return out
   }
 
@@ -258,10 +277,12 @@ export class CliInstallerManager {
   cancel(kind: ProfileKind): void {
     const job = this.jobs.get(kind)
     if (!job) return
+    const wasSilent = job.silent
     job.controller.abort()
     try { job.killChild?.() } catch { /* ignore */ }
     this.cleanupTempDir(job.tempDir)
     this.jobs.delete(kind)
+    if (wasSilent) return
     const prev = this.getState(kind)
     this.publish(
       {
@@ -274,16 +295,36 @@ export class CliInstallerManager {
     this.deps.broadcastState()
   }
 
-  start(kind: ProfileKind, update = false): Promise<CliInstallProgressState> {
+  start(kind: ProfileKind, update = false, options: CliInstallStartOptions = {}): Promise<CliInstallProgressState> {
     const action: CliInstallAction = update ? 'update' : 'install'
-    if (this.jobs.has(kind)) {
+    const silent = options.silent === true
+    const existing = this.jobs.get(kind)
+    if (existing) {
+      if (silent) {
+        // Background auto-update never cancels or duplicates an already running job.
+        return existing.promise
+      }
+      if (existing.silent) {
+        // User manually triggered install/update while background sync is in flight: promote to visible UI.
+        existing.silent = false
+        this.publish(this.getState(kind), true)
+        this.deps.broadcastState()
+        return existing.promise
+      }
       this.cancel(kind)
     }
 
     const controller = new AbortController()
     const tempDir = join(this.deps.tempRoot ?? tmpdir(), `agentswitch-cli-${kind}-${Date.now()}`)
     mkdirSync(tempDir, { recursive: true })
-    const job: ActiveJob = { controller, killChild: null, tempDir }
+    const job: ActiveJob = {
+      controller,
+      killChild: null,
+      tempDir,
+      silent,
+      previousVersion: options.previousVersion,
+      promise: Promise.resolve(createIdleCliInstallState(kind, action))
+    }
     this.jobs.set(kind, job)
 
     const initial: CliInstallProgressState = {
@@ -292,16 +333,19 @@ export class CliInstallerManager {
       route: 'direct',
       updatedAt: Date.now()
     }
-    this.publish(initial, true)
-    this.deps.broadcastState()
+    this.publish(initial, true, job.silent)
+    if (!job.silent) this.deps.broadcastState()
 
-    return this.execute(kind, action, job).finally(() => {
+    const promise = this.execute(kind, action, job).finally(() => {
+      const wasSilent = job.silent
       if (this.jobs.get(kind) === job) {
         this.jobs.delete(kind)
       }
       this.cleanupTempDir(job.tempDir)
-      this.deps.broadcastState()
+      if (!wasSilent) this.deps.broadcastState()
     })
+    job.promise = promise
+    return promise
   }
 
   private cleanupTempDir(dir: string | null): void {
@@ -313,8 +357,12 @@ export class CliInstallerManager {
     }
   }
 
-  private publish(next: CliInstallProgressState, immediate = false): void {
-    this.states.set(next.kind, next)
+  private publish(next: CliInstallProgressState, immediate = false, silentOverride?: boolean): void {
+    const silent = silentOverride ?? this.jobs.get(next.kind)?.silent ?? false
+    if (!silent) {
+      this.states.set(next.kind, next)
+    }
+    if (silent) return
     const now = Date.now()
     const prevTimer = this.pendingEmitTimers.get(next.kind)
 
@@ -344,7 +392,7 @@ export class CliInstallerManager {
       const timer = setTimeout(() => {
         this.pendingEmitTimers.delete(next.kind)
         const latest = this.states.get(next.kind)
-        if (latest) {
+        if (latest && !this.jobs.get(next.kind)?.silent) {
           this.lastEmitAt.set(next.kind, Date.now())
           this.deps.broadcastProgress(latest)
         }
@@ -411,7 +459,11 @@ export class CliInstallerManager {
       // Stage 4: Verify binary & refresh version
       this.patch(kind, { stage: 'verifying', percent: 100, bytesPerSecond: 0, etaSeconds: 0, detailLog }, true)
       doRefreshRuntimePaths()
-      const updated = await this.deps.onCliUpdated(kind, { source: action })
+      const updated = await this.deps.onCliUpdated(kind, {
+        source: job.silent ? 'auto' : action,
+        ...(job.previousVersion !== undefined ? { previousVersion: job.previousVersion } : {}),
+        ...(job.silent ? { silent: true } : {})
+      })
       const verifiedPath = updated.binaryPath ?? getBinaryPath(kind)
       if (!verifiedPath) {
         throw new Error('Installation finished, but the CLI executable was not found on PATH')

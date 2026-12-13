@@ -474,16 +474,21 @@ export function listModels(id: ProfileId, refresh = false): Promise<ModelList> {
     if (active !== p) return active ?? invalidated()
     let live: Omit<ModelList, 'profileId'>
     try {
-      live = await fetchLive(cfg, refresh)
+      const fetched = await fetchLive(cfg, refresh)
+      if (!fetched.models.length) throw new Error('empty model list')
+      live = fetched
     } catch (e) {
       live = fallback(cfg.kind === 'kiro' ? t('main.kiroNoModels') : e instanceof Error ? e.message : String(e))
     }
     const latest = inflight.get(id)?.request
     if (latest !== p) return latest ?? invalidated()
     const list = complete(live)
-    if (list.source !== 'cache' && list.source !== 'static') {
+    if (list.source !== 'cache' && list.source !== 'static' && list.models.length > 0) {
+      const prev = c[id]
+      const changed = !isDeepStrictEqual(prev?.models, list.models) || prev?.defaultModel !== list.defaultModel
       c[id] = list
       saveCache()
+      if (changed) onModelsChanged(id, list)
     }
     return list
   }).finally(() => {
@@ -493,10 +498,14 @@ export function listModels(id: ProfileId, refresh = false): Promise<ModelList> {
   return p
 }
 
-let onKiroModelsChanged: (id: ProfileId) => void = () => {}
+let onModelsChanged: (id: ProfileId, list?: ModelList) => void = () => {}
+
+export function setModelsChangedListener(listener: (id: ProfileId, list?: ModelList) => void): void {
+  onModelsChanged = listener
+}
 
 export function setKiroModelsListener(listener: (id: ProfileId) => void): void {
-  onKiroModelsChanged = listener
+  onModelsChanged = (id) => listener(id)
 }
 
 export function updateKiroCachedModels(id: ProfileId, options: AcpFields[]): void {
@@ -507,10 +516,11 @@ export function updateKiroCachedModels(id: ProfileId, options: AcpFields[]): voi
   const previous = cache[id]
   const defaultModel = previous?.defaultModel ?? catalog.defaultModel
   if (isDeepStrictEqual(previous?.models, catalog.models) && previous?.defaultModel === defaultModel) return
-  cache[id] = { ...catalog, defaultModel, profileId: id, fetchedAt: Date.now(), source: 'command' }
+  const next: ModelList = { ...catalog, defaultModel, profileId: id, fetchedAt: Date.now(), source: 'command' }
+  cache[id] = next
   effectiveDefaults.delete(id)
   saveCache()
-  onKiroModelsChanged(id)
+  onModelsChanged(id, next)
 }
 
 export function forgetModels(id: ProfileId): void {
@@ -531,9 +541,25 @@ export function forgetModelsByKind(kind: ProfileKind): ProfileId[] {
   return ids
 }
 
+/**
+ * Clears in-flight model commands and derived default-model caches for an engine kind
+ * WITHOUT deleting the persisted SWR model cache on disk, so a failed or offline refresh
+ * safely preserves the last known good sub-model list.
+ */
+export function invalidateModelRuntimeByKind(kind: ProfileKind): ProfileId[] {
+  const ids = listConfigs().filter((cfg) => cfg.kind === kind).map((cfg) => cfg.id)
+  for (const id of ids) {
+    for (const controller of modelCommands.get(id) ?? []) controller.abort()
+    modelCommands.delete(id)
+    effectiveDefaults.delete(id)
+    inflight.delete(id)
+  }
+  return ids
+}
+
 export async function refreshModelsByKind(kind: ProfileKind): Promise<ModelList[]> {
   const results = await Promise.allSettled(listConfigs().filter((cfg) => cfg.kind === kind).map(async ({ id }) =>
-    listModels(id, kind !== 'kiro' && (kind !== 'gemini' || isLoggedIn(id)))
+    listModels(id, (kind !== 'kiro' && kind !== 'gemini') || isLoggedIn(id))
   ))
   return results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
 }

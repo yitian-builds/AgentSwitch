@@ -22,6 +22,7 @@ import {
   type PermissionAnswerResult,
   type CliInstallProgressState,
   type CliUpdatedEvent,
+  type EngineAutoSyncState,
   type ProfileConnect,
   type AppInfo,
   type FileChanges,
@@ -143,7 +144,10 @@ const api = {
     install: (kind: ProfileKind, update = false): Promise<SessionId> => ipcRenderer.invoke(IPC.cliInstall, kind, update),
     cancelInstall: (kind: ProfileKind): Promise<boolean> => ipcRenderer.invoke(IPC.cliInstallCancel, kind),
     installState: (): Promise<Partial<Record<ProfileKind, CliInstallProgressState>>> => ipcRenderer.invoke(IPC.cliInstallState),
-    onInstallProgress: (cb: (state: CliInstallProgressState) => void) => subscribe(IPC.cliInstallProgress, cb)
+    onInstallProgress: (cb: (state: CliInstallProgressState) => void) => subscribe(IPC.cliInstallProgress, cb),
+    autoSyncState: (): Promise<EngineAutoSyncState> => ipcRenderer.invoke(IPC.cliAutoSyncGetState),
+    setAutoSyncEnabled: (enabled: boolean): Promise<EngineAutoSyncState> => ipcRenderer.invoke(IPC.cliAutoSyncSetEnabled, enabled),
+    onAutoSyncChanged: (cb: (state: EngineAutoSyncState) => void) => subscribe(IPC.cliAutoSyncChanged, cb)
   },
   pty: {
     start: (req: StartPtyRequest): Promise<SessionId> => ipcRenderer.invoke(IPC.ptyStart, req),
@@ -160,7 +164,7 @@ const api = {
   },
   models: {
     list: (id: ProfileId, refresh = false): Promise<ModelList> => ipcRenderer.invoke(IPC.modelsList, id, refresh),
-    onChanged: (cb: (e: { profileId: ProfileId }) => void) => subscribe(IPC.modelsChanged, cb)
+    onChanged: (cb: (e: { profileId: ProfileId; list?: ModelList }) => void) => subscribe(IPC.modelsChanged, cb)
   },
   sentinel: {
     processes: (): Promise<{ entries: SentinelProcessEntry[]; stalls: StallState[]; alerts: boolean }> => ipcRenderer.invoke(IPC.sentinelProcesses),
