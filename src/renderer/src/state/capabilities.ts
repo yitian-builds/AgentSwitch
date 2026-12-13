@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { capabilityId, type CapabilityAuthSaveSecretsInput, type CapabilityCatalog, type CapabilityItem, type CapabilityOAuthOptions, type CapabilityOAuthProgress, type McpProfile, type StoreCategory } from '@shared/capabilities'
+import { capabilityId, type CapabilityAuthSaveSecretsInput, type CapabilityCatalog, type CapabilityItem, type CapabilityOAuthCancelPendingInput, type CapabilityOAuthConfirmAllowlistInput, type CapabilityOAuthOptions, type CapabilityOAuthProgress, type McpProfile, type StoreCategory } from '@shared/capabilities'
 import type { AgentItem, ExtOverview, McpServer, ProfileKind, SkillItem } from '@shared/types'
 import { useI18n } from './i18n'
 
@@ -220,6 +220,10 @@ export function useCapabilityOAuthProgress(capabilityId: string | null): Capabil
 
 export const startCapabilityOAuth = (id: string, cwd: string | null, options?: CapabilityOAuthOptions) =>
   window.agentswitch.cap.startOAuth(id, cwd, options)
+export const confirmCapabilityOAuthAllowlist = (input: CapabilityOAuthConfirmAllowlistInput) =>
+  window.agentswitch.cap.confirmOAuthAllowlist(input)
+export const cancelPendingCapabilityOAuth = (input: CapabilityOAuthCancelPendingInput) =>
+  window.agentswitch.cap.cancelPendingOAuth(input)
 export const cancelCapabilityOAuth = (id: string) => window.agentswitch.cap.cancelOAuth(id)
 export const saveCapabilityAuthSecrets = (id: string, input: CapabilityAuthSaveSecretsInput, cwd: string | null) =>
   window.agentswitch.cap.saveAuthSecrets(id, input, cwd)

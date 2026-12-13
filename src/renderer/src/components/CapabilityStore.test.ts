@@ -951,4 +951,106 @@ describe('Remote MCP OAuth DCR fallback, dual-mode drawer & Toast placement', ()
     expect(html).not.toContain('backdrop-blur')
     expect(sec1).not.toMatch(/\stitle="/)
   })
+
+  it('renders transparent two-stage allowlist confirmation card and handles confirm & cancel helpers cleanly', async () => {
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { t } = await import('../state/i18n')
+    const {
+      CapabilityAuthPanel,
+      executeAllowlistCancel,
+      executeAllowlistConfirm
+    } = await import('./CapabilityAuthDrawer')
+    const noop = () => undefined
+
+    const allowlistMcp = makeItem({
+      id: 'mcp:allow-remote',
+      name: 'allow-remote',
+      displayName: 'Allow Remote',
+      kind: 'mcp',
+      enabled: false,
+      mcp: { transport: 'http', url: 'https://allow.mcp.test/mcp', envKeys: [], headerKeys: [] },
+      auth: makeAuth({ method: 'oauth', credentialStatus: 'missing', needsAttention: true })
+    })
+
+    // 1. Renders pure-solid allowlist confirmation card with only probed identities, transparent notice, and zero backdrop-blur / native title
+    const html = renderToStaticMarkup(createElement(CapabilityAuthPanel, {
+      item: allowlistMcp,
+      projectDir: null,
+      onClose: noop,
+      onToast: noop,
+      initialMode: 'oauth',
+      initialPendingAllowlist: {
+        pendingSessionId: 'pend-1',
+        serverHost: 'allow.mcp.test',
+        supportedCompatNames: ['Claude Code', 'Codex'],
+        recommendedClientName: 'Codex'
+      }
+    }))
+    const sec1 = html.match(/<section[\s\S]*?<\/section>/)?.[0] ?? ''
+    expect(html).toContain('data-allowlist-confirm-card')
+    expect(html).toContain(t('cap.auth.allowlist.title'))
+    expect(html).toContain('allow.mcp.test')
+    expect(html).toContain('data-allowlist-compat-btn="Claude Code"')
+    expect(html).toContain('data-allowlist-compat-btn="Codex"')
+    expect(html).toContain('aria-checked="true" data-allowlist-compat-btn="Codex"')
+    expect(html).toContain('data-allowlist-browser-notice')
+    expect(html).toContain('data-allowlist-cancel-btn')
+    expect(html).toContain('data-allowlist-confirm-btn')
+    const decodedHtml = html.replace(/&amp;/gu, '&').replace(/&quot;/gu, '"')
+    expect(decodedHtml).toContain(t('cap.auth.allowlist.confirmOpen'))
+    expect(html).not.toContain('backdrop-blur')
+    expect(sec1).not.toMatch(/\stitle="/)
+
+    // 2. executeAllowlistConfirm invokes confirmOAuthAllowlist with chosen identity, shares CLIs, enables capability, and closes drawer
+    const confirmOAuthAllowlist = vi.fn().mockResolvedValue({ ok: true })
+    const setSharedClis = vi.fn().mockResolvedValue(undefined)
+    const setEnabled = vi.fn().mockResolvedValue(undefined)
+    const onClearPending = vi.fn()
+    const onSuccess = vi.fn()
+    const onClose = vi.fn()
+    const onError = vi.fn()
+
+    const confirmed = await executeAllowlistConfirm({
+      capabilityId: 'mcp:allow-remote',
+      displayName: 'Allow Remote',
+      pendingSessionId: 'pend-1',
+      clientName: 'Codex',
+      wasPending: true,
+      enabled: false,
+      sharedDraft: ['claude', 'gemini'],
+      projectDir: null,
+      onClearPending,
+      onNotice: vi.fn(),
+      onError,
+      onSuccess,
+      onFallbackToast: vi.fn(),
+      onClose,
+      deps: { confirmOAuthAllowlist, setSharedClis, setEnabled }
+    })
+    expect(confirmed).toBe(true)
+    expect(confirmOAuthAllowlist).toHaveBeenCalledWith({
+      capabilityId: 'mcp:allow-remote',
+      pendingSessionId: 'pend-1',
+      clientName: 'Codex'
+    })
+    expect(onClearPending).toHaveBeenCalledTimes(1)
+    expect(setSharedClis).toHaveBeenCalledWith('mcp:allow-remote', ['claude', 'gemini'], null)
+    expect(setEnabled).toHaveBeenCalledWith('mcp:allow-remote', true)
+    expect(onSuccess).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onError).not.toHaveBeenCalled()
+
+    // 3. executeAllowlistCancel calls cancelPendingOAuth and clears pending state silently
+    const cancelPendingOAuth = vi.fn().mockResolvedValue(undefined)
+    const onClear = vi.fn()
+    await executeAllowlistCancel({
+      capabilityId: 'mcp:allow-remote',
+      pendingSessionId: 'pend-1',
+      onClear,
+      deps: { cancelPendingOAuth }
+    })
+    expect(onClear).toHaveBeenCalledTimes(1)
+    expect(cancelPendingOAuth).toHaveBeenCalledWith({ capabilityId: 'mcp:allow-remote', pendingSessionId: 'pend-1' })
+  })
 })

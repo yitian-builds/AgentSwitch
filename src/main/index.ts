@@ -25,6 +25,7 @@ import { writeCrashLog } from './crashLog'
 import { appUpdater } from './appUpdater'
 import { gitWindowManager } from './gitWindowManager'
 import { storeWindowManager } from './storeWindowManager'
+import { disposeCapabilityOAuthSessions } from './capabilities/service'
 import { initProcessRegistry, type ProcessRegistry } from './processRegistry'
 import { pruneIsolatedHomeCaches } from './profileCaches'
 import type { Orchestrator } from './orchestrator'
@@ -370,6 +371,7 @@ app.whenReady().then(async () => {
     } catch {
       console.warn('[extensions] Could not flush translation cache')
     }
+    disposeCapabilityOAuthSessions()
     gitWindowManager.destroyAll()
     storeWindowManager.destroyAll()
     appUpdater.dispose()
@@ -400,6 +402,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', (event) => {
   if (quitApproved) {
+    disposeCapabilityOAuthSessions()
     gitWindowManager.destroyAll()
     storeWindowManager.destroyAll()
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()

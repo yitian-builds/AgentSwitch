@@ -5,13 +5,16 @@ import {
   normalizeBearerToken,
   type CapabilityAuthErrorCode,
   type CapabilityCliMatrixEntry,
-  type CapabilityItem
+  type CapabilityItem,
+  type OAuthAllowlistCompatName
 } from '@shared/capabilities'
 import type { ProfileKind } from '@shared/types'
 import { useEscape } from '../lib/escStack'
 import {
   cancelCapabilityOAuth,
+  cancelPendingCapabilityOAuth,
   checkCapabilityPermission,
+  confirmCapabilityOAuthAllowlist,
   openCapabilityPermissionSettings,
   revokeCapabilityAuth,
   saveCapabilityAuthSecrets,
@@ -162,6 +165,13 @@ export interface CustomHeaderRow {
   id: string
   key: string
   value: string
+}
+
+export interface PendingAllowlistPrompt {
+  pendingSessionId: string
+  serverHost: string
+  supportedCompatNames: OAuthAllowlistCompatName[]
+  recommendedClientName: OAuthAllowlistCompatName
 }
 
 /**
@@ -351,6 +361,91 @@ export async function executeDrawerCliToggle(opts: {
   return next
 }
 
+/**
+ * Confirms a suspended allowlist OAuth session with the user-selected compatible client identity
+ * and opens the browser only after explicit confirmation.
+ */
+export async function executeAllowlistConfirm(opts: {
+  capabilityId: string
+  displayName: string
+  pendingSessionId: string
+  clientName: OAuthAllowlistCompatName
+  wasPending: boolean
+  enabled: boolean
+  sharedDraft: ProfileKind[]
+  projectDir: string | null
+  onClearPending: () => void
+  onNotice: (notice: AuthNotice) => void
+  onError: (message: string) => void
+  onSuccess?: (info: CapabilityAuthSuccessInfo) => void
+  onFallbackToast: () => void
+  onClose: () => void
+  deps?: {
+    confirmOAuthAllowlist?: typeof confirmCapabilityOAuthAllowlist
+    setSharedClis?: typeof setCapabilitySharedClis
+    setEnabled?: typeof setCapabilityEnabled
+  }
+}): Promise<boolean> {
+  const confirmFn = opts.deps?.confirmOAuthAllowlist ?? confirmCapabilityOAuthAllowlist
+  return executeDrawerPrimaryAuth({
+    capabilityId: opts.capabilityId,
+    displayName: opts.displayName,
+    wasPending: opts.wasPending,
+    enabled: opts.enabled,
+    sharedDraft: opts.sharedDraft,
+    applySharedDraft: true,
+    projectDir: opts.projectDir,
+    run: async () => {
+      const res = await confirmFn({
+        capabilityId: opts.capabilityId,
+        pendingSessionId: opts.pendingSessionId,
+        clientName: opts.clientName
+      })
+      opts.onClearPending()
+      if (!res.ok && res.code === 'OAUTH_ALLOWLIST_CONFIRM_REQUIRED') {
+        return {
+          ok: false,
+          error: t('cap.auth.allowlist.expired'),
+          detail: res.detail
+        }
+      }
+      return {
+        ok: res.ok,
+        cancelled: res.code === 'OAUTH_CANCELLED' || res.error === 'cancelled',
+        error: res.error,
+        code: res.code,
+        detail: res.detail,
+        supportsManualTokenFallback: res.supportsManualTokenFallback
+      }
+    },
+    onNotice: opts.onNotice,
+    onError: opts.onError,
+    onSuccess: opts.onSuccess,
+    onFallbackToast: opts.onFallbackToast,
+    onClose: opts.onClose,
+    deps: {
+      setSharedClis: opts.deps?.setSharedClis,
+      setEnabled: opts.deps?.setEnabled
+    }
+  })
+}
+
+/**
+ * Cancels a suspended allowlist OAuth session cleanly and releases its loopback server.
+ */
+export async function executeAllowlistCancel(opts: {
+  capabilityId: string
+  pendingSessionId: string
+  onClear: () => void
+  deps?: {
+    cancelPendingOAuth?: typeof cancelPendingCapabilityOAuth
+  }
+}): Promise<void> {
+  const cancelFn = opts.deps?.cancelPendingOAuth ?? cancelPendingCapabilityOAuth
+  opts.onClear()
+  await cancelFn({ capabilityId: opts.capabilityId, pendingSessionId: opts.pendingSessionId }).catch(() => {})
+}
+
 let headerRowSeq = 0
 function nextHeaderRow(): CustomHeaderRow {
   return { id: `hdr-${++headerRowSeq}`, key: '', value: '' }
@@ -364,7 +459,8 @@ export function CapabilityAuthPanel({
   onToast,
   initialMode,
   initialNotice,
-  initialShowCustomClient
+  initialShowCustomClient,
+  initialPendingAllowlist
 }: {
   item: CapabilityItem
   projectDir: string | null
@@ -377,6 +473,8 @@ export function CapabilityAuthPanel({
   initialNotice?: AuthNotice | null
   /** Optional initial advanced OAuth section override (primarily for deterministic testing). */
   initialShowCustomClient?: boolean
+  /** Optional initial suspended allowlist prompt (primarily for deterministic testing). */
+  initialPendingAllowlist?: PendingAllowlistPrompt | null
 }) {
   const auth = item.auth
   const { uiMode } = useSettings()
@@ -386,6 +484,12 @@ export function CapabilityAuthPanel({
   const [authMode, setAuthMode] = useState<'oauth' | 'manual'>(initialMode ?? 'oauth')
   const [authNotice, setAuthNotice] = useState<AuthNotice | null>(initialNotice ?? null)
   const [showTechDetail, setShowTechDetail] = useState(false)
+  const [pendingAllowlist, setPendingAllowlist] = useState<PendingAllowlistPrompt | null>(initialPendingAllowlist ?? null)
+  const [selectedCompatName, setSelectedCompatName] = useState<OAuthAllowlistCompatName>(() =>
+    initialPendingAllowlist?.recommendedClientName ?? initialPendingAllowlist?.supportedCompatNames[0] ?? 'Claude Code'
+  )
+  const pendingAllowlistRef = useRef<PendingAllowlistPrompt | null>(pendingAllowlist)
+  pendingAllowlistRef.current = pendingAllowlist
 
   // Manual Bearer Token + Custom Headers state (for remote HTTP/SSE MCP)
   const [bearerToken, setBearerToken] = useState('')
@@ -411,6 +515,7 @@ export function CapabilityAuthPanel({
   )
 
   useEffect(() => {
+    const capId = item.id
     setFieldValues({})
     setBearerToken('')
     setShowBearer(false)
@@ -425,11 +530,22 @@ export function CapabilityAuthPanel({
     setAuthMode(initialMode ?? 'oauth')
     setAuthNotice(initialNotice ?? null)
     setShowTechDetail(false)
+    setPendingAllowlist(initialPendingAllowlist ?? null)
+    setSelectedCompatName(
+      initialPendingAllowlist?.recommendedClientName ?? initialPendingAllowlist?.supportedCompatNames[0] ?? 'Claude Code'
+    )
     setSharedDraft(
       (auth?.cliMatrix ?? [])
         .filter((e) => e.support !== 'unsupported' && (e.shareState === 'shared' || e.shareState === 'awaiting-auth' || e.shareState === 'expired'))
         .map((e) => e.kind)
     )
+    return () => {
+      const active = pendingAllowlistRef.current
+      if (active) {
+        pendingAllowlistRef.current = null
+        void cancelPendingCapabilityOAuth({ capabilityId: capId, pendingSessionId: active.pendingSessionId }).catch(() => {})
+      }
+    }
   }, [item.id])
 
   useEffect(() => {
@@ -472,7 +588,28 @@ export function CapabilityAuthPanel({
     setShowTechDetail(false)
   }
 
+  const handleCancelPendingAllowlist = async () => {
+    const active = pendingAllowlistRef.current
+    if (!active) return
+    pendingAllowlistRef.current = null
+    await executeAllowlistCancel({
+      capabilityId: item.id,
+      pendingSessionId: active.pendingSessionId,
+      onClear: () => setPendingAllowlist(null)
+    })
+  }
+
+  const handleSwitchAuthMode = (nextMode: 'oauth' | 'manual') => {
+    if (nextMode === 'manual' && pendingAllowlistRef.current) {
+      void handleCancelPendingAllowlist()
+    }
+    setAuthMode(nextMode)
+  }
+
   const handleOAuth = async () => {
+    if (pendingAllowlistRef.current) {
+      await handleCancelPendingAllowlist()
+    }
     setBusy(true)
     setAuthNotice(null)
     setShowTechDetail(false)
@@ -502,6 +639,23 @@ export function CapabilityAuthPanel({
         projectDir,
         run: async () => {
           const res = await startCapabilityOAuth(item.id, projectDir, options)
+          if (
+            !res.ok &&
+            res.code === 'OAUTH_ALLOWLIST_CONFIRM_REQUIRED' &&
+            res.pendingSessionId &&
+            res.supportedCompatNames?.length
+          ) {
+            const recommended = res.recommendedClientName ?? res.supportedCompatNames[0]
+            setAuthMode('oauth')
+            setPendingAllowlist({
+              pendingSessionId: res.pendingSessionId,
+              serverHost: res.serverHost ?? '',
+              supportedCompatNames: res.supportedCompatNames,
+              recommendedClientName: recommended
+            })
+            setSelectedCompatName(recommended)
+            return { ok: false, cancelled: true }
+          }
           if (!res.ok) {
             if (shouldAutoSwitchToManual(res.code, res.supportsManualTokenFallback)) {
               setAuthMode('manual')
@@ -521,6 +675,37 @@ export function CapabilityAuthPanel({
             detail: res.detail,
             supportsManualTokenFallback: res.supportsManualTokenFallback
           }
+        },
+        onNotice: handleInlineNotice,
+        onError: handleInlineError,
+        onSuccess: onAuthSuccess,
+        onFallbackToast: () => onToast(t('cap.auth.toastAuthorized'), 'success'),
+        onClose
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleConfirmAllowlist = async () => {
+    const active = pendingAllowlistRef.current
+    if (!active) return
+    setBusy(true)
+    setAuthNotice(null)
+    setShowTechDetail(false)
+    try {
+      await executeAllowlistConfirm({
+        capabilityId: item.id,
+        displayName: item.displayName,
+        pendingSessionId: active.pendingSessionId,
+        clientName: selectedCompatName,
+        wasPending,
+        enabled: item.enabled,
+        sharedDraft,
+        projectDir,
+        onClearPending: () => {
+          pendingAllowlistRef.current = null
+          setPendingAllowlist(null)
         },
         onNotice: handleInlineNotice,
         onError: handleInlineError,
@@ -751,7 +936,7 @@ export function CapabilityAuthPanel({
               role="tab"
               aria-selected={authMode === 'oauth'}
               data-auth-mode-btn="oauth"
-              onClick={() => setAuthMode('oauth')}
+              onClick={() => handleSwitchAuthMode('oauth')}
               className={`h-6.5 rounded-[5px] px-2.5 text-[11.5px] transition-colors duration-[160ms] ${
                 authMode === 'oauth'
                   ? 'bg-elevated font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
@@ -765,7 +950,7 @@ export function CapabilityAuthPanel({
               role="tab"
               aria-selected={authMode === 'manual'}
               data-auth-mode-btn="manual"
-              onClick={() => setAuthMode('manual')}
+              onClick={() => handleSwitchAuthMode('manual')}
               className={`h-6.5 rounded-[5px] px-2.5 text-[11.5px] transition-colors duration-[160ms] ${
                 authMode === 'manual'
                   ? 'bg-elevated font-medium text-ink shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
@@ -852,6 +1037,71 @@ export function CapabilityAuthPanel({
                 <div className="flex items-center gap-2">
                   <Spinner size={11} />
                   <span>{t(`cap.auth.oauthStage.${progress.stage}` as Parameters<typeof t>[0])}</span>
+                </div>
+              </div>
+            )}
+
+            {pendingAllowlist && (
+              <div
+                data-allowlist-confirm-card
+                className="space-y-2.5 rounded-lg border border-hairline bg-surface p-3"
+              >
+                <div className="space-y-1">
+                  <div className="text-[12px] font-semibold text-ink">{t('cap.auth.allowlist.title')}</div>
+                  <p className="text-[11.5px] leading-[1.45] text-ink-2">
+                    {t('cap.auth.allowlist.reason', { host: pendingAllowlist.serverHost })}
+                  </p>
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label={t('cap.auth.allowlist.identityLabel')}
+                  data-allowlist-compat-switch
+                  className="inline-flex rounded-md border border-hairline bg-elevated p-0.5"
+                >
+                  {pendingAllowlist.supportedCompatNames.map((name) => {
+                    const active = selectedCompatName === name
+                    return (
+                      <button
+                        key={name}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        data-allowlist-compat-btn={name}
+                        onClick={() => setSelectedCompatName(name)}
+                        className={`h-6.5 rounded-[5px] px-2.5 text-[11.5px] transition-colors duration-[160ms] ${
+                          active
+                            ? 'bg-(--as-primary-btn-bg) font-medium text-(--as-primary-btn-fg)'
+                            : 'text-ink-2 hover:text-ink'
+                        }`}
+                      >
+                        {name}
+                      </button>
+                    )
+                  })}
+                </div>
+                <p data-allowlist-browser-notice className="text-[11.5px] leading-[1.45] text-ink-3">
+                  {t('cap.auth.allowlist.browserNotice', { name: selectedCompatName })}
+                </p>
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    data-allowlist-cancel-btn
+                    className={ghostBtn}
+                    disabled={busy}
+                    onClick={() => void handleCancelPendingAllowlist()}
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="button"
+                    data-allowlist-confirm-btn
+                    className={primaryBtn}
+                    disabled={busy}
+                    onClick={() => void handleConfirmAllowlist()}
+                  >
+                    {busy ? <Spinner size={11} /> : <IconExternal size={12} />}
+                    {t('cap.auth.allowlist.confirmOpen')}
+                  </button>
                 </div>
               </div>
             )}

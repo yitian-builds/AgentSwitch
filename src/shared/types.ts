@@ -1130,6 +1130,8 @@ export const IPC = {
   capDetail: 'cap:detail',
   capTestMcp: 'cap:test-mcp',
   capAuthStartOAuth: 'cap:auth-start-oauth',
+  capAuthConfirmOAuthAllowlist: 'capabilities:confirmOAuthAllowlist',
+  capAuthCancelPendingOAuth: 'capabilities:cancelPendingOAuth',
   capAuthCancelOAuth: 'cap:auth-cancel-oauth',
   capAuthOAuthProgress: 'cap:auth-oauth-progress',
   capAuthSaveSecrets: 'cap:auth-save-secrets',

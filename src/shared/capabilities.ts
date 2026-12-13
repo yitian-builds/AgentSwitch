@@ -120,10 +120,14 @@ export interface CapabilityAuthSummary {
   needsAttention: boolean
 }
 
+export type OAuthAllowlistCompatName = 'Claude Code' | 'Codex'
+export const OAUTH_ALLOWLIST_COMPAT_NAMES: readonly OAuthAllowlistCompatName[] = ['Claude Code', 'Codex']
+
 export type CapabilityAuthErrorCode =
   | 'OAUTH_DCR_UNAVAILABLE'
   | 'OAUTH_DCR_CLIENT_REJECTED'
   | 'OAUTH_DCR_INVALID_REDIRECT'
+  | 'OAUTH_ALLOWLIST_CONFIRM_REQUIRED'
   | 'OAUTH_DISCOVERY_FAILED'
   | 'OAUTH_CANCELLED'
   | 'OAUTH_TIMEOUT'
@@ -146,11 +150,27 @@ export interface CapabilityOAuthOptions {
   redirectUri?: string
 }
 
+export interface CapabilityOAuthConfirmAllowlistInput {
+  capabilityId: string
+  pendingSessionId: string
+  clientName: OAuthAllowlistCompatName
+}
+
+export interface CapabilityOAuthCancelPendingInput {
+  capabilityId: string
+  pendingSessionId: string
+}
+
 export interface CapabilityOAuthResult {
   ok: boolean
+  status?: 'confirm-allowlist'
   code?: CapabilityAuthErrorCode
   error?: string
   detail?: string
+  pendingSessionId?: string
+  serverHost?: string
+  supportedCompatNames?: OAuthAllowlistCompatName[]
+  recommendedClientName?: OAuthAllowlistCompatName
   supportsManualTokenFallback?: boolean
   fallbackHint?: 'manual-token' | 'custom-client-id' | 'none'
   discoveredEndpoints?: CapabilityOAuthDiscoveredEndpoints

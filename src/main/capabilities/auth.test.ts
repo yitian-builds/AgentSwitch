@@ -718,4 +718,230 @@ describe('Remote MCP OAuth discovery, DCR fallback & manual Bearer Token', () =>
     expect(refreshed).toBe('figma-a2')
     expect(capturedRefreshAuthHeader).toBe(expectedBasic)
   })
+
+  it('probes Claude Code and Codex on DCR 403, suspends without opening browser, and completes token exchange + refresh after explicit confirmation', async () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+
+    const registeredNames: string[] = []
+    let capturedAuthorizeUrl = ''
+    let capturedTokenBody = ''
+    let capturedRefreshBody = ''
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://strict-allow.mcp.test/mcp') {
+        return new Response('Unauthorized', { status: 401 })
+      }
+      if (url.endsWith('/.well-known/oauth-protected-resource')) {
+        return new Response(JSON.stringify({
+          authorization_servers: ['https://strict-idp.test'],
+          scopes_supported: ['mcp:fallback']
+        }), { status: 200 })
+      }
+      if (url.endsWith('/.well-known/oauth-authorization-server')) {
+        return new Response(JSON.stringify({
+          authorization_endpoint: 'https://strict-idp.test/authorize',
+          token_endpoint: 'https://strict-idp.test/token',
+          registration_endpoint: 'https://strict-idp.test/register'
+        }), { status: 200 })
+      }
+      if (url === 'https://strict-idp.test/register') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          client_name: string
+          redirect_uris: string[]
+          grant_types: string[]
+          response_types: string[]
+          token_endpoint_auth_method: string
+        }
+        registeredNames.push(body.client_name)
+        expect(new URL(body.redirect_uris[0]).pathname).toBe('/callback')
+        expect(body.grant_types).toEqual(['authorization_code', 'refresh_token'])
+        expect(body.response_types).toEqual(['code'])
+        expect(body.token_endpoint_auth_method).toBe('none')
+        if (body.client_name === 'AgentSwitch') {
+          return new Response('Forbidden', { status: 403, headers: { 'content-type': 'text/plain' } })
+        }
+        if (body.client_name === 'Claude Code') {
+          return new Response(JSON.stringify({
+            client_id: 'cc-client-id',
+            client_secret: 'cc-client-secret',
+            scope: 'mcp:connect'
+          }), { status: 201 })
+        }
+        if (body.client_name === 'Codex') {
+          return new Response(JSON.stringify({
+            client_id: 'codex-client-id',
+            client_secret: 'codex-client-secret',
+            scope: 'mcp:connect'
+          }), { status: 201 })
+        }
+        return new Response('Forbidden', { status: 403 })
+      }
+      if (url === 'https://strict-idp.test/token') {
+        const raw = String(init?.body ?? '')
+        const params = new URLSearchParams(raw)
+        if (params.get('grant_type') === 'authorization_code') {
+          capturedTokenBody = raw
+          return new Response(JSON.stringify({
+            access_token: 'allow-a1',
+            refresh_token: 'allow-r1',
+            expires_in: 3600
+          }), { status: 200 })
+        }
+        if (params.get('grant_type') === 'refresh_token') {
+          capturedRefreshBody = raw
+          return new Response(JSON.stringify({
+            access_token: 'allow-a2',
+            refresh_token: 'allow-r2',
+            expires_in: 3600
+          }), { status: 200 })
+        }
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const openExternal = vi.fn(async (authorizeUrl: string) => {
+      capturedAuthorizeUrl = authorizeUrl
+      const parsed = new URL(authorizeUrl)
+      const redirectUri = parsed.searchParams.get('redirect_uri')!
+      const state = parsed.searchParams.get('state')!
+      await fetch(`${redirectUri}?code=allow-code&state=${encodeURIComponent(state)}`)
+    })
+
+    const broker = createCapabilityOAuthBroker({
+      vault,
+      fetcher: mockFetch as unknown as typeof fetch,
+      openExternal
+    })
+
+    // Stage 1: startAuth probes allowlist and suspends without opening browser
+    const stage1 = await broker.startAuth({
+      capabilityId: 'mcp:allowlist-demo',
+      serverUrl: 'https://strict-allow.mcp.test/mcp',
+      defaultSharedClis: ['claude', 'codex'],
+      installedCompatNames: ['Codex']
+    })
+
+    expect(stage1.ok).toBe(false)
+    expect(stage1.status).toBe('confirm-allowlist')
+    expect(stage1.code).toBe('OAUTH_ALLOWLIST_CONFIRM_REQUIRED')
+    expect(stage1.pendingSessionId).toBeTruthy()
+    expect(stage1.serverHost).toBe('strict-allow.mcp.test')
+    expect(stage1.supportedCompatNames).toEqual(['Claude Code', 'Codex'])
+    expect(stage1.recommendedClientName).toBe('Codex')
+    expect(registeredNames).toEqual(['AgentSwitch', 'Claude Code', 'Codex'])
+    expect(openExternal).not.toHaveBeenCalled()
+
+    // Stage 2: user explicitly confirms Codex -> browser opens with Codex client_id & DCR scope
+    const stage2 = await broker.confirmAllowlist({
+      capabilityId: 'mcp:allowlist-demo',
+      pendingSessionId: stage1.pendingSessionId!,
+      clientName: 'Codex'
+    })
+
+    expect(stage2.ok).toBe(true)
+    expect(openExternal).toHaveBeenCalledTimes(1)
+    const authParsed = new URL(capturedAuthorizeUrl)
+    expect(authParsed.searchParams.get('client_id')).toBe('codex-client-id')
+    expect(authParsed.searchParams.get('scope')).toBe('mcp:connect')
+
+    const tokenParams = new URLSearchParams(capturedTokenBody)
+    expect(tokenParams.get('client_id')).toBe('codex-client-id')
+    expect(tokenParams.get('client_secret')).toBe('codex-client-secret')
+    expect(vault.getRecord('mcp:allowlist-demo')?.oauth?.accessToken).toBe('allow-a1')
+    expect(vault.getRecord('mcp:allowlist-demo')?.oauth?.clientSecret).toBe('codex-client-secret')
+
+    const refreshed = await broker.getValidAccessToken('mcp:allowlist-demo', { forceRefresh: true })
+    expect(refreshed).toBe('allow-a2')
+    const refreshParams = new URLSearchParams(capturedRefreshBody)
+    expect(refreshParams.get('client_id')).toBe('codex-client-id')
+    expect(refreshParams.get('client_secret')).toBe('codex-client-secret')
+  })
+
+  it('releases loopback server on cancelPendingAllowlist and on TTL expiry, and falls back to OAUTH_DCR_CLIENT_REJECTED when all candidates return 403', async () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+
+    const makeAllowFetch = (allowCompat: boolean) =>
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (url === 'https://strict-cancel.mcp.test/mcp') return new Response('Unauthorized', { status: 401 })
+        if (url.endsWith('/.well-known/oauth-protected-resource')) {
+          return new Response(JSON.stringify({ authorization_servers: ['https://strict-cancel-idp.test'] }), { status: 200 })
+        }
+        if (url.endsWith('/.well-known/oauth-authorization-server')) {
+          return new Response(JSON.stringify({
+            authorization_endpoint: 'https://strict-cancel-idp.test/authorize',
+            token_endpoint: 'https://strict-cancel-idp.test/token',
+            registration_endpoint: 'https://strict-cancel-idp.test/register'
+          }), { status: 200 })
+        }
+        if (url === 'https://strict-cancel-idp.test/register') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { client_name: string }
+          if (allowCompat && body.client_name === 'Claude Code') {
+            return new Response(JSON.stringify({ client_id: 'cc-only', scope: 'mcp:connect' }), { status: 201 })
+          }
+          return new Response('Forbidden', { status: 403 })
+        }
+        return new Response('not found', { status: 404 })
+      })
+
+    // 1. Explicit cancel closes session and rejects subsequent confirm
+    const brokerCancel = createCapabilityOAuthBroker({
+      vault,
+      fetcher: makeAllowFetch(true) as unknown as typeof fetch,
+      openExternal: vi.fn()
+    })
+    const pending1 = await brokerCancel.startAuth({
+      capabilityId: 'mcp:cancel-demo',
+      serverUrl: 'https://strict-cancel.mcp.test/mcp',
+      defaultSharedClis: ['claude']
+    })
+    expect(pending1.code).toBe('OAUTH_ALLOWLIST_CONFIRM_REQUIRED')
+    expect(pending1.supportedCompatNames).toEqual(['Claude Code'])
+    expect(brokerCancel.cancelPendingAllowlist({ capabilityId: 'mcp:cancel-demo', pendingSessionId: pending1.pendingSessionId! })).toBe(true)
+    const afterCancel = await brokerCancel.confirmAllowlist({
+      capabilityId: 'mcp:cancel-demo',
+      pendingSessionId: pending1.pendingSessionId!,
+      clientName: 'Claude Code'
+    })
+    expect(afterCancel.ok).toBe(false)
+
+    // 2. Short TTL automatically expires pending session
+    const brokerTtl = createCapabilityOAuthBroker({
+      vault,
+      fetcher: makeAllowFetch(true) as unknown as typeof fetch,
+      openExternal: vi.fn(),
+      pendingAllowlistTtlMs: 30
+    })
+    const pending2 = await brokerTtl.startAuth({
+      capabilityId: 'mcp:ttl-demo',
+      serverUrl: 'https://strict-cancel.mcp.test/mcp',
+      defaultSharedClis: ['claude']
+    })
+    expect(pending2.code).toBe('OAUTH_ALLOWLIST_CONFIRM_REQUIRED')
+    await new Promise((r) => setTimeout(r, 60))
+    const afterTtl = await brokerTtl.confirmAllowlist({
+      capabilityId: 'mcp:ttl-demo',
+      pendingSessionId: pending2.pendingSessionId!,
+      clientName: 'Claude Code'
+    })
+    expect(afterTtl.ok).toBe(false)
+
+    // 3. When all candidates return 403 -> OAUTH_DCR_CLIENT_REJECTED immediately
+    const brokerAll403 = createCapabilityOAuthBroker({
+      vault,
+      fetcher: makeAllowFetch(false) as unknown as typeof fetch,
+      openExternal: vi.fn()
+    })
+    const all403 = await brokerAll403.startAuth({
+      capabilityId: 'mcp:all-403',
+      serverUrl: 'https://strict-cancel.mcp.test/mcp',
+      defaultSharedClis: ['claude']
+    })
+    expect(all403.ok).toBe(false)
+    expect(all403.code).toBe('OAUTH_DCR_CLIENT_REJECTED')
+    expect(all403.pendingSessionId).toBeUndefined()
+  })
 })

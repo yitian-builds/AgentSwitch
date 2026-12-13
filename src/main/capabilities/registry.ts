@@ -32,6 +32,8 @@ export interface ItemState {
   /** Non-secret OAuth registration overrides remembered per capability. */
   oauthClientName?: string
   oauthRedirectUri?: string
+  /** Last confirmed allowlist compatibility identity (used only as default pre-selection). */
+  oauthCompatClientName?: 'Claude Code' | 'Codex'
 }
 
 export interface ManagedMcp {
@@ -97,6 +99,7 @@ function sanitize(raw: unknown): RegistryState {
       if (typeof e.trusted === 'string' && e.trusted) item.trusted = e.trusted
       if (typeof e.oauthClientName === 'string' && e.oauthClientName.trim()) item.oauthClientName = e.oauthClientName.trim().slice(0, 128)
       if (typeof e.oauthRedirectUri === 'string' && e.oauthRedirectUri.trim()) item.oauthRedirectUri = e.oauthRedirectUri.trim().slice(0, 512)
+      if (e.oauthCompatClientName === 'Claude Code' || e.oauthCompatClientName === 'Codex') item.oauthCompatClientName = e.oauthCompatClientName
       if (Object.keys(item).length) state.items[id] = item
     }
   }

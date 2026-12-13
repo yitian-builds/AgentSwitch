@@ -7,12 +7,13 @@ import {
   capabilityId, DEFAULT_MCP_PROFILE, isBareUrlText, isHostPrivateMcp, isInsidePath, isValidMcpName, mcpFingerprint, normalizeCapabilityName, normalizeMcpConfig, parseMcpServersJson,
   THREAD_HISTORY_MCP_NAME,
   type CapabilityAuthSaveResult, type CapabilityAuthSaveSecretsInput, type CapabilityCatalog, type CapabilityDetail, type CapabilityItem, type CapabilityKind, type CapabilityMcpTestResult, type CapabilityMutation,
-  type CapabilityOAuthOptions, type CapabilityOAuthResult, type CapabilityOrigin, type CapabilityPackSummary, type CapabilityTransport, type CapabilitySource, type McpConfig, type McpDraft, type McpProfile,
-  type RemoteStoreProvider, type RuntimeHook, type RuntimeMcpServer, type StoreCatalog, type StoreEntry
+  type CapabilityOAuthCancelPendingInput, type CapabilityOAuthConfirmAllowlistInput, type CapabilityOAuthOptions, type CapabilityOAuthResult, type CapabilityOrigin, type CapabilityPackSummary, type CapabilityTransport, type CapabilitySource, type McpConfig, type McpDraft, type McpProfile,
+  type OAuthAllowlistCompatName, type RemoteStoreProvider, type RuntimeHook, type RuntimeMcpServer, type StoreCatalog, type StoreEntry
 } from '@shared/capabilities'
 import type { Locale } from '@shared/i18n'
 import type { ProfileKind } from '@shared/types'
 import { allowCapabilityFile, descriptionLocalizer, parseLocalizedFrontmatter, projectChain, tilde } from '../extensions'
+import { kindBinaryPath } from '../profiles'
 import { capabilityAuthVault } from './authVault'
 import { compatibleClisOf, computeCapabilityAuthSummary, computeScriptFingerprint } from './compatibility'
 import { discoverLocal, resolveRawHookHandlers, resolveRawMcp, type CliHome, type Sighting } from './discovery'
@@ -930,6 +931,14 @@ export async function startCapabilityOAuth(
     if (changed) invalidateCapabilities()
   }
 
+  const installedCompatNames: OAuthAllowlistCompatName[] = []
+  try {
+    if (kindBinaryPath('claude')) installedCompatNames.push('Claude Code')
+    if (kindBinaryPath('codex')) installedCompatNames.push('Codex')
+  } catch {
+    // Ignore binary lookup failures in isolated test environments.
+  }
+
   return capabilityOAuthBroker.startAuth({
     capabilityId: id,
     serverUrl,
@@ -937,8 +946,31 @@ export async function startCapabilityOAuth(
     ...(resolvedClientName ? { clientName: resolvedClientName } : {}),
     ...(options?.clientId?.trim() ? { clientId: options.clientId.trim() } : {}),
     ...(options?.clientSecret?.trim() ? { clientSecret: options.clientSecret.trim() } : {}),
-    ...(resolvedRedirectUri ? { redirectUri: resolvedRedirectUri } : {})
+    ...(resolvedRedirectUri ? { redirectUri: resolvedRedirectUri } : {}),
+    ...(savedState?.oauthCompatClientName ? { preferredCompatName: savedState.oauthCompatClientName } : {}),
+    ...(installedCompatNames.length ? { installedCompatNames } : {})
   })
+}
+
+export async function confirmCapabilityOAuthAllowlist(
+  input: CapabilityOAuthConfirmAllowlistInput
+): Promise<CapabilityOAuthResult> {
+  const res = await capabilityOAuthBroker.confirmAllowlist(input)
+  if (res.ok) {
+    updateRegistry((state) => {
+      ;(state.items[input.capabilityId] ??= {}).oauthCompatClientName = input.clientName
+    })
+    invalidateCapabilities()
+  }
+  return res
+}
+
+export function cancelPendingCapabilityOAuth(input: CapabilityOAuthCancelPendingInput): boolean {
+  return capabilityOAuthBroker.cancelPendingAllowlist(input)
+}
+
+export function disposeCapabilityOAuthSessions(): void {
+  capabilityOAuthBroker.cancelAllPending()
 }
 
 export function cancelCapabilityOAuth(id: string): boolean {

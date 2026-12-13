@@ -14,7 +14,7 @@ import type { ReviewNotesState } from '@shared/reviewNotes'
 import type { EditorActionResult, EditorFileChangedEvent, EditorListDirRequest, EditorListDirResult, EditorReadRequest, EditorReadResult, EditorSaveRequest, EditorSaveResult, EditorStatRequest, EditorStatResult, EditorWatchRequest, WorkspaceActiveTabCache, WorkspaceCacheSnapshot, WorkspaceFsChangedEvent, WorkspaceSearchRequest, WorkspaceSearchResult, WorkspaceTreeCache, WorkspaceUnsavedDraftCache, WorkspaceWatchRequest } from '@shared/editor'
 import type { CommitImportRequest, CommitImportResult, ExportThreadsOptions, ImportPreviewResult, ThreadBundle, TransferExportResult, TransferImportResult, TransferProgressEvent } from '@shared/transfer'
 import type { I18nState, LanguagePref, Locale } from '@shared/i18n'
-import type { CapabilityAuthSaveResult, CapabilityAuthSaveSecretsInput, CapabilityCatalog, CapabilityDetail, CapabilityMcpTestResult, CapabilityMutation, CapabilityOAuthOptions, CapabilityOAuthProgress, CapabilityOAuthResult, McpConfig, McpDraft, StoreCatalog } from '@shared/capabilities'
+import type { CapabilityAuthSaveResult, CapabilityAuthSaveSecretsInput, CapabilityCatalog, CapabilityDetail, CapabilityMcpTestResult, CapabilityMutation, CapabilityOAuthCancelPendingInput, CapabilityOAuthConfirmAllowlistInput, CapabilityOAuthOptions, CapabilityOAuthProgress, CapabilityOAuthResult, McpConfig, McpDraft, StoreCatalog } from '@shared/capabilities'
 import type { AgentIndexInstallSpecPreview, AgentIndexL1InstallResult, AgentIndexSettings, AgentIndexSnapshot, StoreNavigateEvent, StoreOpenParams, StoreOpenWindowResult, StoreSendToChatPayload, StoreWorkspaceChangedEvent } from '@shared/agentIndex'
 import {
   IPC,
@@ -386,6 +386,10 @@ const api = {
     onChanged: (cb: () => void) => subscribe<void>(IPC.capChanged, () => cb()),
     startOAuth: (id: string, cwd: string | null, options?: CapabilityOAuthOptions): Promise<CapabilityOAuthResult> =>
       ipcRenderer.invoke(IPC.capAuthStartOAuth, id, cwd, options),
+    confirmOAuthAllowlist: (input: CapabilityOAuthConfirmAllowlistInput): Promise<CapabilityOAuthResult> =>
+      ipcRenderer.invoke(IPC.capAuthConfirmOAuthAllowlist, input),
+    cancelPendingOAuth: (input: CapabilityOAuthCancelPendingInput): Promise<boolean> =>
+      ipcRenderer.invoke(IPC.capAuthCancelPendingOAuth, input),
     cancelOAuth: (id: string): Promise<boolean> => ipcRenderer.invoke(IPC.capAuthCancelOAuth, id),
     onOAuthProgress: (cb: (progress: CapabilityOAuthProgress) => void) => subscribe(IPC.capAuthOAuthProgress, cb),
     saveAuthSecrets: (id: string, input: CapabilityAuthSaveSecretsInput, cwd: string | null): Promise<CapabilityAuthSaveResult> =>

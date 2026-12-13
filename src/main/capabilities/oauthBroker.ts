@@ -1,10 +1,14 @@
 import { shell } from 'electron'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
-import type {
-  CapabilityOAuthDiscoveredEndpoints,
-  CapabilityOAuthProgress,
-  CapabilityOAuthResult
+import {
+  OAUTH_ALLOWLIST_COMPAT_NAMES,
+  type CapabilityOAuthCancelPendingInput,
+  type CapabilityOAuthConfirmAllowlistInput,
+  type CapabilityOAuthDiscoveredEndpoints,
+  type CapabilityOAuthProgress,
+  type CapabilityOAuthResult,
+  type OAuthAllowlistCompatName
 } from '@shared/capabilities'
 import type { ProfileKind } from '@shared/types'
 import { capabilityAuthVault, type CapabilityAuthVault } from './authVault'
@@ -17,10 +21,11 @@ import { capabilityAuthVault, type CapabilityAuthVault } from './authVault'
  * - Detects endpoints that return HTTP 200 without requiring auth (`AUTH_NOT_REQUIRED`).
  * - Uses single-segment loopback callback `http://127.0.0.1:<port>/callback` by default (required by
  *   strict MCP servers such as Figma) with optional `redirectUri` & `clientName` overrides.
- * - Distinguishes `OAUTH_DCR_CLIENT_REJECTED` (HTTP 403), `OAUTH_DCR_INVALID_REDIRECT` (HTTP 400
- *   invalid_redirect_uri), and `OAUTH_DCR_UNAVAILABLE` (missing endpoint / 404 / 405 / 501).
- * - Preserves DCR-issued `client_secret` and `token_endpoint_auth_method` encrypted in `authVault`
- *   for both initial code exchange and Single-Flight silent refresh.
+ * - On HTTP 403 DCR allowlist rejection for default `AgentSwitch`, probes `Claude Code` & `Codex`
+ *   using the same loopback callback and suspends the session (`OAUTH_ALLOWLIST_CONFIRM_REQUIRED`)
+ *   without ever opening the browser until the user explicitly confirms.
+ * - Preserves DCR-issued `client_secret`, `token_endpoint_auth_method`, and `scope` encrypted in
+ *   `authVault` for both initial code exchange and Single-Flight silent refresh.
  */
 
 export interface OAuthDiscoveryMetadata {
@@ -44,6 +49,8 @@ export interface StartOAuthInput {
   clientSecret?: string
   redirectUri?: string
   scopes?: string[]
+  preferredCompatName?: OAuthAllowlistCompatName
+  installedCompatNames?: OAuthAllowlistCompatName[]
   timeoutMs?: number
 }
 
@@ -52,6 +59,7 @@ export interface OAuthBrokerDeps {
   fetcher?: typeof fetch
   openExternal?: (url: string) => Promise<void> | void
   onProgress?: (progress: CapabilityOAuthProgress) => void
+  pendingAllowlistTtlMs?: number
 }
 
 interface ActiveFlow {
@@ -60,8 +68,38 @@ interface ActiveFlow {
   cancel: () => void
 }
 
+interface RegisteredOAuthClient {
+  clientId: string
+  clientSecret?: string
+  tokenEndpointAuthMethod?: string
+  scopes?: string[]
+}
+
+type DcrRegistrationAttempt =
+  | { ok: true; client: RegisteredOAuthClient }
+  | { ok: false; status: number; rawText: string; regJson: Record<string, unknown> | null; networkError?: string }
+
+interface PendingAllowlistSession {
+  pendingSessionId: string
+  capabilityId: string
+  serverUrl: string
+  serverHost: string
+  defaultSharedClis: ProfileKind[]
+  meta: OAuthDiscoveryMetadata
+  discoveredEndpoints: CapabilityOAuthDiscoveredEndpoints
+  redirectUri: string
+  callbackPath: string
+  pkce: { verifier: string; challenge: string; state: string }
+  server: Server
+  candidates: Map<OAuthAllowlistCompatName, RegisteredOAuthClient>
+  inputScopes?: string[]
+  timeoutMs?: number
+  timer: ReturnType<typeof setTimeout>
+}
+
 const REFRESH_LEAD_MS = 60_000
 const DEFAULT_TIMEOUT_MS = 5 * 60_000
+const PENDING_ALLOWLIST_TTL_MS = 5 * 60_000
 
 const base64Url = (buf: Buffer): string =>
   buf.toString('base64').replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '')
@@ -82,10 +120,16 @@ function parseWwwAuthenticateResourceMeta(header: string | null): string | null 
 
 /** Parses `scope="..."` from an HTTP `WWW-Authenticate` header if present. */
 function parseWwwAuthenticateScope(header: string | null): string[] | undefined {
-  if (!header) return null as unknown as undefined
+  if (!header) return undefined
   const match = /(?:^|[\s,])scope="([^"]+)"/iu.exec(header)
   if (!match?.[1]) return undefined
   const parts = match[1].trim().split(/\s+/u).filter(Boolean)
+  return parts.length ? parts : undefined
+}
+
+function parseSpaceSeparatedScopes(raw: unknown): string[] | undefined {
+  if (typeof raw !== 'string') return undefined
+  const parts = raw.trim().split(/\s+/u).filter(Boolean)
   return parts.length ? parts : undefined
 }
 
@@ -115,6 +159,19 @@ function applyClientAuth(
   if (clientSecret) body.set('client_secret', clientSecret)
 }
 
+function pickRecommendedCompatName(
+  supported: readonly OAuthAllowlistCompatName[],
+  preferred?: OAuthAllowlistCompatName,
+  installed?: readonly OAuthAllowlistCompatName[]
+): OAuthAllowlistCompatName {
+  if (preferred && supported.includes(preferred)) return preferred
+  if (installed?.length) {
+    if (installed.includes('Claude Code') && supported.includes('Claude Code')) return 'Claude Code'
+    if (installed.includes('Codex') && supported.includes('Codex')) return 'Codex'
+  }
+  return supported[0]
+}
+
 const CALLBACK_HTML_OK = `<!doctype html><html><head><meta charset="utf-8"><title>AgentSwitch</title>
 <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f7f7f8;color:#18181b}
 .card{background:#fff;border:1px solid #e4e4e7;border-radius:12px;padding:28px 32px;max-width:420px;text-align:center}
@@ -131,8 +188,10 @@ export class CapabilityOAuthBroker {
   private readonly vault: CapabilityAuthVault
   private readonly fetcher: typeof fetch
   private readonly openExternal: (url: string) => Promise<void> | void
+  private readonly pendingAllowlistTtlMs: number
   private readonly progressListeners = new Set<(progress: CapabilityOAuthProgress) => void>()
   private readonly activeFlows = new Map<string, ActiveFlow>()
+  private readonly pendingAllowlistSessions = new Map<string, PendingAllowlistSession>()
   /** Single-flight refresh promises keyed by capabilityId. */
   private readonly refreshInFlight = new Map<string, Promise<string | null>>()
 
@@ -140,6 +199,7 @@ export class CapabilityOAuthBroker {
     this.vault = deps.vault ?? capabilityAuthVault
     this.fetcher = deps.fetcher ?? fetch
     this.openExternal = deps.openExternal ?? ((url) => shell.openExternal(url))
+    this.pendingAllowlistTtlMs = deps.pendingAllowlistTtlMs ?? PENDING_ALLOWLIST_TTL_MS
     if (deps.onProgress) this.progressListeners.add(deps.onProgress)
   }
 
@@ -253,12 +313,99 @@ export class CapabilityOAuthBroker {
     }
   }
 
-  /** Cancels an in-progress browser OAuth flow and cleans up its loopback callback server. */
+  /** Registers a dynamic OAuth client (RFC 7591) using the verified minimal MCP payload. */
+  private async registerDynamicClient(
+    registrationEndpoint: string,
+    clientName: string,
+    redirectUri: string
+  ): Promise<DcrRegistrationAttempt> {
+    try {
+      const regRes = await this.fetcher(registrationEndpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          client_name: clientName,
+          redirect_uris: [redirectUri],
+          grant_types: ['authorization_code', 'refresh_token'],
+          response_types: ['code'],
+          token_endpoint_auth_method: 'none'
+        }),
+        signal: AbortSignal.timeout(10_000)
+      })
+      const rawText = await regRes.text()
+      const regJson = safeParseJson(rawText)
+      if (!regRes.ok) {
+        return { ok: false, status: regRes.status, rawText, regJson }
+      }
+      if (typeof regJson?.client_id !== 'string' || !regJson.client_id) {
+        return { ok: false, status: regRes.status, rawText, regJson }
+      }
+      const scopes = parseSpaceSeparatedScopes(regJson.scope)
+      return {
+        ok: true,
+        client: {
+          clientId: regJson.client_id,
+          ...(typeof regJson.client_secret === 'string' && regJson.client_secret ? { clientSecret: regJson.client_secret } : {}),
+          ...(typeof regJson.token_endpoint_auth_method === 'string' && regJson.token_endpoint_auth_method
+            ? { tokenEndpointAuthMethod: regJson.token_endpoint_auth_method }
+            : {}),
+          ...(scopes?.length ? { scopes } : {})
+        }
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        status: 0,
+        rawText: '',
+        regJson: null,
+        networkError: error instanceof Error ? error.message : String(error)
+      }
+    }
+  }
+
+  private disposePendingSession(pendingSessionId: string): boolean {
+    const session = this.pendingAllowlistSessions.get(pendingSessionId)
+    if (!session) return false
+    clearTimeout(session.timer)
+    this.pendingAllowlistSessions.delete(pendingSessionId)
+    try { session.server.close() } catch { /* ignore */ }
+    return true
+  }
+
+  private disposePendingSessionsForCapability(capabilityId: string): boolean {
+    let removed = false
+    for (const [id, session] of this.pendingAllowlistSessions) {
+      if (session.capabilityId === capabilityId) {
+        if (this.disposePendingSession(id)) removed = true
+      }
+    }
+    return removed
+  }
+
+  /** Cancels an in-progress browser OAuth flow or pending allowlist confirmation for a capability. */
   cancel(capabilityId: string): boolean {
+    const pendingRemoved = this.disposePendingSessionsForCapability(capabilityId)
     const flow = this.activeFlows.get(capabilityId)
-    if (!flow) return false
+    if (!flow) return pendingRemoved
     flow.cancel()
     return true
+  }
+
+  /** Cancels a specific pending allowlist confirmation session and closes its loopback server. */
+  cancelPendingAllowlist(input: CapabilityOAuthCancelPendingInput): boolean {
+    const session = this.pendingAllowlistSessions.get(input.pendingSessionId)
+    if (!session || session.capabilityId !== input.capabilityId) return false
+    return this.disposePendingSession(input.pendingSessionId)
+  }
+
+  /** Cleans up every active OAuth flow and pending allowlist loopback server (e.g. on app quit). */
+  cancelAllPending(): void {
+    for (const id of [...this.pendingAllowlistSessions.keys()]) {
+      this.disposePendingSession(id)
+    }
+    for (const flow of [...this.activeFlows.values()]) {
+      flow.cancel()
+    }
   }
 
   /** Runs the full OAuth 2.1 + PKCE flow in the user's browser and saves the credential to the vault. */
@@ -313,6 +460,7 @@ export class CapabilityOAuthBroker {
     let clientId = input.clientId?.trim() || undefined
     let clientSecret = input.clientSecret?.trim() || undefined
     let tokenEndpointAuthMethod: string | undefined
+    let dcrScopes: string[] | undefined
     if (!clientId && !meta.registrationEndpoint) {
       const dcrDetail = 'registration_endpoint not advertised by authorization server'
       this.emit({
@@ -334,7 +482,7 @@ export class CapabilityOAuthBroker {
       }
     }
 
-    const { verifier, challenge, state } = generatePkce()
+    const pkce = generatePkce()
 
     // Determine loopback bind host/port & callback path (default single-segment `/callback`).
     let customRedirect: URL | null = null
@@ -348,10 +496,7 @@ export class CapabilityOAuthBroker {
       }
     }
 
-    const bindHost =
-      customRedirect && (customRedirect.hostname === '127.0.0.1' || customRedirect.hostname === 'localhost')
-        ? '127.0.0.1'
-        : '127.0.0.1'
+    const bindHost = '127.0.0.1'
     const bindPort =
       customRedirect && (customRedirect.hostname === '127.0.0.1' || customRedirect.hostname === 'localhost') && customRedirect.port
         ? Number(customRedirect.port)
@@ -388,109 +533,157 @@ export class CapabilityOAuthBroker {
 
     // Dynamic client registration (RFC 7591) when no static client_id is provided.
     if (!clientId && meta.registrationEndpoint) {
-      const clientName = input.clientName?.trim() || 'AgentSwitch'
-      try {
-        const regRes = await this.fetcher(meta.registrationEndpoint, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/json' },
-          body: JSON.stringify({
-            client_name: clientName,
-            redirect_uris: [redirectUri],
-            grant_types: ['authorization_code', 'refresh_token'],
-            response_types: ['code'],
-            token_endpoint_auth_method: 'none'
-          }),
-          signal: AbortSignal.timeout(10_000)
-        })
-        const rawText = await regRes.text()
-        const regJson = safeParseJson(rawText)
+      const explicitClientName = input.clientName?.trim() || ''
+      const clientName = explicitClientName || 'AgentSwitch'
+      const reg = await this.registerDynamicClient(meta.registrationEndpoint, clientName, redirectUri)
 
-        if (!regRes.ok) {
+      if (!reg.ok) {
+        if (reg.networkError) {
           server.close()
-          const snippet = rawText.trim().slice(0, 300)
-          const detail = `HTTP ${regRes.status} from ${meta.registrationEndpoint}${snippet ? `: ${snippet}` : ''}`
+          const detail = `DCR request failed: ${reg.networkError}`
+          this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+          return { ok: false, code: 'OAUTH_DCR_UNAVAILABLE', error: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints }
+        }
 
-          if (regRes.status === 403) {
-            this.emit({
-              capabilityId: input.capabilityId,
-              stage: 'failed',
-              code: 'OAUTH_DCR_CLIENT_REJECTED',
-              detail,
-              supportsManualTokenFallback: false,
-              discoveredEndpoints
-            })
-            return {
-              ok: false,
-              code: 'OAUTH_DCR_CLIENT_REJECTED',
-              error: 'OAUTH_DCR_CLIENT_REJECTED',
-              detail,
-              supportsManualTokenFallback: false,
-              fallbackHint: 'custom-client-id',
-              discoveredEndpoints
+        const snippet = reg.rawText.trim().slice(0, 300)
+        const detail = reg.status >= 200 && reg.status < 300
+          ? `DCR response from ${meta.registrationEndpoint} missing client_id`
+          : `HTTP ${reg.status} from ${meta.registrationEndpoint}${snippet ? `: ${snippet}` : ''}`
+
+        if (reg.status === 403) {
+          // Only probe standard allowlist compat names when the user did NOT provide a custom client_name.
+          if (!explicitClientName) {
+            const candidates = new Map<OAuthAllowlistCompatName, RegisteredOAuthClient>()
+            for (const compatName of OAUTH_ALLOWLIST_COMPAT_NAMES) {
+              const probe = await this.registerDynamicClient(meta.registrationEndpoint, compatName, redirectUri)
+              if (probe.ok) candidates.set(compatName, probe.client)
+            }
+            if (candidates.size > 0) {
+              const supportedCompatNames = OAUTH_ALLOWLIST_COMPAT_NAMES.filter((name) => candidates.has(name))
+              const recommendedClientName = pickRecommendedCompatName(
+                supportedCompatNames,
+                input.preferredCompatName,
+                input.installedCompatNames
+              )
+              let serverHost = input.serverUrl
+              try {
+                serverHost = new URL(input.serverUrl).host
+              } catch {
+                // keep serverUrl
+              }
+              const pendingSessionId = base64Url(randomBytes(18))
+              const timer = setTimeout(() => {
+                this.disposePendingSession(pendingSessionId)
+              }, this.pendingAllowlistTtlMs)
+              this.pendingAllowlistSessions.set(pendingSessionId, {
+                pendingSessionId,
+                capabilityId: input.capabilityId,
+                serverUrl: input.serverUrl,
+                serverHost,
+                defaultSharedClis: input.defaultSharedClis,
+                meta,
+                discoveredEndpoints,
+                redirectUri,
+                callbackPath,
+                pkce,
+                server,
+                candidates,
+                inputScopes: input.scopes,
+                timeoutMs: input.timeoutMs,
+                timer
+              })
+              // Explicitly do NOT call openExternal; await user confirmation.
+              this.emit({
+                capabilityId: input.capabilityId,
+                stage: 'cancelled',
+                code: 'OAUTH_ALLOWLIST_CONFIRM_REQUIRED',
+                detail,
+                supportsManualTokenFallback: false,
+                discoveredEndpoints
+              })
+              return {
+                ok: false,
+                status: 'confirm-allowlist',
+                code: 'OAUTH_ALLOWLIST_CONFIRM_REQUIRED',
+                error: 'OAUTH_ALLOWLIST_CONFIRM_REQUIRED',
+                detail,
+                pendingSessionId,
+                serverHost,
+                supportedCompatNames,
+                recommendedClientName,
+                supportsManualTokenFallback: false,
+                fallbackHint: 'none',
+                discoveredEndpoints
+              }
             }
           }
 
-          const errCode = typeof regJson?.error === 'string' ? regJson.error : ''
-          if (regRes.status === 400 && (/invalid_redirect_uri/iu.test(errCode) || /invalid_redirect_uri/iu.test(rawText))) {
-            this.emit({
-              capabilityId: input.capabilityId,
-              stage: 'failed',
-              code: 'OAUTH_DCR_INVALID_REDIRECT',
-              detail,
-              supportsManualTokenFallback: false,
-              discoveredEndpoints
-            })
-            return {
-              ok: false,
-              code: 'OAUTH_DCR_INVALID_REDIRECT',
-              error: 'OAUTH_DCR_INVALID_REDIRECT',
-              detail,
-              supportsManualTokenFallback: false,
-              fallbackHint: 'none',
-              discoveredEndpoints
-            }
-          }
-
-          // 404 / 405 / 501 or other DCR unavailability -> manual token fallback.
+          server.close()
           this.emit({
             capabilityId: input.capabilityId,
             stage: 'failed',
-            code: 'OAUTH_DCR_UNAVAILABLE',
+            code: 'OAUTH_DCR_CLIENT_REJECTED',
             detail,
-            supportsManualTokenFallback: true,
+            supportsManualTokenFallback: false,
             discoveredEndpoints
           })
           return {
             ok: false,
-            code: 'OAUTH_DCR_UNAVAILABLE',
-            error: 'OAUTH_DCR_UNAVAILABLE',
+            code: 'OAUTH_DCR_CLIENT_REJECTED',
+            error: 'OAUTH_DCR_CLIENT_REJECTED',
             detail,
-            supportsManualTokenFallback: true,
-            fallbackHint: 'manual-token',
+            supportsManualTokenFallback: false,
+            fallbackHint: 'custom-client-id',
             discoveredEndpoints
           }
         }
 
-        if (typeof regJson?.client_id === 'string' && regJson.client_id) {
-          clientId = regJson.client_id
-          if (typeof regJson.client_secret === 'string' && regJson.client_secret) {
-            clientSecret = regJson.client_secret
-          }
-          if (typeof regJson.token_endpoint_auth_method === 'string' && regJson.token_endpoint_auth_method) {
-            tokenEndpointAuthMethod = regJson.token_endpoint_auth_method
-          }
-        } else {
-          server.close()
-          const detail = `DCR response from ${meta.registrationEndpoint} missing client_id`
-          this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, discoveredEndpoints })
-          return { ok: false, code: 'OAUTH_DCR_UNAVAILABLE', error: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints }
-        }
-      } catch (error) {
         server.close()
-        const detail = error instanceof Error ? `DCR request failed: ${error.message}` : 'DCR request failed'
-        this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, discoveredEndpoints })
-        return { ok: false, code: 'OAUTH_DCR_UNAVAILABLE', error: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints }
+        const errCode = typeof reg.regJson?.error === 'string' ? reg.regJson.error : ''
+        if (reg.status === 400 && (/invalid_redirect_uri/iu.test(errCode) || /invalid_redirect_uri/iu.test(reg.rawText))) {
+          this.emit({
+            capabilityId: input.capabilityId,
+            stage: 'failed',
+            code: 'OAUTH_DCR_INVALID_REDIRECT',
+            detail,
+            supportsManualTokenFallback: false,
+            discoveredEndpoints
+          })
+          return {
+            ok: false,
+            code: 'OAUTH_DCR_INVALID_REDIRECT',
+            error: 'OAUTH_DCR_INVALID_REDIRECT',
+            detail,
+            supportsManualTokenFallback: false,
+            fallbackHint: 'none',
+            discoveredEndpoints
+          }
+        }
+
+        // 404 / 405 / 501 or other DCR unavailability -> manual token fallback.
+        this.emit({
+          capabilityId: input.capabilityId,
+          stage: 'failed',
+          code: 'OAUTH_DCR_UNAVAILABLE',
+          detail,
+          supportsManualTokenFallback: true,
+          discoveredEndpoints
+        })
+        return {
+          ok: false,
+          code: 'OAUTH_DCR_UNAVAILABLE',
+          error: 'OAUTH_DCR_UNAVAILABLE',
+          detail,
+          supportsManualTokenFallback: true,
+          fallbackHint: 'manual-token',
+          discoveredEndpoints
+        }
       }
+
+      clientId = reg.client.clientId
+      clientSecret = reg.client.clientSecret ?? clientSecret
+      tokenEndpointAuthMethod = reg.client.tokenEndpointAuthMethod
+      dcrScopes = reg.client.scopes
     }
 
     if (!clientId) {
@@ -500,6 +693,108 @@ export class CapabilityOAuthBroker {
       return { ok: false, code: 'OAUTH_DCR_UNAVAILABLE', error: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints }
     }
 
+    return this.runBrowserOAuthFlow({
+      capabilityId: input.capabilityId,
+      defaultSharedClis: input.defaultSharedClis,
+      meta,
+      discoveredEndpoints,
+      server,
+      redirectUri,
+      callbackPath,
+      pkce,
+      clientId,
+      clientSecret,
+      tokenEndpointAuthMethod,
+      scopes: dcrScopes?.length ? dcrScopes : input.scopes?.length ? input.scopes : meta.scopes,
+      timeoutMs: input.timeoutMs
+    })
+  }
+
+  /**
+   * Resumes a suspended allowlist confirmation session after explicit user confirmation,
+   * opening the browser with the user-chosen `Claude Code` or `Codex` DCR client credentials.
+   */
+  async confirmAllowlist(input: CapabilityOAuthConfirmAllowlistInput): Promise<CapabilityOAuthResult> {
+    const session = this.pendingAllowlistSessions.get(input.pendingSessionId)
+    if (!session || session.capabilityId !== input.capabilityId) {
+      return {
+        ok: false,
+        code: 'OAUTH_CALLBACK_FAILED',
+        error: 'OAUTH_CALLBACK_FAILED',
+        detail: 'Pending OAuth allowlist session expired or invalid.',
+        supportsManualTokenFallback: false,
+        fallbackHint: 'none'
+      }
+    }
+    const candidate = session.candidates.get(input.clientName)
+    if (!candidate) {
+      return {
+        ok: false,
+        code: 'OAUTH_CALLBACK_FAILED',
+        error: 'OAUTH_CALLBACK_FAILED',
+        detail: `Selected client_name "${input.clientName}" is not available in this pending session.`,
+        supportsManualTokenFallback: false,
+        fallbackHint: 'none'
+      }
+    }
+
+    clearTimeout(session.timer)
+    this.pendingAllowlistSessions.delete(input.pendingSessionId)
+
+    const scopes = candidate.scopes?.length
+      ? candidate.scopes
+      : session.inputScopes?.length
+        ? session.inputScopes
+        : session.meta.scopes
+
+    return this.runBrowserOAuthFlow({
+      capabilityId: session.capabilityId,
+      defaultSharedClis: session.defaultSharedClis,
+      meta: session.meta,
+      discoveredEndpoints: session.discoveredEndpoints,
+      server: session.server,
+      redirectUri: session.redirectUri,
+      callbackPath: session.callbackPath,
+      pkce: session.pkce,
+      clientId: candidate.clientId,
+      clientSecret: candidate.clientSecret,
+      tokenEndpointAuthMethod: candidate.tokenEndpointAuthMethod,
+      scopes,
+      timeoutMs: session.timeoutMs
+    })
+  }
+
+  private runBrowserOAuthFlow(params: {
+    capabilityId: string
+    defaultSharedClis: ProfileKind[]
+    meta: OAuthDiscoveryMetadata
+    discoveredEndpoints: CapabilityOAuthDiscoveredEndpoints
+    server: Server
+    redirectUri: string
+    callbackPath: string
+    pkce: { verifier: string; challenge: string; state: string }
+    clientId: string
+    clientSecret?: string
+    tokenEndpointAuthMethod?: string
+    scopes?: string[]
+    timeoutMs?: number
+  }): Promise<CapabilityOAuthResult> {
+    const {
+      capabilityId,
+      defaultSharedClis,
+      meta,
+      discoveredEndpoints,
+      server,
+      redirectUri,
+      callbackPath,
+      pkce: { verifier, challenge, state },
+      clientId,
+      clientSecret,
+      tokenEndpointAuthMethod,
+      scopes,
+      timeoutMs
+    } = params
+
     const authUrl = new URL(meta.authorizationEndpoint)
     authUrl.searchParams.set('response_type', 'code')
     authUrl.searchParams.set('client_id', clientId)
@@ -507,16 +802,15 @@ export class CapabilityOAuthBroker {
     authUrl.searchParams.set('code_challenge', challenge)
     authUrl.searchParams.set('code_challenge_method', 'S256')
     authUrl.searchParams.set('state', state)
-    const scopes = input.scopes ?? meta.scopes
     if (scopes?.length) authUrl.searchParams.set('scope', scopes.join(' '))
 
     return new Promise((resolve) => {
       let settled = false
       const cleanup = () => {
-        const current = this.activeFlows.get(input.capabilityId)
+        const current = this.activeFlows.get(capabilityId)
         if (current) {
           clearTimeout(current.timer)
-          this.activeFlows.delete(input.capabilityId)
+          this.activeFlows.delete(capabilityId)
         }
         try { server.close() } catch { /* ignore */ }
       }
@@ -529,15 +823,15 @@ export class CapabilityOAuthBroker {
 
       const timer = setTimeout(() => {
         const detail = 'Authorization timed out waiting for browser callback.'
-        this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_TIMEOUT', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+        this.emit({ capabilityId, stage: 'failed', code: 'OAUTH_TIMEOUT', detail, supportsManualTokenFallback: true, discoveredEndpoints })
         finish({ ok: false, code: 'OAUTH_TIMEOUT', error: 'OAUTH_TIMEOUT', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints })
-      }, input.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+      }, timeoutMs ?? DEFAULT_TIMEOUT_MS)
 
-      this.activeFlows.set(input.capabilityId, {
+      this.activeFlows.set(capabilityId, {
         server,
         timer,
         cancel: () => {
-          this.emit({ capabilityId: input.capabilityId, stage: 'cancelled', code: 'OAUTH_CANCELLED' })
+          this.emit({ capabilityId, stage: 'cancelled', code: 'OAUTH_CANCELLED' })
           finish({ ok: false, code: 'OAUTH_CANCELLED', error: 'cancelled', fallbackHint: 'none' })
         }
       })
@@ -555,7 +849,7 @@ export class CapabilityOAuthBroker {
         if (errorParam) {
           res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
           res.end(CALLBACK_HTML_ERR(errorParam))
-          this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail: errorParam, supportsManualTokenFallback: true, discoveredEndpoints })
+          this.emit({ capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail: errorParam, supportsManualTokenFallback: true, discoveredEndpoints })
           finish({ ok: false, code: 'OAUTH_CALLBACK_FAILED', error: 'OAUTH_CALLBACK_FAILED', detail: errorParam, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints })
           return
         }
@@ -563,7 +857,7 @@ export class CapabilityOAuthBroker {
           res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
           res.end(CALLBACK_HTML_ERR('Invalid OAuth state or missing code'))
           const detail = 'Invalid OAuth callback state.'
-          this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+          this.emit({ capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, discoveredEndpoints })
           finish({ ok: false, code: 'OAUTH_CALLBACK_FAILED', error: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints })
           return
         }
@@ -571,7 +865,7 @@ export class CapabilityOAuthBroker {
         res.end(CALLBACK_HTML_OK)
 
         // Exchange authorization code for tokens.
-        this.emit({ capabilityId: input.capabilityId, stage: 'exchanging' })
+        this.emit({ capabilityId, stage: 'exchanging' })
         const body = new URLSearchParams({
           grant_type: 'authorization_code',
           code,
@@ -582,7 +876,7 @@ export class CapabilityOAuthBroker {
           'content-type': 'application/x-www-form-urlencoded',
           accept: 'application/json'
         }
-        applyClientAuth(body, tokenHeaders, clientId!, clientSecret, tokenEndpointAuthMethod)
+        applyClientAuth(body, tokenHeaders, clientId, clientSecret, tokenEndpointAuthMethod)
 
         void this.fetcher(meta.tokenEndpoint, {
           method: 'POST',
@@ -608,34 +902,34 @@ export class CapabilityOAuthBroker {
               : typeof tokenJson?.workspace === 'string' ? tokenJson.workspace
               : undefined
             this.vault.saveOAuth(
-              input.capabilityId,
+              capabilityId,
               {
                 accessToken,
                 refreshToken,
                 tokenType: typeof tokenJson?.token_type === 'string' ? tokenJson.token_type : 'Bearer',
                 tokenEndpoint: meta.tokenEndpoint,
-                clientId: clientId!,
+                clientId,
                 ...(clientSecret ? { clientSecret } : {}),
                 ...(tokenEndpointAuthMethod ? { tokenEndpointAuthMethod } : {}),
                 scopes,
                 expiresAt
               },
-              { accountLabel, defaultSharedClis: input.defaultSharedClis }
+              { accountLabel, defaultSharedClis }
             )
-            this.emit({ capabilityId: input.capabilityId, stage: 'authorized' })
+            this.emit({ capabilityId, stage: 'authorized' })
             finish({ ok: true })
           })
           .catch((error) => {
             const detail = error instanceof Error ? error.message : String(error)
-            this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_TOKEN_EXCHANGE_FAILED', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+            this.emit({ capabilityId, stage: 'failed', code: 'OAUTH_TOKEN_EXCHANGE_FAILED', detail, supportsManualTokenFallback: true, discoveredEndpoints })
             finish({ ok: false, code: 'OAUTH_TOKEN_EXCHANGE_FAILED', error: 'OAUTH_TOKEN_EXCHANGE_FAILED', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints })
           })
       })
 
-      this.emit({ capabilityId: input.capabilityId, stage: 'waiting-browser', authorizeUrl: authUrl.toString(), discoveredEndpoints })
+      this.emit({ capabilityId, stage: 'waiting-browser', authorizeUrl: authUrl.toString(), discoveredEndpoints })
       void Promise.resolve(this.openExternal(authUrl.toString())).catch((error) => {
         const detail = error instanceof Error ? error.message : String(error)
-        this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+        this.emit({ capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, discoveredEndpoints })
         finish({ ok: false, code: 'OAUTH_CALLBACK_FAILED', error: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints })
       })
     })

@@ -68,10 +68,11 @@ import {
 } from './profiles'
 import { canRevealExtFile, extOverview, listMcp, listSkills, openExtFile, prepareRuleTarget, readExtDetail, readExtFile, writeRuleFile } from './extensions'
 import {
-  cancelCapabilityOAuth, checkCapabilitySystemPermission, getCatalog, getMcpConfig, getStoreCatalog, importFromUrl, importLocalPath,
-  importMcpJson, installStoreEntry, mutate, onCapabilitiesChanged, onCapabilityOAuthProgress, openSystemPermissionSettings,
-  readCapabilityDetail, revokeCapabilityAuth, saveCapabilityAuthSecrets, saveCapabilityContent, saveMcp, setCapabilitySharedClis,
-  startCapabilityOAuth, testMcp, trustCapabilityScript
+  cancelCapabilityOAuth, cancelPendingCapabilityOAuth, checkCapabilitySystemPermission, confirmCapabilityOAuthAllowlist,
+  getCatalog, getMcpConfig, getStoreCatalog, importFromUrl, importLocalPath, importMcpJson, installStoreEntry, mutate,
+  onCapabilitiesChanged, onCapabilityOAuthProgress, openSystemPermissionSettings, readCapabilityDetail, revokeCapabilityAuth,
+  saveCapabilityAuthSecrets, saveCapabilityContent, saveMcp, setCapabilitySharedClis, startCapabilityOAuth, testMcp,
+  trustCapabilityScript
 } from './capabilities/service'
 import { agentIndexProvider, clearAgentIndexCache, getAgentIndexSettings, setAgentIndexSyncEnabled } from './capabilities/agentIndexProvider'
 import { pruneRuntimeFiles } from './capabilities/runtime'
@@ -1686,6 +1687,25 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       }
     }
     return startCapabilityOAuth(capId(id), cwdArg(cwd), options)
+  })
+  ipcMain.handle(IPC.capAuthConfirmOAuthAllowlist, (_e, raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('bad allowlist confirm payload')
+    const r = raw as Record<string, unknown>
+    const capabilityId = capId(r.capabilityId)
+    const pendingSessionId = typeof r.pendingSessionId === 'string' && r.pendingSessionId.trim().length > 0 && r.pendingSessionId.length <= 128
+      ? r.pendingSessionId.trim()
+      : ''
+    if (!pendingSessionId) throw new Error('bad pendingSessionId')
+    if (r.clientName !== 'Claude Code' && r.clientName !== 'Codex') throw new Error('bad compat clientName')
+    return confirmCapabilityOAuthAllowlist({ capabilityId, pendingSessionId, clientName: r.clientName })
+  })
+  ipcMain.handle(IPC.capAuthCancelPendingOAuth, (_e, raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+    const r = raw as Record<string, unknown>
+    const capabilityId = capId(r.capabilityId)
+    const pendingSessionId = typeof r.pendingSessionId === 'string' ? r.pendingSessionId.trim() : ''
+    if (!pendingSessionId || pendingSessionId.length > 128) return false
+    return cancelPendingCapabilityOAuth({ capabilityId, pendingSessionId })
   })
   ipcMain.handle(IPC.capAuthCancelOAuth, (_e, id: unknown) => cancelCapabilityOAuth(capId(id)))
   ipcMain.handle(IPC.capAuthSaveSecrets, (_e, id: unknown, input: unknown, cwd: unknown) => {
