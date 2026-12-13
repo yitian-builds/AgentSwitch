@@ -105,6 +105,8 @@ export interface CapabilityAuthSummary {
   expiresAt?: number
   accountLabel?: string
   supportsManualTokenFallback?: boolean
+  oauthClientName?: string
+  oauthRedirectUri?: string
   fields?: CapabilityAuthFieldSpec[]
   scriptPaths?: string[]
   scriptSha256?: string
@@ -120,6 +122,8 @@ export interface CapabilityAuthSummary {
 
 export type CapabilityAuthErrorCode =
   | 'OAUTH_DCR_UNAVAILABLE'
+  | 'OAUTH_DCR_CLIENT_REJECTED'
+  | 'OAUTH_DCR_INVALID_REDIRECT'
   | 'OAUTH_DISCOVERY_FAILED'
   | 'OAUTH_CANCELLED'
   | 'OAUTH_TIMEOUT'
@@ -136,8 +140,10 @@ export interface CapabilityOAuthDiscoveredEndpoints {
 }
 
 export interface CapabilityOAuthOptions {
+  clientName?: string
   clientId?: string
   clientSecret?: string
+  redirectUri?: string
 }
 
 export interface CapabilityOAuthResult {

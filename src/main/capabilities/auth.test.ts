@@ -543,4 +543,179 @@ describe('Remote MCP OAuth discovery, DCR fallback & manual Bearer Token', () =>
       await proxy.stop()
     }
   })
+
+  it('uses single-segment /callback, classifies DCR 403 Forbidden and 400 invalid_redirect_uri accurately, and preserves DCR client_secret + scope', async () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+
+    // 1. HTTP 403 plaintext "Forbidden" from DCR -> OAUTH_DCR_CLIENT_REJECTED (never OAUTH_DCR_UNAVAILABLE)
+    const mockFetch403 = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://mcp.figma.test/mcp') {
+        return new Response('Unauthorized', {
+          status: 401,
+          headers: {
+            'www-authenticate': 'Bearer resource_metadata="https://mcp.figma.test/.well-known/oauth-protected-resource"'
+          }
+        })
+      }
+      if (url === 'https://mcp.figma.test/.well-known/oauth-protected-resource') {
+        return new Response(JSON.stringify({
+          authorization_servers: ['https://api.figma.test/v1/oauth'],
+          scopes_supported: ['mcp:connect']
+        }), { status: 200 })
+      }
+      if (url.endsWith('/oauth-authorization-server')) {
+        return new Response(JSON.stringify({
+          authorization_endpoint: 'https://www.figma.test/oauth/mcp',
+          token_endpoint: 'https://api.figma.test/v1/oauth/token',
+          registration_endpoint: 'https://api.figma.test/v1/oauth/mcp/register'
+        }), { status: 200 })
+      }
+      if (url === 'https://api.figma.test/v1/oauth/mcp/register') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { client_name: string; redirect_uris: string[] }
+        expect(body.client_name).toBe('AgentSwitch')
+        expect(body.redirect_uris).toHaveLength(1)
+        expect(new URL(body.redirect_uris[0]).pathname).toBe('/callback')
+        return new Response('Forbidden', { status: 403, headers: { 'content-type': 'text/plain' } })
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const broker403 = createCapabilityOAuthBroker({
+      vault,
+      fetcher: mockFetch403 as unknown as typeof fetch,
+      openExternal: vi.fn()
+    })
+    const res403 = await broker403.startAuth({
+      capabilityId: 'mcp:figma-403',
+      serverUrl: 'https://mcp.figma.test/mcp',
+      defaultSharedClis: ['claude', 'codex']
+    })
+    expect(res403.ok).toBe(false)
+    expect(res403.code).toBe('OAUTH_DCR_CLIENT_REJECTED')
+    expect(res403.supportsManualTokenFallback).toBe(false)
+    expect(res403.detail).toContain('403')
+    expect(res403.detail).toContain('Forbidden')
+
+    // 2. HTTP 400 invalid_redirect_uri -> OAUTH_DCR_INVALID_REDIRECT
+    const mockFetch400 = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://mcp.figma.test/mcp') return new Response('Unauthorized', { status: 401 })
+      if (url.endsWith('/.well-known/oauth-protected-resource')) {
+        return new Response(JSON.stringify({ authorization_servers: ['https://api.figma.test'] }), { status: 200 })
+      }
+      if (url.endsWith('/.well-known/oauth-authorization-server')) {
+        return new Response(JSON.stringify({
+          authorization_endpoint: 'https://www.figma.test/oauth/mcp',
+          token_endpoint: 'https://api.figma.test/v1/oauth/token',
+          registration_endpoint: 'https://api.figma.test/v1/oauth/mcp/register'
+        }), { status: 200 })
+      }
+      if (url === 'https://api.figma.test/v1/oauth/mcp/register') {
+        return new Response(JSON.stringify({ error: 'invalid_redirect_uri', error_description: 'Bad path' }), { status: 400 })
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const broker400 = createCapabilityOAuthBroker({
+      vault,
+      fetcher: mockFetch400 as unknown as typeof fetch,
+      openExternal: vi.fn()
+    })
+    const res400 = await broker400.startAuth({
+      capabilityId: 'mcp:figma-400',
+      serverUrl: 'https://mcp.figma.test/mcp',
+      defaultSharedClis: ['claude']
+    })
+    expect(res400.ok).toBe(false)
+    expect(res400.code).toBe('OAUTH_DCR_INVALID_REDIRECT')
+    expect(res400.supportsManualTokenFallback).toBe(false)
+
+    // 3. Custom clientName + DCR-issued client_secret (client_secret_basic) + scope from PRM -> exchanged and refreshed with Basic Auth
+    let capturedAuthHeader = ''
+    let capturedRefreshAuthHeader = ''
+    let capturedScope = ''
+    let capturedDcrClientName = ''
+    const mockFetchOk = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      if (url === 'https://mcp.figma.test/mcp') {
+        return new Response('Unauthorized', { status: 401 })
+      }
+      if (url.endsWith('/.well-known/oauth-protected-resource')) {
+        return new Response(JSON.stringify({
+          authorization_servers: ['https://api.figma.test'],
+          scopes_supported: ['mcp:connect']
+        }), { status: 200 })
+      }
+      if (url.endsWith('/.well-known/oauth-authorization-server')) {
+        return new Response(JSON.stringify({
+          authorization_endpoint: 'https://www.figma.test/oauth/mcp',
+          token_endpoint: 'https://api.figma.test/v1/oauth/token',
+          registration_endpoint: 'https://api.figma.test/v1/oauth/mcp/register'
+        }), { status: 200 })
+      }
+      if (url === 'https://api.figma.test/v1/oauth/mcp/register') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { client_name: string }
+        capturedDcrClientName = body.client_name
+        return new Response(JSON.stringify({
+          client_id: 'figma-dyn-id',
+          client_secret: 'figma-dyn-sec',
+          token_endpoint_auth_method: 'client_secret_basic'
+        }), { status: 201 })
+      }
+      if (url === 'https://api.figma.test/v1/oauth/token') {
+        const params = new URLSearchParams(String(init?.body ?? ''))
+        if (params.get('grant_type') === 'authorization_code') {
+          capturedAuthHeader = headers.Authorization ?? ''
+          return new Response(JSON.stringify({
+            access_token: 'figma-a1',
+            refresh_token: 'figma-r1',
+            expires_in: 3600
+          }), { status: 200 })
+        }
+        if (params.get('grant_type') === 'refresh_token') {
+          capturedRefreshAuthHeader = headers.Authorization ?? ''
+          return new Response(JSON.stringify({
+            access_token: 'figma-a2',
+            refresh_token: 'figma-r2',
+            expires_in: 3600
+          }), { status: 200 })
+        }
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const brokerOk = createCapabilityOAuthBroker({
+      vault,
+      fetcher: mockFetchOk as unknown as typeof fetch,
+      openExternal: async (authorizeUrl) => {
+        const parsed = new URL(authorizeUrl)
+        capturedScope = parsed.searchParams.get('scope') ?? ''
+        const redirectUri = parsed.searchParams.get('redirect_uri')!
+        expect(new URL(redirectUri).pathname).toBe('/callback')
+        const state = parsed.searchParams.get('state')!
+        await fetch(`${redirectUri}?code=figma-code&state=${encodeURIComponent(state)}`)
+      }
+    })
+
+    const resOk = await brokerOk.startAuth({
+      capabilityId: 'mcp:figma-ok',
+      serverUrl: 'https://mcp.figma.test/mcp',
+      defaultSharedClis: ['claude', 'gemini'],
+      clientName: 'Claude Code'
+    })
+    expect(resOk.ok).toBe(true)
+    expect(capturedDcrClientName).toBe('Claude Code')
+    expect(capturedScope).toBe('mcp:connect')
+    const expectedBasic = `Basic ${Buffer.from('figma-dyn-id:figma-dyn-sec').toString('base64')}`
+    expect(capturedAuthHeader).toBe(expectedBasic)
+    expect(vault.getRecord('mcp:figma-ok')?.oauth?.clientSecret).toBe('figma-dyn-sec')
+    expect(vault.getRecord('mcp:figma-ok')?.oauth?.tokenEndpointAuthMethod).toBe('client_secret_basic')
+
+    const refreshed = await brokerOk.getValidAccessToken('mcp:figma-ok', { forceRefresh: true })
+    expect(refreshed).toBe('figma-a2')
+    expect(capturedRefreshAuthHeader).toBe(expectedBasic)
+  })
 })

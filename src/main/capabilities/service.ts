@@ -262,9 +262,14 @@ function build(cwd: string | null, locale: Locale): Built {
       ...(hostPrivate ? { hostPrivate: true } : {}),
       updatedAt: own?.updatedAt ?? 0
     }
+    const computedAuth = computeCapabilityAuthSummary({ item: baseItem, rawMcp })
     const item: CapabilityItem = {
       ...baseItem,
-      auth: computeCapabilityAuthSummary({ item: baseItem, rawMcp })
+      auth: {
+        ...computedAuth,
+        ...(state.oauthClientName ? { oauthClientName: state.oauthClientName } : {}),
+        ...(state.oauthRedirectUri ? { oauthRedirectUri: state.oauthRedirectUri } : {})
+      }
     }
     ;((state.hidden ?? hostPrivate) ? hidden : items).push(item)
   }
@@ -895,12 +900,44 @@ export async function startCapabilityOAuth(
   const serverUrl = config?.url ?? item.mcp?.url
   if (!serverUrl) throw new CapabilityInputError('invalid-config')
   const summary = item.auth ?? computeCapabilityAuthSummary({ item, rawMcp: config })
+  const savedState = readRegistry().items[id]
+  const hasClientNameOpt = options?.clientName !== undefined
+  const hasRedirectUriOpt = options?.redirectUri !== undefined
+  const resolvedClientName = (hasClientNameOpt ? options?.clientName : savedState?.oauthClientName)?.trim() ?? ''
+  const resolvedRedirectUri = (hasRedirectUriOpt ? options?.redirectUri : savedState?.oauthRedirectUri)?.trim() ?? ''
+
+  if (hasClientNameOpt || hasRedirectUriOpt) {
+    let changed = false
+    updateRegistry((state) => {
+      const entry = (state.items[id] ??= {})
+      if (hasClientNameOpt) {
+        const nextName = resolvedClientName && resolvedClientName !== 'AgentSwitch' ? resolvedClientName : undefined
+        if (entry.oauthClientName !== nextName) {
+          if (nextName) entry.oauthClientName = nextName
+          else delete entry.oauthClientName
+          changed = true
+        }
+      }
+      if (hasRedirectUriOpt) {
+        const nextUri = resolvedRedirectUri || undefined
+        if (entry.oauthRedirectUri !== nextUri) {
+          if (nextUri) entry.oauthRedirectUri = nextUri
+          else delete entry.oauthRedirectUri
+          changed = true
+        }
+      }
+    })
+    if (changed) invalidateCapabilities()
+  }
+
   return capabilityOAuthBroker.startAuth({
     capabilityId: id,
     serverUrl,
     defaultSharedClis: compatibleClisOf(summary),
+    ...(resolvedClientName ? { clientName: resolvedClientName } : {}),
     ...(options?.clientId?.trim() ? { clientId: options.clientId.trim() } : {}),
-    ...(options?.clientSecret?.trim() ? { clientSecret: options.clientSecret.trim() } : {})
+    ...(options?.clientSecret?.trim() ? { clientSecret: options.clientSecret.trim() } : {}),
+    ...(resolvedRedirectUri ? { redirectUri: resolvedRedirectUri } : {})
   })
 }
 

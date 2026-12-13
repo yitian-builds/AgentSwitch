@@ -177,6 +177,10 @@ export function resolveAuthNotice(res: {
   switch (res.code) {
     case 'OAUTH_DCR_UNAVAILABLE':
       return { tone: 'info', message: t('cap.auth.err.dcrUnavailable'), code: res.code, detail }
+    case 'OAUTH_DCR_CLIENT_REJECTED':
+      return { tone: 'info', message: t('cap.auth.err.dcrClientRejected'), code: res.code, detail }
+    case 'OAUTH_DCR_INVALID_REDIRECT':
+      return { tone: 'error', message: t('cap.auth.err.dcrInvalidRedirect'), code: res.code, detail }
     case 'OAUTH_DISCOVERY_FAILED':
       return { tone: 'info', message: t('cap.auth.err.discoveryFailed'), code: res.code, detail }
     case 'OAUTH_TIMEOUT':
@@ -208,6 +212,11 @@ export function shouldAutoSwitchToManual(
     code === 'OAUTH_DISCOVERY_FAILED' ||
     Boolean(supportsManualTokenFallback)
   )
+}
+
+/** Whether an OAuth failure should stay in OAuth mode and expand the Advanced OAuth options section. */
+export function shouldExpandAdvancedOAuth(code?: CapabilityAuthErrorCode): boolean {
+  return code === 'OAUTH_DCR_CLIENT_REJECTED' || code === 'OAUTH_DCR_INVALID_REDIRECT'
 }
 
 /**
@@ -354,7 +363,8 @@ export function CapabilityAuthPanel({
   onAuthSuccess,
   onToast,
   initialMode,
-  initialNotice
+  initialNotice,
+  initialShowCustomClient
 }: {
   item: CapabilityItem
   projectDir: string | null
@@ -365,6 +375,8 @@ export function CapabilityAuthPanel({
   initialMode?: 'oauth' | 'manual'
   /** Optional initial notice override (primarily for deterministic testing). */
   initialNotice?: AuthNotice | null
+  /** Optional initial advanced OAuth section override (primarily for deterministic testing). */
+  initialShowCustomClient?: boolean
 }) {
   const auth = item.auth
   const { uiMode } = useSettings()
@@ -381,10 +393,13 @@ export function CapabilityAuthPanel({
   const [showCustomHeaders, setShowCustomHeaders] = useState(false)
   const [customHeaders, setCustomHeaders] = useState<CustomHeaderRow[]>([])
 
-  // Advanced Custom OAuth Client ID state
-  const [showCustomClient, setShowCustomClient] = useState(false)
+  // Advanced OAuth options state (client_name, redirect_uri, client_id, client_secret)
+  const [showCustomClient, setShowCustomClient] = useState(Boolean(initialShowCustomClient))
+  const [customClientName, setCustomClientName] = useState(auth?.oauthClientName ?? '')
+  const [customRedirectUri, setCustomRedirectUri] = useState(auth?.oauthRedirectUri ?? '')
   const [customClientId, setCustomClientId] = useState('')
   const [customClientSecret, setCustomClientSecret] = useState('')
+  const clientNameInputRef = useRef<HTMLInputElement>(null)
 
   // Generic API Key / Env field values
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({})
@@ -401,7 +416,9 @@ export function CapabilityAuthPanel({
     setShowBearer(false)
     setShowCustomHeaders(false)
     setCustomHeaders([])
-    setShowCustomClient(false)
+    setShowCustomClient(Boolean(initialShowCustomClient))
+    setCustomClientName(auth?.oauthClientName ?? '')
+    setCustomRedirectUri(auth?.oauthRedirectUri ?? '')
     setCustomClientId('')
     setCustomClientSecret('')
     setPermDetail(null)
@@ -416,10 +433,22 @@ export function CapabilityAuthPanel({
   }, [item.id])
 
   useEffect(() => {
-    if (progress?.capabilityId === item.id && shouldAutoSwitchToManual(progress.code, progress.supportsManualTokenFallback)) {
+    if (progress?.capabilityId !== item.id) return
+    if (shouldAutoSwitchToManual(progress.code, progress.supportsManualTokenFallback)) {
       setAuthMode('manual')
       if (progress.stage === 'failed') {
         setAuthNotice((prev) => prev ?? resolveAuthNotice({ code: progress.code, error: progress.message, detail: progress.detail }))
+      }
+      return
+    }
+    if (shouldExpandAdvancedOAuth(progress.code)) {
+      setAuthMode('oauth')
+      setShowCustomClient(true)
+      if (progress.stage === 'failed') {
+        setAuthNotice((prev) => prev ?? resolveAuthNotice({ code: progress.code, error: progress.message, detail: progress.detail }))
+      }
+      if (progress.code === 'OAUTH_DCR_CLIENT_REJECTED') {
+        setTimeout(() => clientNameInputRef.current?.focus(), 0)
       }
     }
   }, [progress, item.id])
@@ -448,10 +477,19 @@ export function CapabilityAuthPanel({
     setAuthNotice(null)
     setShowTechDetail(false)
     try {
-      const options = customClientId.trim()
+      const trimmedName = customClientName.trim()
+      const trimmedRedirect = customRedirectUri.trim()
+      const trimmedClientId = customClientId.trim()
+      const trimmedClientSecret = customClientSecret.trim()
+      const hasOptions = Boolean(
+        trimmedName || trimmedRedirect || trimmedClientId || auth.oauthClientName || auth.oauthRedirectUri
+      )
+      const options = hasOptions
         ? {
-            clientId: customClientId.trim(),
-            ...(customClientSecret.trim() ? { clientSecret: customClientSecret.trim() } : {})
+            ...(trimmedName || auth.oauthClientName ? { clientName: trimmedName } : {}),
+            ...(trimmedRedirect || auth.oauthRedirectUri ? { redirectUri: trimmedRedirect } : {}),
+            ...(trimmedClientId ? { clientId: trimmedClientId } : {}),
+            ...(trimmedClientId && trimmedClientSecret ? { clientSecret: trimmedClientSecret } : {})
           }
         : undefined
       await executeDrawerPrimaryAuth({
@@ -464,8 +502,16 @@ export function CapabilityAuthPanel({
         projectDir,
         run: async () => {
           const res = await startCapabilityOAuth(item.id, projectDir, options)
-          if (!res.ok && shouldAutoSwitchToManual(res.code, res.supportsManualTokenFallback)) {
-            setAuthMode('manual')
+          if (!res.ok) {
+            if (shouldAutoSwitchToManual(res.code, res.supportsManualTokenFallback)) {
+              setAuthMode('manual')
+            } else if (shouldExpandAdvancedOAuth(res.code)) {
+              setAuthMode('oauth')
+              setShowCustomClient(true)
+              if (res.code === 'OAUTH_DCR_CLIENT_REJECTED') {
+                setTimeout(() => clientNameInputRef.current?.focus(), 0)
+              }
+            }
           }
           return {
             ok: res.ok,
@@ -810,7 +856,7 @@ export function CapabilityAuthPanel({
               </div>
             )}
 
-            {/* Collapsible Advanced: Custom OAuth Client ID (skips DCR) */}
+            {/* Collapsible Advanced OAuth Options (client_name, redirect_uri, or custom client_id) */}
             <div className="pt-0.5">
               <button
                 type="button"
@@ -823,7 +869,31 @@ export function CapabilityAuthPanel({
               </button>
               {showCustomClient && (
                 <div className="mt-2.5 space-y-2.5 border-t border-hairline pt-2.5">
-                  <p className="text-[11px] leading-relaxed text-ink-3">{t('cap.auth.customClientHint')}</p>
+                  <label className="block space-y-1">
+                    <span className="block text-[11.5px] font-medium text-ink-2">{t('cap.auth.clientNameLabel')}</span>
+                    <input
+                      ref={clientNameInputRef}
+                      type="text"
+                      data-custom-client-name
+                      className={`${fieldCls} font-mono`}
+                      value={customClientName}
+                      placeholder="AgentSwitch"
+                      onChange={(e) => setCustomClientName(e.target.value)}
+                    />
+                    <p className="text-[11px] leading-relaxed text-ink-3">{t('cap.auth.clientNameHint')}</p>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="block text-[11.5px] font-medium text-ink-2">{t('cap.auth.redirectUriLabel')}</span>
+                    <input
+                      type="text"
+                      data-custom-redirect-uri
+                      className={`${fieldCls} font-mono`}
+                      value={customRedirectUri}
+                      placeholder={t('cap.auth.redirectUriPlaceholder')}
+                      onChange={(e) => setCustomRedirectUri(e.target.value)}
+                    />
+                  </label>
+                  <p className="border-t border-hairline pt-2 text-[11px] leading-relaxed text-ink-3">{t('cap.auth.customClientHint')}</p>
                   <label className="block space-y-1">
                     <span className="block text-[11.5px] font-medium text-ink-2">{t('cap.auth.clientIdLabel')}</span>
                     <input

@@ -29,6 +29,9 @@ export interface ItemState {
    * it. A changed project file no longer matches, so it stays off until approved again.
    */
   trusted?: string
+  /** Non-secret OAuth registration overrides remembered per capability. */
+  oauthClientName?: string
+  oauthRedirectUri?: string
 }
 
 export interface ManagedMcp {
@@ -92,6 +95,8 @@ function sanitize(raw: unknown): RegistryState {
       if (typeof e.hidden === 'boolean') item.hidden = e.hidden
       if (typeof e.syncCrossCli === 'boolean') item.syncCrossCli = e.syncCrossCli
       if (typeof e.trusted === 'string' && e.trusted) item.trusted = e.trusted
+      if (typeof e.oauthClientName === 'string' && e.oauthClientName.trim()) item.oauthClientName = e.oauthClientName.trim().slice(0, 128)
+      if (typeof e.oauthRedirectUri === 'string' && e.oauthRedirectUri.trim()) item.oauthRedirectUri = e.oauthRedirectUri.trim().slice(0, 512)
       if (Object.keys(item).length) state.items[id] = item
     }
   }

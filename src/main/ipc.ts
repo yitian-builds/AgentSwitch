@@ -1669,12 +1669,21 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     }
   })
   ipcMain.handle(IPC.capAuthStartOAuth, (_e, id: unknown, cwd: unknown, rawOptions?: unknown) => {
-    let options: { clientId?: string; clientSecret?: string } | undefined
+    let options: { clientName?: string; clientId?: string; clientSecret?: string; redirectUri?: string } | undefined
     if (rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions)) {
       const o = rawOptions as Record<string, unknown>
+      const clientName = typeof o.clientName === 'string' ? o.clientName.trim().slice(0, 128) : undefined
       const clientId = typeof o.clientId === 'string' ? o.clientId.trim().slice(0, 256) : undefined
       const clientSecret = typeof o.clientSecret === 'string' ? o.clientSecret.trim().slice(0, 512) : undefined
-      if (clientId || clientSecret) options = { ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }
+      const redirectUri = typeof o.redirectUri === 'string' ? o.redirectUri.trim().slice(0, 512) : undefined
+      if (clientName !== undefined || clientId || clientSecret || redirectUri !== undefined) {
+        options = {
+          ...(clientName !== undefined ? { clientName } : {}),
+          ...(clientId ? { clientId } : {}),
+          ...(clientSecret ? { clientSecret } : {}),
+          ...(redirectUri !== undefined ? { redirectUri } : {})
+        }
+      }
     }
     return startCapabilityOAuth(capId(id), cwdArg(cwd), options)
   })

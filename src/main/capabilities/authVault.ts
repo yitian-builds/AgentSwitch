@@ -29,6 +29,7 @@ export interface StoredOAuthCredential {
   tokenEndpoint?: string
   clientId?: string
   clientSecret?: string
+  tokenEndpointAuthMethod?: string
   scopes?: string[]
   expiresAt?: number
 }

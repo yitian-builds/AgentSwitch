@@ -882,4 +882,73 @@ describe('Remote MCP OAuth DCR fallback, dual-mode drawer & Toast placement', ()
     expect(toastPlacementStyle('bottom-right')).toEqual({ inset: 'auto', bottom: 20, right: 20, margin: 0 })
     expect(toastPlacementStyle('top-right')).toEqual({ inset: 'auto', top: 68, right: 20, margin: 0 })
   })
+
+  it('keeps OAuth mode and expands advanced client_name / redirect_uri inputs on DCR 403 or 400 errors', async () => {
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { t } = await import('../state/i18n')
+    const {
+      CapabilityAuthPanel,
+      resolveAuthNotice,
+      shouldAutoSwitchToManual,
+      shouldExpandAdvancedOAuth
+    } = await import('./CapabilityAuthDrawer')
+    const noop = () => undefined
+
+    const rejectedNotice = resolveAuthNotice({
+      code: 'OAUTH_DCR_CLIENT_REJECTED',
+      detail: 'HTTP 403: Forbidden'
+    })
+    expect(rejectedNotice.tone).toBe('info')
+    expect(rejectedNotice.message).toBe(t('cap.auth.err.dcrClientRejected'))
+    expect(rejectedNotice.detail).toBe('HTTP 403: Forbidden')
+
+    const redirectNotice = resolveAuthNotice({
+      code: 'OAUTH_DCR_INVALID_REDIRECT',
+      detail: 'HTTP 400: invalid_redirect_uri'
+    })
+    expect(redirectNotice.tone).toBe('error')
+    expect(redirectNotice.message).toBe(t('cap.auth.err.dcrInvalidRedirect'))
+
+    expect(shouldAutoSwitchToManual('OAUTH_DCR_CLIENT_REJECTED', false)).toBe(false)
+    expect(shouldAutoSwitchToManual('OAUTH_DCR_INVALID_REDIRECT', false)).toBe(false)
+    expect(shouldExpandAdvancedOAuth('OAUTH_DCR_CLIENT_REJECTED')).toBe(true)
+    expect(shouldExpandAdvancedOAuth('OAUTH_DCR_INVALID_REDIRECT')).toBe(true)
+    expect(shouldExpandAdvancedOAuth('OAUTH_DCR_UNAVAILABLE')).toBe(false)
+
+    const strictMcp = makeItem({
+      id: 'mcp:strict-remote',
+      name: 'strict-remote',
+      displayName: 'Strict Remote',
+      kind: 'mcp',
+      enabled: false,
+      mcp: { transport: 'http', url: 'https://strict.mcp.test/mcp', envKeys: [], headerKeys: [] },
+      auth: makeAuth({
+        method: 'oauth',
+        credentialStatus: 'missing',
+        needsAttention: true,
+        oauthClientName: 'AllowedClient',
+        oauthRedirectUri: 'http://localhost:43123/callback'
+      })
+    })
+    const html = renderToStaticMarkup(createElement(CapabilityAuthPanel, {
+      item: strictMcp,
+      projectDir: null,
+      onClose: noop,
+      onToast: noop,
+      initialMode: 'oauth',
+      initialNotice: rejectedNotice,
+      initialShowCustomClient: true
+    }))
+    const sec1 = html.match(/<section[\s\S]*?<\/section>/)?.[0] ?? ''
+    expect(html).toContain('data-auth-panel-mode="oauth"')
+    expect(html).toContain('data-auth-drawer-error')
+    expect(html).toContain(t('cap.auth.err.dcrClientRejected'))
+    expect(html).toContain('data-custom-client-name')
+    expect(html).toContain('value="AllowedClient"')
+    expect(html).toContain('data-custom-redirect-uri')
+    expect(html).toContain('value="http://localhost:43123/callback"')
+    expect(html).not.toContain('backdrop-blur')
+    expect(sec1).not.toMatch(/\stitle="/)
+  })
 })

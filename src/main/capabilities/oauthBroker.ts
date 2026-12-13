@@ -12,15 +12,15 @@ import { capabilityAuthVault, type CapabilityAuthVault } from './authVault'
 /**
  * Unified OAuth 2.1 + PKCE S256 broker for remote HTTP/SSE MCP connectors.
  *
- * - Discovers OAuth metadata via 401 `WWW-Authenticate` `resource_metadata`, RFC 9728
+ * - Discovers OAuth metadata via 401 `WWW-Authenticate` `resource_metadata` & `scope`, RFC 9728
  *   (`/.well-known/oauth-protected-resource`), and RFC 8414 (`/.well-known/oauth-authorization-server`).
  * - Detects endpoints that return HTTP 200 without requiring auth (`AUTH_NOT_REQUIRED`).
- * - Supports RFC 7591 Dynamic Client Registration when no static `client_id` is provided,
- *   and returns structured `OAUTH_DCR_UNAVAILABLE` with discovered endpoints when DCR is unavailable.
- * - Opens the user's default browser once, receives the callback on `127.0.0.1:<ephemeralPort>`,
- *   exchanges the code for tokens, and stores the single credential in `CapabilityAuthVault`.
- * - Provides Single-Flight silent token refresh (`getValidAccessToken`) so concurrent CLI calls
- *   never stampede the refresh endpoint.
+ * - Uses single-segment loopback callback `http://127.0.0.1:<port>/callback` by default (required by
+ *   strict MCP servers such as Figma) with optional `redirectUri` & `clientName` overrides.
+ * - Distinguishes `OAUTH_DCR_CLIENT_REJECTED` (HTTP 403), `OAUTH_DCR_INVALID_REDIRECT` (HTTP 400
+ *   invalid_redirect_uri), and `OAUTH_DCR_UNAVAILABLE` (missing endpoint / 404 / 405 / 501).
+ * - Preserves DCR-issued `client_secret` and `token_endpoint_auth_method` encrypted in `authVault`
+ *   for both initial code exchange and Single-Flight silent refresh.
  */
 
 export interface OAuthDiscoveryMetadata {
@@ -39,8 +39,10 @@ export interface StartOAuthInput {
   capabilityId: string
   serverUrl: string
   defaultSharedClis: ProfileKind[]
+  clientName?: string
   clientId?: string
   clientSecret?: string
+  redirectUri?: string
   scopes?: string[]
   timeoutMs?: number
 }
@@ -76,6 +78,41 @@ function parseWwwAuthenticateResourceMeta(header: string | null): string | null 
   if (!header) return null
   const match = /resource_metadata="([^"]+)"/iu.exec(header)
   return match?.[1] ?? null
+}
+
+/** Parses `scope="..."` from an HTTP `WWW-Authenticate` header if present. */
+function parseWwwAuthenticateScope(header: string | null): string[] | undefined {
+  if (!header) return null as unknown as undefined
+  const match = /(?:^|[\s,])scope="([^"]+)"/iu.exec(header)
+  if (!match?.[1]) return undefined
+  const parts = match[1].trim().split(/\s+/u).filter(Boolean)
+  return parts.length ? parts : undefined
+}
+
+function safeParseJson(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+/** Builds form body + headers for token exchange / refresh, honoring `client_secret_basic` vs form POST. */
+function applyClientAuth(
+  body: URLSearchParams,
+  headers: Record<string, string>,
+  clientId?: string,
+  clientSecret?: string,
+  authMethod?: string
+): void {
+  if (clientId && clientSecret && authMethod === 'client_secret_basic') {
+    const basic = Buffer.from(`${clientId}:${clientSecret}`, 'utf8').toString('base64')
+    headers.Authorization = `Basic ${basic}`
+    return
+  }
+  if (clientId) body.set('client_id', clientId)
+  if (clientSecret) body.set('client_secret', clientSecret)
 }
 
 const CALLBACK_HTML_OK = `<!doctype html><html><head><meta charset="utf-8"><title>AgentSwitch</title>
@@ -123,7 +160,7 @@ export class CapabilityOAuthBroker {
 
   /**
    * Discovers OAuth 2.1 endpoints for a remote MCP server per MCP spec:
-   * 1. Probe MCP endpoint -> read 401 `WWW-Authenticate` `resource_metadata` URL or detect HTTP 200.
+   * 1. Probe MCP endpoint -> read 401 `WWW-Authenticate` `resource_metadata` & `scope` or detect HTTP 200.
    * 2. Fallback to `/.well-known/oauth-protected-resource` (RFC 9728).
    * 3. Resolve issuer -> `/.well-known/oauth-authorization-server` (fallback `/.well-known/openid-configuration`).
    */
@@ -143,16 +180,17 @@ export class CapabilityOAuthBroker {
       try {
         const res = await this.fetcher(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8_000) })
         if (!res.ok) return null
-        const data = await res.json()
-        return data && typeof data === 'object' ? (data as Record<string, unknown>) : null
+        const text = await res.text()
+        return safeParseJson(text)
       } catch {
         return null
       }
     }
 
-    // 1. Probe target MCP endpoint first: read 401 WWW-Authenticate resource_metadata or detect 200 no-auth.
+    // 1. Probe target MCP endpoint first: read 401 WWW-Authenticate resource_metadata + scope or detect 200 no-auth.
     let authServerOrigin = origin
-    let scopes: string[] | undefined
+    let wwwAuthScopes: string[] | undefined
+    let prScopes: string[] | undefined
     let prMeta: Record<string, unknown> | null = null
     let endpointReturnedOk = false
     let probeStatus: number | null = null
@@ -165,7 +203,9 @@ export class CapabilityOAuthBroker {
       })
       probeStatus = probe.status
       if (probe.status === 401) {
-        const metaUrl = parseWwwAuthenticateResourceMeta(probe.headers.get('www-authenticate'))
+        const wwwAuth = probe.headers.get('www-authenticate')
+        wwwAuthScopes = parseWwwAuthenticateScope(wwwAuth)
+        const metaUrl = parseWwwAuthenticateResourceMeta(wwwAuth)
         if (metaUrl) prMeta = await fetchJson(metaUrl)
       } else if (probe.status >= 200 && probe.status < 300) {
         endpointReturnedOk = true
@@ -183,7 +223,8 @@ export class CapabilityOAuthBroker {
         authServerOrigin = prMeta.authorization_servers[0].replace(/\/+$/u, '')
       }
       if (Array.isArray(prMeta.scopes_supported)) {
-        scopes = prMeta.scopes_supported.filter((s): s is string => typeof s === 'string')
+        const parsedScopes = prMeta.scopes_supported.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        if (parsedScopes.length) prScopes = parsedScopes
       }
     }
 
@@ -196,6 +237,7 @@ export class CapabilityOAuthBroker {
       const tokenEndpoint = typeof asMeta.token_endpoint === 'string' ? asMeta.token_endpoint : ''
       if (authorizationEndpoint && tokenEndpoint) {
         const registrationEndpoint = typeof asMeta.registration_endpoint === 'string' ? asMeta.registration_endpoint : undefined
+        const scopes = wwwAuthScopes ?? prScopes
         return { status: 'ok', metadata: { authorizationEndpoint, tokenEndpoint, registrationEndpoint, scopes } }
       }
     }
@@ -269,7 +311,8 @@ export class CapabilityOAuthBroker {
 
     // Fast-fail before binding a loopback port when neither static clientId nor DCR endpoint is available.
     let clientId = input.clientId?.trim() || undefined
-    const clientSecret = input.clientSecret?.trim() || undefined
+    let clientSecret = input.clientSecret?.trim() || undefined
+    let tokenEndpointAuthMethod: string | undefined
     if (!clientId && !meta.registrationEndpoint) {
       const dcrDetail = 'registration_endpoint not advertised by authorization server'
       this.emit({
@@ -293,30 +336,65 @@ export class CapabilityOAuthBroker {
 
     const { verifier, challenge, state } = generatePkce()
 
-    // Start ephemeral loopback callback server on 127.0.0.1:0.
+    // Determine loopback bind host/port & callback path (default single-segment `/callback`).
+    let customRedirect: URL | null = null
+    if (input.redirectUri?.trim()) {
+      try {
+        customRedirect = new URL(input.redirectUri.trim())
+      } catch {
+        const detail = `Invalid custom redirect_uri: ${input.redirectUri.trim()}`
+        this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_DCR_INVALID_REDIRECT', detail, supportsManualTokenFallback: false, discoveredEndpoints })
+        return { ok: false, code: 'OAUTH_DCR_INVALID_REDIRECT', error: 'OAUTH_DCR_INVALID_REDIRECT', detail, supportsManualTokenFallback: false, fallbackHint: 'none', discoveredEndpoints }
+      }
+    }
+
+    const bindHost =
+      customRedirect && (customRedirect.hostname === '127.0.0.1' || customRedirect.hostname === 'localhost')
+        ? '127.0.0.1'
+        : '127.0.0.1'
+    const bindPort =
+      customRedirect && (customRedirect.hostname === '127.0.0.1' || customRedirect.hostname === 'localhost') && customRedirect.port
+        ? Number(customRedirect.port)
+        : 0
+
+    // Start loopback callback server on 127.0.0.1:<port>.
     const server = createServer()
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', () => resolve())
-    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(Number.isInteger(bindPort) && bindPort >= 0 ? bindPort : 0, bindHost, () => resolve())
+      })
+    } catch (error) {
+      try { server.close() } catch { /* ignore */ }
+      const detail = error instanceof Error ? `Failed to bind local OAuth callback port: ${error.message}` : 'Failed to bind local OAuth callback port.'
+      this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+      return { ok: false, code: 'OAUTH_CALLBACK_FAILED', error: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints }
+    }
+
     const addr = server.address()
     if (!addr || typeof addr === 'string') {
       server.close()
       const detail = 'Failed to bind local OAuth callback port.'
-      this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true })
-      return { ok: false, code: 'OAUTH_CALLBACK_FAILED', error: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token' }
+      this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+      return { ok: false, code: 'OAUTH_CALLBACK_FAILED', error: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints }
     }
-    const redirectUri = `http://127.0.0.1:${addr.port}/oauth/callback`
+
+    const callbackPath = customRedirect?.pathname && customRedirect.pathname !== '/' ? customRedirect.pathname : '/callback'
+    const redirectUri = customRedirect
+      ? customRedirect.port || (customRedirect.hostname !== '127.0.0.1' && customRedirect.hostname !== 'localhost')
+        ? customRedirect.toString()
+        : `http://${customRedirect.hostname}:${addr.port}${callbackPath}`
+      : `http://127.0.0.1:${addr.port}/callback`
 
     // Dynamic client registration (RFC 7591) when no static client_id is provided.
-    let dcrDetail = 'registration_endpoint not advertised by authorization server'
     if (!clientId && meta.registrationEndpoint) {
+      const clientName = input.clientName?.trim() || 'AgentSwitch'
       try {
         const regRes = await this.fetcher(meta.registrationEndpoint, {
           method: 'POST',
           headers: { 'content-type': 'application/json', accept: 'application/json' },
           body: JSON.stringify({
-            client_name: 'AgentSwitch',
+            client_name: clientName,
             redirect_uris: [redirectUri],
             grant_types: ['authorization_code', 'refresh_token'],
             response_types: ['code'],
@@ -324,36 +402,102 @@ export class CapabilityOAuthBroker {
           }),
           signal: AbortSignal.timeout(10_000)
         })
-        if (regRes.ok) {
-          const regJson = (await regRes.json()) as Record<string, unknown>
-          if (typeof regJson.client_id === 'string' && regJson.client_id) clientId = regJson.client_id
-          else dcrDetail = `DCR response from ${meta.registrationEndpoint} missing client_id`
+        const rawText = await regRes.text()
+        const regJson = safeParseJson(rawText)
+
+        if (!regRes.ok) {
+          server.close()
+          const snippet = rawText.trim().slice(0, 300)
+          const detail = `HTTP ${regRes.status} from ${meta.registrationEndpoint}${snippet ? `: ${snippet}` : ''}`
+
+          if (regRes.status === 403) {
+            this.emit({
+              capabilityId: input.capabilityId,
+              stage: 'failed',
+              code: 'OAUTH_DCR_CLIENT_REJECTED',
+              detail,
+              supportsManualTokenFallback: false,
+              discoveredEndpoints
+            })
+            return {
+              ok: false,
+              code: 'OAUTH_DCR_CLIENT_REJECTED',
+              error: 'OAUTH_DCR_CLIENT_REJECTED',
+              detail,
+              supportsManualTokenFallback: false,
+              fallbackHint: 'custom-client-id',
+              discoveredEndpoints
+            }
+          }
+
+          const errCode = typeof regJson?.error === 'string' ? regJson.error : ''
+          if (regRes.status === 400 && (/invalid_redirect_uri/iu.test(errCode) || /invalid_redirect_uri/iu.test(rawText))) {
+            this.emit({
+              capabilityId: input.capabilityId,
+              stage: 'failed',
+              code: 'OAUTH_DCR_INVALID_REDIRECT',
+              detail,
+              supportsManualTokenFallback: false,
+              discoveredEndpoints
+            })
+            return {
+              ok: false,
+              code: 'OAUTH_DCR_INVALID_REDIRECT',
+              error: 'OAUTH_DCR_INVALID_REDIRECT',
+              detail,
+              supportsManualTokenFallback: false,
+              fallbackHint: 'none',
+              discoveredEndpoints
+            }
+          }
+
+          // 404 / 405 / 501 or other DCR unavailability -> manual token fallback.
+          this.emit({
+            capabilityId: input.capabilityId,
+            stage: 'failed',
+            code: 'OAUTH_DCR_UNAVAILABLE',
+            detail,
+            supportsManualTokenFallback: true,
+            discoveredEndpoints
+          })
+          return {
+            ok: false,
+            code: 'OAUTH_DCR_UNAVAILABLE',
+            error: 'OAUTH_DCR_UNAVAILABLE',
+            detail,
+            supportsManualTokenFallback: true,
+            fallbackHint: 'manual-token',
+            discoveredEndpoints
+          }
+        }
+
+        if (typeof regJson?.client_id === 'string' && regJson.client_id) {
+          clientId = regJson.client_id
+          if (typeof regJson.client_secret === 'string' && regJson.client_secret) {
+            clientSecret = regJson.client_secret
+          }
+          if (typeof regJson.token_endpoint_auth_method === 'string' && regJson.token_endpoint_auth_method) {
+            tokenEndpointAuthMethod = regJson.token_endpoint_auth_method
+          }
         } else {
-          dcrDetail = `DCR rejected by ${meta.registrationEndpoint} (HTTP ${regRes.status})`
+          server.close()
+          const detail = `DCR response from ${meta.registrationEndpoint} missing client_id`
+          this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+          return { ok: false, code: 'OAUTH_DCR_UNAVAILABLE', error: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints }
         }
       } catch (error) {
-        dcrDetail = error instanceof Error ? `DCR request failed: ${error.message}` : 'DCR request failed'
+        server.close()
+        const detail = error instanceof Error ? `DCR request failed: ${error.message}` : 'DCR request failed'
+        this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+        return { ok: false, code: 'OAUTH_DCR_UNAVAILABLE', error: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints }
       }
     }
+
     if (!clientId) {
       server.close()
-      this.emit({
-        capabilityId: input.capabilityId,
-        stage: 'failed',
-        code: 'OAUTH_DCR_UNAVAILABLE',
-        detail: dcrDetail,
-        supportsManualTokenFallback: true,
-        discoveredEndpoints
-      })
-      return {
-        ok: false,
-        code: 'OAUTH_DCR_UNAVAILABLE',
-        error: 'OAUTH_DCR_UNAVAILABLE',
-        detail: dcrDetail,
-        supportsManualTokenFallback: true,
-        fallbackHint: 'manual-token',
-        discoveredEndpoints
-      }
+      const detail = 'registration_endpoint not advertised by authorization server'
+      this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+      return { ok: false, code: 'OAUTH_DCR_UNAVAILABLE', error: 'OAUTH_DCR_UNAVAILABLE', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints }
     }
 
     const authUrl = new URL(meta.authorizationEndpoint)
@@ -400,7 +544,7 @@ export class CapabilityOAuthBroker {
 
       server.on('request', (req, res) => {
         const reqUrl = new URL(req.url ?? '/', redirectUri)
-        if (reqUrl.pathname !== '/oauth/callback') {
+        if (reqUrl.pathname !== callbackPath && reqUrl.pathname !== '/callback') {
           res.writeHead(404)
           res.end('Not Found')
           return
@@ -432,38 +576,47 @@ export class CapabilityOAuthBroker {
           grant_type: 'authorization_code',
           code,
           redirect_uri: redirectUri,
-          client_id: clientId!,
-          code_verifier: verifier,
-          ...(clientSecret ? { client_secret: clientSecret } : {})
+          code_verifier: verifier
         })
+        const tokenHeaders: Record<string, string> = {
+          'content-type': 'application/x-www-form-urlencoded',
+          accept: 'application/json'
+        }
+        applyClientAuth(body, tokenHeaders, clientId!, clientSecret, tokenEndpointAuthMethod)
+
         void this.fetcher(meta.tokenEndpoint, {
           method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+          headers: tokenHeaders,
           body: body.toString(),
           signal: AbortSignal.timeout(12_000)
         })
           .then(async (tokenRes) => {
-            if (!tokenRes.ok) throw new Error(`Token exchange failed (HTTP ${tokenRes.status})`)
-            const tokenJson = (await tokenRes.json()) as Record<string, unknown>
-            const accessToken = typeof tokenJson.access_token === 'string' ? tokenJson.access_token : ''
+            const rawTokenText = await tokenRes.text()
+            if (!tokenRes.ok) {
+              const snippet = rawTokenText.trim().slice(0, 200)
+              throw new Error(`Token exchange failed (HTTP ${tokenRes.status}${snippet ? `: ${snippet}` : ''})`)
+            }
+            const tokenJson = safeParseJson(rawTokenText)
+            const accessToken = typeof tokenJson?.access_token === 'string' ? tokenJson.access_token : ''
             if (!accessToken) throw new Error('Token response missing access_token')
-            const refreshToken = typeof tokenJson.refresh_token === 'string' ? tokenJson.refresh_token : undefined
-            const expiresIn = typeof tokenJson.expires_in === 'number' ? tokenJson.expires_in : undefined
+            const refreshToken = typeof tokenJson?.refresh_token === 'string' ? tokenJson.refresh_token : undefined
+            const expiresIn = typeof tokenJson?.expires_in === 'number' ? tokenJson.expires_in : undefined
             const expiresAt = expiresIn ? Date.now() + expiresIn * 1000 : undefined
             const accountLabel =
-              typeof tokenJson.email === 'string' ? tokenJson.email
-              : typeof tokenJson.account === 'string' ? tokenJson.account
-              : typeof tokenJson.workspace === 'string' ? tokenJson.workspace
+              typeof tokenJson?.email === 'string' ? tokenJson.email
+              : typeof tokenJson?.account === 'string' ? tokenJson.account
+              : typeof tokenJson?.workspace === 'string' ? tokenJson.workspace
               : undefined
             this.vault.saveOAuth(
               input.capabilityId,
               {
                 accessToken,
                 refreshToken,
-                tokenType: typeof tokenJson.token_type === 'string' ? tokenJson.token_type : 'Bearer',
+                tokenType: typeof tokenJson?.token_type === 'string' ? tokenJson.token_type : 'Bearer',
                 tokenEndpoint: meta.tokenEndpoint,
                 clientId: clientId!,
                 ...(clientSecret ? { clientSecret } : {}),
+                ...(tokenEndpointAuthMethod ? { tokenEndpointAuthMethod } : {}),
                 scopes,
                 expiresAt
               },
@@ -511,10 +664,16 @@ export class CapabilityOAuthBroker {
     const existing = this.refreshInFlight.get(capabilityId)
     if (existing) return existing
 
-    const promise = this.performRefresh(capabilityId, oauth.tokenEndpoint, oauth.refreshToken, oauth.clientId, oauth.clientSecret)
-      .finally(() => {
-        this.refreshInFlight.delete(capabilityId)
-      })
+    const promise = this.performRefresh(
+      capabilityId,
+      oauth.tokenEndpoint,
+      oauth.refreshToken,
+      oauth.clientId,
+      oauth.clientSecret,
+      oauth.tokenEndpointAuthMethod
+    ).finally(() => {
+      this.refreshInFlight.delete(capabilityId)
+    })
     this.refreshInFlight.set(capabilityId, promise)
     return promise
   }
@@ -524,18 +683,23 @@ export class CapabilityOAuthBroker {
     tokenEndpoint: string,
     refreshToken: string,
     clientId?: string,
-    clientSecret?: string
+    clientSecret?: string,
+    authMethod?: string
   ): Promise<string | null> {
     try {
       const body = new URLSearchParams({
         grant_type: 'refresh_token',
-        refresh_token: refreshToken,
-        ...(clientId ? { client_id: clientId } : {}),
-        ...(clientSecret ? { client_secret: clientSecret } : {})
+        refresh_token: refreshToken
       })
+      const headers: Record<string, string> = {
+        'content-type': 'application/x-www-form-urlencoded',
+        accept: 'application/json'
+      }
+      applyClientAuth(body, headers, clientId, clientSecret, authMethod)
+
       const res = await this.fetcher(tokenEndpoint, {
         method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+        headers,
         body: body.toString(),
         signal: AbortSignal.timeout(12_000)
       })
@@ -543,14 +707,15 @@ export class CapabilityOAuthBroker {
         this.vault.markExpired(capabilityId)
         return null
       }
-      const json = (await res.json()) as Record<string, unknown>
-      const accessToken = typeof json.access_token === 'string' ? json.access_token : ''
+      const rawText = await res.text()
+      const json = safeParseJson(rawText)
+      const accessToken = typeof json?.access_token === 'string' ? json.access_token : ''
       if (!accessToken) {
         this.vault.markExpired(capabilityId)
         return null
       }
-      const nextRefresh = typeof json.refresh_token === 'string' ? json.refresh_token : refreshToken
-      const expiresIn = typeof json.expires_in === 'number' ? json.expires_in : undefined
+      const nextRefresh = typeof json?.refresh_token === 'string' ? json.refresh_token : refreshToken
+      const expiresIn = typeof json?.expires_in === 'number' ? json.expires_in : undefined
       const expiresAt = expiresIn ? Date.now() + expiresIn * 1000 : undefined
       this.vault.updateOAuthTokens(capabilityId, {
         accessToken,
