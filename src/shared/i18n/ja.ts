@@ -2629,5 +2629,21 @@ export const ja: Dict = {
   'cap.auth.toastShareOn': '{cli} への共有を有効にしました',
   'cap.auth.toastShareOff': '{cli} への共有を一時停止しました',
   'cap.auth.toastRevoked': 'この機能の認証を取り消しました',
-  'cap.composer.unsupportedDriver': '現在のモデルでは非対応'
+  'cap.composer.unsupportedDriver': '現在のモデルでは非対応',
+  'cap.matrix.freeAll': '対応モデル（認証不要）',
+  'cap.matrix.freePartial': '{n}/{total} モデルのみ対応（認証不要）',
+  'cap.matrix.pendingShare': '一度認証すると、対応する {n} モデルへ自動共有されます',
+  'cap.matrix.authorizedShare': '認証共有状態（{m}/{n} 対応モデルへ共有中）',
+  'cap.matrix.expiredShare': '認証の期限が切れました。再認証すると以下のモデルが復旧します',
+  'cap.matrix.pausedPill': '{cli} 停止',
+  'cap.auth.badge.oauth': 'ログイン認証',
+  'cap.auth.badge.apiKey': 'キー入力が必要',
+  'cap.auth.badge.scriptTrust': 'スクリプト信頼',
+  'cap.auth.badge.systemPermission': 'システム権限',
+  'cap.auth.badge.expired': '認証期限切れ',
+  'cap.auth.badge.authorized': '認証済み',
+  'cap.auth.switchPendingHint': '有効化済み（認証完了後に反映）',
+  'cap.auth.ctaAuthorize': '認証する',
+  'cap.auth.ctaManageShareShort': '共有管理',
+  'cap.auth.scriptFiles': '検出されたローカルスクリプト'
 }

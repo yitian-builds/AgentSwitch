@@ -284,14 +284,20 @@ export function BrandMark({ size = 32 }: { size?: number }) {
  * mini switch (28×16, 12px knob) for dense lists; `md` (34×20, 16px knob) for detail forms.
  * The click never bubbles, so a switch inside a clickable card only toggles.
  */
-export function Switch({ on, onChange, label, size = 'md', disabled = false }: {
+export function Switch({ on, onChange, label, size = 'md', disabled = false, tone = 'default' }: {
   on: boolean
   onChange: (value: boolean) => void
   label: string
   size?: 'sm' | 'md'
   disabled?: boolean
+  tone?: 'default' | 'warn'
 }) {
   const sm = size === 'sm'
+  const trackCls = on
+    ? tone === 'warn'
+      ? 'bg-amber-500/85 dark:bg-amber-500/75'
+      : 'bg-(--as-switch-on)'
+    : 'bg-(--as-switch-off)'
   return (
     <button
       type="button"
@@ -301,6 +307,7 @@ export function Switch({ on, onChange, label, size = 'md', disabled = false }: {
       title={label}
       disabled={disabled}
       data-switch={size}
+      data-switch-tone={tone}
       onMouseDown={(event) => event.preventDefault()}
       onClick={(event) => {
         event.stopPropagation()
@@ -309,7 +316,7 @@ export function Switch({ on, onChange, label, size = 'md', disabled = false }: {
       onKeyDown={(event) => event.stopPropagation()}
       className={`relative shrink-0 rounded-full transition-colors duration-[var(--motion-fast)] ease-[var(--ease-desktop)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-50 motion-reduce:transition-none ${
         sm ? 'h-4 w-7' : 'h-5 w-[34px]'
-      } ${on ? 'bg-(--as-switch-on)' : 'bg-(--as-switch-off)'}`}
+      } ${trackCls}`}
     >
       <span
         aria-hidden

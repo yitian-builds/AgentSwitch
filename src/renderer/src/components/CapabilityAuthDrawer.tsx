@@ -472,6 +472,18 @@ export function CapabilityAuthDrawer({
                 <p className="text-[12px] leading-relaxed text-ink-2">
                   {t(isExpired ? 'cap.auth.scriptChanged' : 'cap.auth.scriptIntro')}
                 </p>
+                {auth.scriptPaths && auth.scriptPaths.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-medium text-ink-3">{t('cap.auth.scriptFiles')}</div>
+                    <ul className="space-y-1 rounded-md border border-hairline bg-surface p-2">
+                      {auth.scriptPaths.map((p) => (
+                        <li key={p} className="font-mono text-[11px] leading-[1.45] break-all text-ink-2 select-text">
+                          {p}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {auth.scriptSha256 && (
                   <div className="rounded-md border border-hairline bg-surface px-2.5 py-1.5 font-mono text-[11px] text-ink-2 tabular-nums">
                     SHA-256: {auth.scriptSha256.slice(0, 24)}…

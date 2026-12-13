@@ -2651,5 +2651,21 @@ export const zhTW: Dict = {
   'cap.auth.toastShareOn': '已開啟對 {cli} 的授權共享',
   'cap.auth.toastShareOff': '已暫停對 {cli} 的授權共享',
   'cap.auth.toastRevoked': '已撤銷該能力的授權憑證',
-  'cap.composer.unsupportedDriver': '目前模型不支援'
+  'cap.composer.unsupportedDriver': '目前模型不支援',
+  'cap.matrix.freeAll': '支援模型（免授權）',
+  'cap.matrix.freePartial': '僅支援 {n}/{total} 個模型（免授權）',
+  'cap.matrix.pendingShare': '授權一次後，將自動共享給以下 {n} 個支援模型',
+  'cap.matrix.authorizedShare': '授權共享狀態（已共享 {m}/{n} 個支援模型）',
+  'cap.matrix.expiredShare': '授權已過期，重新授權一次即可恢復以下模型',
+  'cap.matrix.pausedPill': '{cli} 已停',
+  'cap.auth.badge.oauth': '需登入授權',
+  'cap.auth.badge.apiKey': '需填寫金鑰',
+  'cap.auth.badge.scriptTrust': '需信任腳本',
+  'cap.auth.badge.systemPermission': '需系統權限',
+  'cap.auth.badge.expired': '授權已過期',
+  'cap.auth.badge.authorized': '已授權',
+  'cap.auth.switchPendingHint': '已啟用，完成授權後生效',
+  'cap.auth.ctaAuthorize': '去授權',
+  'cap.auth.ctaManageShareShort': '共享管理',
+  'cap.auth.scriptFiles': '偵測到的本機腳本'
 }

@@ -2629,5 +2629,21 @@ export const en: Dict = {
   'cap.auth.toastShareOn': 'Enabled sharing for {cli}',
   'cap.auth.toastShareOff': 'Paused sharing for {cli}',
   'cap.auth.toastRevoked': 'Authorization revoked',
-  'cap.composer.unsupportedDriver': 'Unsupported by current model'
+  'cap.composer.unsupportedDriver': 'Unsupported by current model',
+  'cap.matrix.freeAll': 'Supported models (no auth required)',
+  'cap.matrix.freePartial': 'Supports {n}/{total} models (no auth required)',
+  'cap.matrix.pendingShare': 'Authorize once to auto-share with these {n} supported models',
+  'cap.matrix.authorizedShare': 'Shared auth ({m}/{n} supported models active)',
+  'cap.matrix.expiredShare': 'Authorization expired — re-authorize once to restore models',
+  'cap.matrix.pausedPill': '{cli} paused',
+  'cap.auth.badge.oauth': 'Sign-in needed',
+  'cap.auth.badge.apiKey': 'API key needed',
+  'cap.auth.badge.scriptTrust': 'Trust scripts',
+  'cap.auth.badge.systemPermission': 'System access',
+  'cap.auth.badge.expired': 'Auth expired',
+  'cap.auth.badge.authorized': 'Authorized',
+  'cap.auth.switchPendingHint': 'Enabled — takes effect after authorization',
+  'cap.auth.ctaAuthorize': 'Authorize',
+  'cap.auth.ctaManageShareShort': 'Sharing',
+  'cap.auth.scriptFiles': 'Detected local scripts'
 }

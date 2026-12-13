@@ -2653,5 +2653,21 @@ export const zhCN = {
   'cap.auth.toastShareOn': '已开启对 {cli} 的授权共享',
   'cap.auth.toastShareOff': '已暂停对 {cli} 的授权共享',
   'cap.auth.toastRevoked': '已撤销该能力的授权凭证',
-  'cap.composer.unsupportedDriver': '当前模型不支持'
+  'cap.composer.unsupportedDriver': '当前模型不支持',
+  'cap.matrix.freeAll': '支持模型（免授权）',
+  'cap.matrix.freePartial': '仅支持 {n}/{total} 个模型（免授权）',
+  'cap.matrix.pendingShare': '授权一次后，将自动共享给以下 {n} 个支持模型',
+  'cap.matrix.authorizedShare': '授权共享状态（已共享 {m}/{n} 个支持模型）',
+  'cap.matrix.expiredShare': '授权已过期，重新授权一次即可恢复以下模型',
+  'cap.matrix.pausedPill': '{cli} 已停',
+  'cap.auth.badge.oauth': '需登录授权',
+  'cap.auth.badge.apiKey': '需填写密钥',
+  'cap.auth.badge.scriptTrust': '需信任脚本',
+  'cap.auth.badge.systemPermission': '需系统权限',
+  'cap.auth.badge.expired': '授权已过期',
+  'cap.auth.badge.authorized': '已授权',
+  'cap.auth.switchPendingHint': '已启用，完成授权后生效',
+  'cap.auth.ctaAuthorize': '去授权',
+  'cap.auth.ctaManageShareShort': '共享管理',
+  'cap.auth.scriptFiles': '检测到的本地脚本'
 } as const

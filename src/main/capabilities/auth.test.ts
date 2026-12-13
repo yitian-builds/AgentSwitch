@@ -288,4 +288,59 @@ describe('computeCapabilityAuthSummary', () => {
     writeFileSync(scriptPath, 'echo changed\n', 'utf8')
     expect(computeCapabilityAuthSummary({ item, vault }).credentialStatus).toBe('expired')
   })
+
+  it('ignores non-executable helper/template TS/JS files in skill scripts/ but flags real runnable scripts', async () => {
+    const { mkdirSync } = await import('node:fs')
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+
+    // Skill A: only static .d.ts, template .ts, and example .js in scripts/ -> should NOT trigger script-trust
+    const skillADir = join(dir, 'skill-static')
+    mkdirSync(join(skillADir, 'scripts'), { recursive: true })
+    const skillAMd = join(skillADir, 'SKILL.md')
+    writeFileSync(skillAMd, '# Static Skill\nPure prompt guidance without running local scripts.\n', 'utf8')
+    writeFileSync(join(skillADir, 'scripts', 'types.d.ts'), 'export interface Demo { id: string }\n', 'utf8')
+    writeFileSync(join(skillADir, 'scripts', 'template.ts'), 'export const demo = 1\n', 'utf8')
+    writeFileSync(join(skillADir, 'scripts', 'helper.example.js'), 'console.log("example")\n', 'utf8')
+
+    const summaryA = computeCapabilityAuthSummary({
+      item: {
+        id: 'skill:static',
+        kind: 'skill',
+        name: 'skill-static',
+        origin: 'local-discovered',
+        sourcePath: skillAMd,
+        sources: []
+      },
+      vault
+    })
+    expect(summaryA.required).toBe(false)
+    expect(summaryA.method).toBe('none')
+
+    // Skill B: contains a real .sh script and a SKILL.md-referenced .mjs runner -> MUST trigger script-trust and expose scriptPaths
+    const skillBDir = join(dir, 'skill-runner')
+    mkdirSync(join(skillBDir, 'scripts'), { recursive: true })
+    const skillBMd = join(skillBDir, 'SKILL.md')
+    const shPath = join(skillBDir, 'scripts', 'deploy.sh')
+    const mjsPath = join(skillBDir, 'scripts', 'build.mjs')
+    writeFileSync(skillBMd, '# Runner Skill\nRun `node scripts/build.mjs` when needed.\n', 'utf8')
+    writeFileSync(shPath, '#!/usr/bin/env bash\necho ok\n', 'utf8')
+    writeFileSync(mjsPath, 'console.log("build")\n', 'utf8')
+
+    const summaryB = computeCapabilityAuthSummary({
+      item: {
+        id: 'skill:runner',
+        kind: 'skill',
+        name: 'skill-runner',
+        origin: 'local-discovered',
+        sourcePath: skillBMd,
+        sources: []
+      },
+      vault
+    })
+    expect(summaryB.required).toBe(true)
+    expect(summaryB.method).toBe('script-trust')
+    expect(summaryB.credentialStatus).toBe('missing')
+    expect(summaryB.scriptPaths).toEqual([mjsPath, shPath].sort())
+  })
 })

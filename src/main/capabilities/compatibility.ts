@@ -107,14 +107,48 @@ export function computeScriptFingerprint(paths: string[], fallbackText = ''): { 
   return { sha256: hash.digest('hex'), preview }
 }
 
+const ALWAYS_SCRIPT_EXTENSIONS = new Set(['.sh', '.bash', '.zsh', '.py'])
+const JS_TS_SCRIPT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts'])
+const IGNORED_SCRIPT_FILE_RE = /(?:^|\.)(?:test|spec|example|sample|template|mock|fixture)\./iu
+
+/** Checks whether a JS/TS file in a skill's `scripts/` directory is actually an executable script. */
+function isRunnableJsTsScript(filePath: string, fileName: string, skillDocText: string): boolean {
+  if (fileName.endsWith('.d.ts') || IGNORED_SCRIPT_FILE_RE.test(fileName)) return false
+  try {
+    const st = statSync(filePath)
+    if (!st.isFile()) return false
+    if ((st.mode & 0o111) !== 0) return true
+    const head = readFileSync(filePath, 'utf8').slice(0, 128)
+    if (head.startsWith('#!')) return true
+    if (skillDocText && skillDocText.includes(fileName)) return true
+  } catch {
+    return false
+  }
+  return false
+}
+
 /** Finds executable scripts bundled inside a skill's `scripts/` directory (if any). */
 function findSkillScripts(sourcePath: string | undefined): string[] {
   if (!sourcePath) return []
   const scriptsDir = join(dirname(sourcePath), 'scripts')
   try {
     if (!existsSync(scriptsDir) || !statSync(scriptsDir).isDirectory()) return []
+    let skillDocText = ''
+    try {
+      if (existsSync(sourcePath) && statSync(sourcePath).isFile()) {
+        skillDocText = readFileSync(sourcePath, 'utf8')
+      }
+    } catch {
+      skillDocText = ''
+    }
     return readdirSync(scriptsDir)
-      .filter((name) => SCRIPT_EXTENSIONS.has(extname(name).toLowerCase()))
+      .filter((name) => {
+        if (name.startsWith('.') || IGNORED_SCRIPT_FILE_RE.test(name)) return false
+        const ext = extname(name).toLowerCase()
+        if (ALWAYS_SCRIPT_EXTENSIONS.has(ext)) return true
+        if (JS_TS_SCRIPT_EXTENSIONS.has(ext)) return isRunnableJsTsScript(join(scriptsDir, name), name, skillDocText)
+        return false
+      })
       .map((name) => join(scriptsDir, name))
       .filter((p) => {
         try { return statSync(p).isFile() } catch { return false }

@@ -59,6 +59,7 @@ const CATEGORY_LABEL: Record<StoreCategory, MsgKey> = {
 
 const ghostBtn = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] whitespace-nowrap text-ink-2 transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-50'
 const primaryBtn = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-(--as-primary-btn-bg) px-2.5 text-[12px] font-medium whitespace-nowrap text-(--as-primary-btn-fg) transition-opacity duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:opacity-90 disabled:opacity-50'
+const amberAuthBtn = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/12 px-2.5 text-[12px] font-medium whitespace-nowrap text-amber-800 transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:bg-amber-500/20 disabled:opacity-50 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25'
 const fieldCls = 'h-8 w-full min-w-0 rounded-md border border-hairline bg-surface px-2.5 text-[12.5px] text-ink outline-none placeholder:text-ink-3 focus:border-accent'
 
 export const isProjectItem = (item: CapabilityItem): boolean => item.origin === 'project' || item.sources.some((s) => s.scope === 'project')
@@ -130,15 +131,17 @@ function KindBadge({ kind }: { kind: CapabilityKind }) {
   )
 }
 
-function Tag({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'accent' | 'warn' | 'danger' }) {
+function Tag({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'accent' | 'ok' | 'warn' | 'danger' }) {
   const cls =
     tone === 'accent'
       ? 'bg-accent/10 text-accent'
-      : tone === 'warn'
-        ? 'bg-amber-500/12 text-amber-700 dark:text-amber-400'
-        : tone === 'danger'
-          ? 'bg-red-500/12 text-red-700 dark:text-red-400'
-          : 'bg-fill text-ink-2'
+      : tone === 'ok'
+        ? 'border border-emerald-600/20 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/14 dark:text-emerald-300'
+        : tone === 'warn'
+          ? 'bg-amber-500/12 text-amber-800 dark:text-amber-300'
+          : tone === 'danger'
+            ? 'bg-red-500/12 text-red-700 dark:text-red-400'
+            : 'bg-fill text-ink-2'
   return (
     <span className={`inline-flex max-w-[180px] shrink-0 items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap ${cls}`}>
       {children}
@@ -262,7 +265,20 @@ function ModelFilterDropdown({
   )
 }
 
-/** Card Section 3: Shared Auth × CLI Compatibility Matrix strip. */
+function authBadgeOf(auth: CapabilityItem['auth']): { tone: 'ok' | 'warn' | 'danger'; label: string } | null {
+  if (!auth?.required) return null
+  if (auth.credentialStatus === 'authorized') return { tone: 'ok', label: t('cap.auth.badge.authorized') }
+  if (auth.credentialStatus === 'expired') return { tone: 'danger', label: t('cap.auth.badge.expired') }
+  switch (auth.method) {
+    case 'oauth': return { tone: 'warn', label: t('cap.auth.badge.oauth') }
+    case 'api-key': return { tone: 'warn', label: t('cap.auth.badge.apiKey') }
+    case 'script-trust': return { tone: 'warn', label: t('cap.auth.badge.scriptTrust') }
+    case 'system-permission': return { tone: 'warn', label: t('cap.auth.badge.systemPermission') }
+    default: return { tone: 'warn', label: t('cap.auth.badgePending') }
+  }
+}
+
+/** Card Section 3: Explicit 2-row all-5-CLI compatibility & shared-auth matrix (no dot-only or +N collapse). */
 function CliMatrixStrip({
   item,
   projectDir,
@@ -276,35 +292,9 @@ function CliMatrixStrip({
 }) {
   const auth = item.auth
   if (!auth) return null
-  const unsupported = auth.cliMatrix.filter((e) => e.support === 'unsupported')
-  const supported = auth.cliMatrix.filter((e) => e.support !== 'unsupported')
-
-  const unsupportedTooltip = unsupported.length > 0 && (
-    <SolidPortalTooltip
-      trigger={
-        <span
-          data-unsupported-pill
-          className="inline-flex h-5 cursor-help items-center rounded px-1.5 text-[10.5px] leading-none whitespace-nowrap text-ink-3 hover:bg-(--as-hover-bg) hover:text-ink-2 tabular-nums"
-        >
-          {t('cap.matrix.unsupportedCount', { n: unsupported.length })}
-        </span>
-      }
-      content={
-        <div className="space-y-1.5">
-          <div className="text-[11px] font-semibold text-ink">{t('cap.matrix.unsupportedTitle')}</div>
-          {unsupported.map((entry) => (
-            <div key={entry.kind} className="flex items-start gap-1.5 text-[11px]">
-              <span aria-hidden className="mt-1.5 size-[5px] shrink-0 rounded-full bg-ink-3/60" />
-              <div className="min-w-0">
-                <span className="font-medium text-ink">{CLI_SEMANTIC[entry.kind].label}</span>
-                {entry.unsupportedReason && <span className="text-ink-3"> · {entry.unsupportedReason}</span>}
-              </div>
-            </div>
-          ))}
-        </div>
-      }
-    />
-  )
+  const byKind = new Map(auth.cliMatrix.map((entry) => [entry.kind, entry]))
+  const total = CAPABILITY_CLI_ORDER.length
+  const unsupportedCount = auth.cliMatrix.filter((e) => e.support === 'unsupported').length
 
   const resumeCli = async (kind: ProfileKind) => {
     const currentShared = auth.cliMatrix.filter((e) => e.shareState === 'shared').map((e) => e.kind)
@@ -317,113 +307,140 @@ function CliMatrixStrip({
     }
   }
 
-  // Case A: Capability does NOT require authorization
-  if (!auth.required) {
-    if (unsupported.length === 0) {
-      return (
-        <div data-cli-matrix className="flex min-h-[22px] flex-wrap items-center gap-1.5 text-[11px] text-ink-3">
-          <span className="inline-flex items-center gap-1">
-            {CAPABILITY_CLI_ORDER.map((cli) => (
-              <span key={cli} aria-hidden className="size-[5px] rounded-full" style={{ backgroundColor: CLI_SEMANTIC[cli].color }} />
-            ))}
-          </span>
-          <span>{t('cap.matrix.allSupported')}</span>
-        </div>
-      )
-    }
-    return (
-      <div data-cli-matrix className="flex min-h-[22px] flex-wrap items-center gap-1 text-[11px] text-ink-2">
-        <span className="text-ink-3">{t('cap.matrix.onlySupported')}</span>
-        {supported.map((entry) => (
-          <span key={entry.kind} className="inline-flex h-5 items-center gap-1 rounded bg-fill px-1.5 text-[10.5px] leading-none whitespace-nowrap text-ink-2">
-            <span aria-hidden className="size-[5px] rounded-full" style={{ backgroundColor: CLI_SEMANTIC[entry.kind].color }} />
-            {CLI_SEMANTIC[entry.kind].label}
-          </span>
-        ))}
-        {unsupportedTooltip}
-      </div>
-    )
-  }
+  const statusLine = !auth.required
+    ? unsupportedCount === 0
+      ? t('cap.matrix.freeAll')
+      : t('cap.matrix.freePartial', { n: auth.supportedCount, total })
+    : auth.credentialStatus === 'expired'
+      ? t('cap.matrix.expiredShare')
+      : auth.credentialStatus === 'authorized'
+        ? t('cap.matrix.authorizedShare', { m: auth.sharedCount, n: auth.supportedCount })
+        : t('cap.matrix.pendingShare', { n: auth.supportedCount })
 
-  // Case B: Capability requires authorization — expired
-  if (auth.credentialStatus === 'expired') {
-    return (
-      <div data-cli-matrix className="flex min-h-[22px] flex-wrap items-center gap-1 text-[11px]">
-        <button
-          type="button"
-          onClick={(e) => { e.stopPropagation(); onOpenAuth() }}
-          className="inline-flex h-5 items-center gap-1 rounded bg-red-500/12 px-1.5 text-[10.5px] font-medium leading-none whitespace-nowrap text-red-700 dark:text-red-400 hover:bg-red-500/20"
-        >
-          ↻ {t('cap.matrix.expired')}
-        </button>
-        {unsupportedTooltip}
-      </div>
-    )
-  }
-
-  // Case C: Capability requires authorization — missing
-  if (auth.credentialStatus === 'missing') {
-    return (
-      <div data-cli-matrix className="flex min-h-[22px] flex-wrap items-center gap-1 text-[11px]">
-        <button
-          type="button"
-          onClick={(e) => { e.stopPropagation(); onOpenAuth() }}
-          className="inline-flex h-5 items-center gap-1 rounded bg-amber-500/12 px-1.5 text-[10.5px] font-medium leading-none whitespace-nowrap text-amber-700 dark:text-amber-400 hover:bg-amber-500/20"
-        >
-          ! {t('cap.matrix.awaitingAuth', { n: auth.supportedCount })}
-        </button>
-        {supported.slice(0, 3).map((entry) => (
-          <span key={entry.kind} className="inline-flex h-5 items-center gap-1 rounded bg-fill px-1.5 text-[10.5px] leading-none whitespace-nowrap text-ink-3">
-            <span aria-hidden className="size-[5px] rounded-full opacity-75" style={{ backgroundColor: CLI_SEMANTIC[entry.kind].color }} />
-            {CLI_SEMANTIC[entry.kind].label}
-          </span>
-        ))}
-        {supported.length > 3 && (
-          <span className="text-[10.5px] text-ink-3 tabular-nums">+{supported.length - 3}</span>
-        )}
-        {unsupportedTooltip}
-      </div>
-    )
-  }
-
-  // Case D: Authorized — show shared (`✓`) and paused (`○` click to resume immediately) CLIs
   return (
-    <div data-cli-matrix className="flex min-h-[22px] flex-wrap items-center gap-1 text-[11px]">
-      {supported.map((entry) => {
-        const isShared = entry.shareState === 'shared'
-        if (isShared) {
+    <div data-cli-matrix className="space-y-1.5">
+      <div data-cli-matrix-status className="text-[11px] leading-[1.35] text-ink-3 tabular-nums">
+        {statusLine}
+      </div>
+      <div className="flex flex-wrap items-center gap-1">
+        {CAPABILITY_CLI_ORDER.map((cli) => {
+          const entry = byKind.get(cli)
+          const meta = CLI_SEMANTIC[cli]
+
+          // Unsupported CLI pill — muted gray with Portal Tooltip explaining why
+          if (!entry || entry.support === 'unsupported') {
+            const pill = (
+              <span
+                data-cli-pill={cli}
+                data-cli-state="unsupported"
+                className="inline-flex cursor-help items-center gap-1 rounded border border-hairline/80 bg-fill/75 px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap text-ink-3/85"
+              >
+                <span aria-hidden className="text-[10px]">✕</span>
+                <span>{meta.label}</span>
+              </span>
+            )
+            return (
+              <SolidPortalTooltip
+                key={cli}
+                trigger={pill}
+                content={
+                  <div className="space-y-0.5 text-[11px]">
+                    <div className="font-semibold text-ink">{meta.label}</div>
+                    <div className="text-ink-2">{entry?.unsupportedReason ?? t('cap.matrix.unsupportedTitle')}</div>
+                  </div>
+                }
+              />
+            )
+          }
+
+          // Free capability — neutral solid pill with 5px brand dot
+          if (!auth.required) {
+            return (
+              <span
+                key={cli}
+                data-cli-pill={cli}
+                data-cli-state="free"
+                className="inline-flex items-center gap-1 rounded border border-hairline bg-fill px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap text-ink-2"
+              >
+                <span aria-hidden className="size-[5px] shrink-0 rounded-full" style={{ backgroundColor: meta.color }} />
+                <span>{meta.label}</span>
+              </span>
+            )
+          }
+
+          // Expired — clickable warning pill to re-authorize once
+          if (auth.credentialStatus === 'expired') {
+            return (
+              <button
+                key={cli}
+                type="button"
+                data-cli-pill={cli}
+                data-cli-state="expired"
+                onClick={(e) => { e.stopPropagation(); onOpenAuth() }}
+                className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap text-amber-800 transition-colors hover:bg-amber-500/18 dark:border-amber-400/30 dark:bg-amber-500/14 dark:text-amber-300 dark:hover:bg-amber-500/22"
+              >
+                <span aria-hidden>↻</span>
+                <span>{meta.label}</span>
+              </button>
+            )
+          }
+
+          // Missing — clickable supported pill opens one-time auth drawer
+          if (auth.credentialStatus === 'missing') {
+            return (
+              <button
+                key={cli}
+                type="button"
+                data-cli-pill={cli}
+                data-cli-state="pending"
+                onClick={(e) => { e.stopPropagation(); onOpenAuth() }}
+                className="inline-flex items-center gap-1 rounded border border-hairline bg-fill px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap text-ink-2 transition-colors hover:border-(--as-border-strong) hover:bg-(--as-hover-bg) hover:text-ink"
+              >
+                <span aria-hidden className="size-[5px] shrink-0 rounded-full" style={{ backgroundColor: meta.color }} />
+                <span>{meta.label}</span>
+              </button>
+            )
+          }
+
+          // Authorized — shared (soft emerald) vs paused (click to resume immediately)
+          if (entry.shareState === 'shared') {
+            return (
+              <span
+                key={cli}
+                data-cli-pill={cli}
+                data-cli-state="shared"
+                className="inline-flex items-center gap-1 rounded border border-emerald-600/25 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/14 dark:text-emerald-300"
+              >
+                <span aria-hidden>✓</span>
+                <span>{meta.label}</span>
+              </span>
+            )
+          }
+
           return (
-            <span
-              key={entry.kind}
-              className="inline-flex h-5 items-center gap-1 rounded bg-fill px-1.5 text-[10.5px] leading-none whitespace-nowrap text-ink"
+            <button
+              key={cli}
+              type="button"
+              data-cli-pill={cli}
+              data-cli-state="paused"
+              title={t('cap.matrix.clickToResumeShare', { cli: meta.label })}
+              onClick={(e) => {
+                e.stopPropagation()
+                void resumeCli(entry.kind)
+              }}
+              className="inline-flex items-center gap-1 rounded border border-hairline bg-fill px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap text-ink-3 transition-colors hover:border-(--as-border-strong) hover:bg-(--as-hover-bg) hover:text-ink"
             >
-              <span aria-hidden className="size-[5px] rounded-full" style={{ backgroundColor: CLI_SEMANTIC[entry.kind].color }} />
-              <span>✓ {CLI_SEMANTIC[entry.kind].label}</span>
-            </span>
+              <span aria-hidden className="text-[10px]">⏸</span>
+              <span>{t('cap.matrix.pausedPill', { cli: meta.label })}</span>
+            </button>
           )
-        }
-        return (
-          <button
-            key={entry.kind}
-            type="button"
-            title={t('cap.matrix.clickToResumeShare', { cli: CLI_SEMANTIC[entry.kind].label })}
-            onClick={(e) => {
-              e.stopPropagation()
-              void resumeCli(entry.kind)
-            }}
-            className="inline-flex h-5 items-center gap-1 rounded border border-dashed border-hairline px-1.5 text-[10.5px] leading-none whitespace-nowrap text-ink-3 transition-colors hover:border-(--as-border-strong) hover:text-ink"
-          >
-            <span aria-hidden className="size-[5px] rounded-full opacity-45" style={{ backgroundColor: CLI_SEMANTIC[entry.kind].color }} />
-            <span>○ {CLI_SEMANTIC[entry.kind].label}</span>
-          </button>
-        )
-      })}
-      {unsupportedTooltip}
+        })}
+      </div>
     </div>
   )
 }
 
-function CapabilityCard({ item, projectDir, original, developer, selected, onOpen, onOpenAuth, onUsed, onToast }: {
+export function CapabilityCard({ item, projectDir, original, developer, selected, onOpen, onOpenAuth, onUsed, onToast }: {
   item: CapabilityItem
   projectDir: string | null
   original: boolean
@@ -437,11 +454,18 @@ function CapabilityCard({ item, projectDir, original, developer, selected, onOpe
   const description = capabilityDescription(item, original)
   const [testing, setTesting] = useState(false)
   const auth = item.auth
-  const supportedCount = auth?.supportedCount ?? 5
-  const partialCompat = supportedCount > 0 && supportedCount < 5
-  const singleSupportedCli = partialCompat && supportedCount === 1
-    ? auth?.cliMatrix.find((e) => e.support !== 'unsupported')?.kind
-    : undefined
+  const authBadge = authBadgeOf(auth)
+  const pendingEnabled = Boolean(item.enabled && auth?.needsAttention)
+
+  const norm = (value?: string): string => (value ?? '').trim().toLowerCase()
+  const showPack = Boolean(item.pack && norm(item.pack) !== norm(item.displayName) && norm(item.pack) !== norm(item.name))
+  const originLabel = !showPack && !isProjectItem(item)
+    ? isManaged(item)
+      ? t(item.overridden ? 'cap.src.override' : item.origin === 'store' ? 'cap.src.store' : 'cap.src.managed')
+      : isLocal(item)
+        ? t('cap.nav.local')
+        : null
+    : null
 
   const runTest = async () => {
     setTesting(true)
@@ -464,6 +488,16 @@ function CapabilityCard({ item, projectDir, original, developer, selected, onOpe
     void setCapabilityEnabled(item.id, value).catch(() => onToast(t('cap.saveFailed'), 'error'))
   }
 
+  const switchControl = (
+    <Switch
+      size="sm"
+      on={item.enabled}
+      tone={pendingEnabled ? 'warn' : 'default'}
+      label={t(item.enabled ? 'cap.disable' : 'cap.enable')}
+      onChange={handleToggle}
+    />
+  )
+
   return (
     <div
       role="button"
@@ -482,31 +516,21 @@ function CapabilityCard({ item, projectDir, original, developer, selected, onOpe
         selected ? 'border-accent shadow-[0_0_0_1px_var(--accent)]' : 'border-hairline hover:border-(--as-border-strong)'
       }`}
     >
-      {/* Part 1: Title row + partial compat pill + auth-aware switch */}
+      {/* Part 1: Title row + single explicit auth badge + auth-aware switch */}
       <div className="flex min-w-0 items-center gap-2">
         <KindBadge kind={item.kind} />
         <span className={`min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink ${item.kind === 'rule' ? 'font-mono text-[12.5px]' : ''}`} title={item.displayName}>
           {item.kind === 'rule' ? item.name : item.displayName}
         </span>
-        {partialCompat && (
-          <Tag>
-            {singleSupportedCli
-              ? t('cap.compat.onlyOne', { cli: CLI_SEMANTIC[singleSupportedCli].label })
-              : t('cap.compat.onlyN', { n: supportedCount })}
-          </Tag>
+        {authBadge && (
+          <Tag tone={authBadge.tone}>{authBadge.label}</Tag>
         )}
-        {auth?.credentialStatus === 'missing' && (
-          <Tag tone="warn">{t('cap.auth.badgePending')}</Tag>
-        )}
-        {auth?.credentialStatus === 'expired' && (
-          <Tag tone="danger">{t('cap.auth.badgeExpired')}</Tag>
-        )}
-        <Switch
-          size="sm"
-          on={item.enabled}
-          label={t(item.enabled ? 'cap.disable' : 'cap.enable')}
-          onChange={handleToggle}
-        />
+        {pendingEnabled ? (
+          <SolidPortalTooltip
+            trigger={switchControl}
+            content={<span>{t('cap.auth.switchPendingHint')}</span>}
+          />
+        ) : switchControl}
       </div>
 
       {/* Part 2: Clean 2-line brief (zero bare URLs) */}
@@ -518,10 +542,10 @@ function CapabilityCard({ item, projectDir, original, developer, selected, onOpe
             : description || t('ext.detail.noDescription')}
       </p>
 
-      {/* Part 3: Shared Auth × CLI Compatibility Matrix */}
+      {/* Part 3: Explicit 2-row all-5-CLI compatibility & shared-auth matrix */}
       <CliMatrixStrip item={item} projectDir={projectDir} onOpenAuth={onOpenAuth} onToast={onToast} />
 
-      {/* Part 4: Footer — pin + protocol/origin metadata left, primary/secondary actions right */}
+      {/* Part 4: Footer — pin + deduplicated origin/pack left, restrained actions right */}
       <div className="flex min-w-0 items-center gap-1.5 border-t border-hairline/70 pt-2">
         <StarButton pinned={item.pinned} onToggle={() => void setCapabilityPinned(item.id, !item.pinned).catch(() => onToast(t('cap.saveFailed'), 'error'))} />
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
@@ -531,21 +555,21 @@ function CapabilityCard({ item, projectDir, original, developer, selected, onOpe
           {isProjectItem(item) && (
             <span className="shrink-0 rounded bg-accent/10 px-1.5 py-0.5 text-[10.5px] leading-none text-accent">{t('cap.src.project')}</span>
           )}
-          {item.pack && (
-            <span className="truncate rounded bg-fill px-1.5 py-0.5 text-[10.5px] leading-none text-ink-3">{item.pack}</span>
+          {showPack && (
+            <span data-footer-pack className="truncate rounded bg-fill px-1.5 py-0.5 text-[10.5px] leading-none text-ink-3">{item.pack}</span>
           )}
-          {!item.pack && isManaged(item) && (
-            <span className="shrink-0 rounded bg-fill px-1.5 py-0.5 text-[10.5px] leading-none text-ink-3">
-              {t(item.overridden ? 'cap.src.override' : item.origin === 'store' ? 'cap.src.store' : 'cap.src.managed')}
+          {originLabel && (
+            <span data-footer-origin className="shrink-0 rounded bg-fill px-1.5 py-0.5 text-[10.5px] leading-none text-ink-3">
+              {originLabel}
             </span>
           )}
         </div>
 
-        {/* Auth-driven primary / secondary actions */}
+        {/* Auth-driven restrained actions */}
         {auth?.credentialStatus === 'missing' ? (
           <>
-            <button type="button" className={primaryBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
-              {t('cap.auth.ctaAuthorizeAndShare')}
+            <button type="button" className={amberAuthBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
+              {t('cap.auth.ctaAuthorize')}
             </button>
             <button type="button" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpen() }}>
               {t('cap.configure')}
@@ -553,7 +577,7 @@ function CapabilityCard({ item, projectDir, original, developer, selected, onOpe
           </>
         ) : auth?.credentialStatus === 'expired' ? (
           <>
-            <button type="button" className={primaryBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
+            <button type="button" className={amberAuthBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
               {t('cap.auth.ctaReauthorize')}
             </button>
             <button type="button" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpen() }}>
@@ -562,8 +586,8 @@ function CapabilityCard({ item, projectDir, original, developer, selected, onOpe
           </>
         ) : auth?.credentialStatus === 'authorized' ? (
           <>
-            <button type="button" className={`${ghostBtn} tabular-nums`} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
-              {t('cap.auth.ctaManageShare', { shared: auth.sharedCount, supported: auth.supportedCount })}
+            <button type="button" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
+              {t('cap.auth.ctaManageShareShort')}
             </button>
             {item.kind === 'mcp' && (
               <button type="button" className={ghostBtn} disabled={testing} onClick={(e) => { e.stopPropagation(); void runTest() }}>
@@ -821,7 +845,7 @@ function CapabilityDrawer({ item, projectDir, original, developer, onClose, onOp
         <DrawerSection title={t('cap.drawer.state')}>
           <div className="flex items-center justify-between gap-3 text-[13px] text-ink">
             <span>{t('cap.drawer.enabledGlobal')}</span>
-            <Switch on={item.enabled} label={t(item.enabled ? 'cap.disable' : 'cap.enable')}
+            <Switch on={item.enabled} tone={item.enabled && item.auth?.needsAttention ? 'warn' : 'default'} label={t(item.enabled ? 'cap.disable' : 'cap.enable')}
               onChange={(value) => {
                 if (value && item.auth?.needsAttention) {
                   onOpenAuth()

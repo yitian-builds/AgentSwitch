@@ -141,3 +141,136 @@ describe('CapabilityStore helpers', () => {
     expect(computeLinkedPacks(items, { category: 'agents', source: null })).toEqual([])
   })
 })
+
+describe('CapabilityCard rendering', () => {
+  it('renders all 5 CLI names explicitly without +N collapse across free, pending, authorized, and expired states', async () => {
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { t } = await import('../state/i18n')
+    const { CapabilityCard } = await import('./CapabilityStore')
+    const noop = () => undefined
+
+    const baseProps = {
+      projectDir: null,
+      original: false,
+      developer: true,
+      selected: false,
+      onOpen: noop,
+      onOpenAuth: noop,
+      onToast: noop
+    }
+
+    // 1. Free all-supported skill
+    const freeItem = makeItem({
+      id: 'skill:clean',
+      name: 'clean-code',
+      displayName: 'clean-code',
+      kind: 'skill',
+      pack: 'clean-code',
+      origin: 'local-discovered',
+      enabled: true,
+      auth: makeAuth({
+        required: false,
+        method: 'none',
+        credentialStatus: 'not-required',
+        needsAttention: false,
+        supportedCount: 5,
+        sharedCount: 5,
+        cliMatrix: [
+          { kind: 'claude', support: 'native', shareState: 'not-required' },
+          { kind: 'codex', support: 'injected', shareState: 'not-required' },
+          { kind: 'gemini', support: 'injected', shareState: 'not-required' },
+          { kind: 'reasonix', support: 'injected', shareState: 'not-required' },
+          { kind: 'kiro', support: 'injected', shareState: 'not-required' }
+        ]
+      })
+    })
+    const freeHtml = renderToStaticMarkup(createElement(CapabilityCard, { ...baseProps, item: freeItem }))
+    for (const cli of ['Claude', 'Codex', 'Gemini', 'Reasonix', 'Kiro']) {
+      expect(freeHtml).toContain(cli)
+    }
+    expect(freeHtml).toContain(t('cap.matrix.freeAll'))
+    expect(freeHtml).toContain('data-switch-tone="default"')
+    // Duplicate pack matching title is hidden and replaced with origin
+    expect(freeHtml).not.toContain('data-footer-pack')
+    expect(freeHtml).toContain('data-footer-origin')
+
+    // 2. Pending OAuth MCP (enabled + needsAttention -> amber warn switch, single specific badge, zero +2)
+    const pendingItem = makeItem({
+      id: 'mcp:figma',
+      name: 'figma',
+      displayName: 'Figma',
+      kind: 'mcp',
+      enabled: true,
+      mcp: { transport: 'sse', url: 'https://mcp.figma.com/sse', envKeys: [], headerKeys: [] },
+      auth: makeAuth({ method: 'oauth', credentialStatus: 'missing', needsAttention: true })
+    })
+    const pendingHtml = renderToStaticMarkup(createElement(CapabilityCard, { ...baseProps, item: pendingItem }))
+    for (const cli of ['Claude', 'Codex', 'Gemini', 'Reasonix', 'Kiro']) {
+      expect(pendingHtml).toContain(cli)
+    }
+    expect(pendingHtml).toContain(t('cap.auth.badge.oauth'))
+    expect(pendingHtml).not.toContain(t('cap.auth.badgePending'))
+    expect(pendingHtml).not.toContain('+2')
+    expect(pendingHtml).toContain('data-switch-tone="warn"')
+    expect(pendingHtml).toContain('data-cli-pill="codex" data-cli-state="unsupported"')
+    expect(pendingHtml).toContain(t('cap.auth.ctaAuthorize'))
+
+    // 3. Authorized card with paused CLI
+    const authItem = makeItem({
+      id: 'mcp:stripe',
+      name: 'stripe',
+      displayName: 'Stripe',
+      kind: 'mcp',
+      enabled: true,
+      auth: makeAuth({
+        method: 'api-key',
+        credentialStatus: 'authorized',
+        needsAttention: false,
+        supportedCount: 3,
+        sharedCount: 2,
+        cliMatrix: [
+          { kind: 'claude', support: 'proxied', shareState: 'shared' },
+          { kind: 'codex', support: 'unsupported', unsupportedReason: 'No SSE', shareState: 'unsupported' },
+          { kind: 'gemini', support: 'proxied', shareState: 'paused' },
+          { kind: 'reasonix', support: 'unsupported', unsupportedReason: 'No MCP', shareState: 'unsupported' },
+          { kind: 'kiro', support: 'proxied', shareState: 'shared' }
+        ]
+      })
+    })
+    const authHtml = renderToStaticMarkup(createElement(CapabilityCard, { ...baseProps, item: authItem }))
+    expect(authHtml).toContain(t('cap.auth.badge.authorized'))
+    expect(authHtml).toContain(t('cap.matrix.authorizedShare', { m: 2, n: 3 }))
+    expect(authHtml).toContain(t('cap.matrix.pausedPill', { cli: 'Gemini' }))
+    expect(authHtml).toContain(t('cap.auth.ctaManageShareShort'))
+    expect(authHtml).toContain('data-switch-tone="default"')
+
+    // 4. Expired script-trust card
+    const expiredItem = makeItem({
+      id: 'skill:deploy',
+      name: 'deploy',
+      displayName: 'Deploy',
+      kind: 'skill',
+      enabled: true,
+      auth: makeAuth({
+        method: 'script-trust',
+        credentialStatus: 'expired',
+        needsAttention: true,
+        supportedCount: 5,
+        sharedCount: 0,
+        cliMatrix: [
+          { kind: 'claude', support: 'native', shareState: 'expired' },
+          { kind: 'codex', support: 'injected', shareState: 'expired' },
+          { kind: 'gemini', support: 'injected', shareState: 'expired' },
+          { kind: 'reasonix', support: 'injected', shareState: 'expired' },
+          { kind: 'kiro', support: 'injected', shareState: 'expired' }
+        ]
+      })
+    })
+    const expiredHtml = renderToStaticMarkup(createElement(CapabilityCard, { ...baseProps, item: expiredItem }))
+    expect(expiredHtml).toContain(t('cap.auth.badge.expired'))
+    expect(expiredHtml).toContain(t('cap.auth.ctaReauthorize'))
+    expect(expiredHtml).toContain('data-switch-tone="warn"')
+    expect(expiredHtml).toContain('data-cli-pill="claude" data-cli-state="expired"')
+  })
+})
