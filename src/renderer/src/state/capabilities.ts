@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { capabilityId, type CapabilityAuthSaveSecretsInput, type CapabilityCatalog, type CapabilityItem, type CapabilityOAuthProgress, type McpProfile, type StoreCategory } from '@shared/capabilities'
+import { capabilityId, type CapabilityAuthSaveSecretsInput, type CapabilityCatalog, type CapabilityItem, type CapabilityOAuthOptions, type CapabilityOAuthProgress, type McpProfile, type StoreCategory } from '@shared/capabilities'
 import type { AgentItem, ExtOverview, McpServer, ProfileKind, SkillItem } from '@shared/types'
 import { useI18n } from './i18n'
 
@@ -218,7 +218,8 @@ export function useCapabilityOAuthProgress(capabilityId: string | null): Capabil
   return capabilityId ? oauthProgressMap.get(capabilityId) ?? null : null
 }
 
-export const startCapabilityOAuth = (id: string, cwd: string | null) => window.agentswitch.cap.startOAuth(id, cwd)
+export const startCapabilityOAuth = (id: string, cwd: string | null, options?: CapabilityOAuthOptions) =>
+  window.agentswitch.cap.startOAuth(id, cwd, options)
 export const cancelCapabilityOAuth = (id: string) => window.agentswitch.cap.cancelOAuth(id)
 export const saveCapabilityAuthSecrets = (id: string, input: CapabilityAuthSaveSecretsInput, cwd: string | null) =>
   window.agentswitch.cap.saveAuthSecrets(id, input, cwd)

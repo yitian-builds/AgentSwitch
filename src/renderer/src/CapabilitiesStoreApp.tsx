@@ -57,7 +57,7 @@ function StoreWindowContent() {
         externalNav={navEvent}
         onExternalNavConsumed={() => setNavEvent(null)}
       />
-      <Toasts />
+      <Toasts placement="bottom-right" />
     </div>
   )
 }

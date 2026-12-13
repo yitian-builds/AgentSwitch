@@ -1668,7 +1668,16 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
       if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(IPC.capAuthOAuthProgress, progress)
     }
   })
-  ipcMain.handle(IPC.capAuthStartOAuth, (_e, id: unknown, cwd: unknown) => startCapabilityOAuth(capId(id), cwdArg(cwd)))
+  ipcMain.handle(IPC.capAuthStartOAuth, (_e, id: unknown, cwd: unknown, rawOptions?: unknown) => {
+    let options: { clientId?: string; clientSecret?: string } | undefined
+    if (rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions)) {
+      const o = rawOptions as Record<string, unknown>
+      const clientId = typeof o.clientId === 'string' ? o.clientId.trim().slice(0, 256) : undefined
+      const clientSecret = typeof o.clientSecret === 'string' ? o.clientSecret.trim().slice(0, 512) : undefined
+      if (clientId || clientSecret) options = { ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}) }
+    }
+    return startCapabilityOAuth(capId(id), cwdArg(cwd), options)
+  })
   ipcMain.handle(IPC.capAuthCancelOAuth, (_e, id: unknown) => cancelCapabilityOAuth(capId(id)))
   ipcMain.handle(IPC.capAuthSaveSecrets, (_e, id: unknown, input: unknown, cwd: unknown) => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('bad secrets')
@@ -1683,12 +1692,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, shutdown: {
     }
     const sharedClis = Array.isArray(raw.sharedClis) ? raw.sharedClis.filter((c): c is ProfileKind => KINDS.includes(c as ProfileKind)) : undefined
     const capabilityId = capId(id)
-    saveCapabilityAuthSecrets(capabilityId, {
+    return saveCapabilityAuthSecrets(capabilityId, {
       capabilityId,
       env: cleanMap(raw.env),
       headers: cleanMap(raw.headers),
+      replaceHeaders: raw.replaceHeaders === true,
       accountLabel: typeof raw.accountLabel === 'string' ? raw.accountLabel.slice(0, 120) : undefined,
-      sharedClis
+      sharedClis,
+      testConnection: raw.testConnection === true
     }, cwdArg(cwd))
   })
   ipcMain.handle(IPC.capAuthTrustScript, (_e, id: unknown, cwd: unknown) => trustCapabilityScript(capId(id), cwdArg(cwd)))

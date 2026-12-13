@@ -118,6 +118,38 @@ export interface CapabilityAuthSummary {
   needsAttention: boolean
 }
 
+export type CapabilityAuthErrorCode =
+  | 'OAUTH_DCR_UNAVAILABLE'
+  | 'OAUTH_DISCOVERY_FAILED'
+  | 'OAUTH_CANCELLED'
+  | 'OAUTH_TIMEOUT'
+  | 'OAUTH_TOKEN_EXCHANGE_FAILED'
+  | 'OAUTH_CALLBACK_FAILED'
+  | 'AUTH_UNAUTHORIZED'
+  | 'AUTH_NOT_REQUIRED'
+  | 'AUTH_NETWORK_ERROR'
+
+export interface CapabilityOAuthDiscoveredEndpoints {
+  authorizationEndpoint: string
+  tokenEndpoint: string
+  registrationEndpoint?: string
+}
+
+export interface CapabilityOAuthOptions {
+  clientId?: string
+  clientSecret?: string
+}
+
+export interface CapabilityOAuthResult {
+  ok: boolean
+  code?: CapabilityAuthErrorCode
+  error?: string
+  detail?: string
+  supportsManualTokenFallback?: boolean
+  fallbackHint?: 'manual-token' | 'custom-client-id' | 'none'
+  discoveredEndpoints?: CapabilityOAuthDiscoveredEndpoints
+}
+
 export type CapabilityOAuthStage =
   | 'discovering'
   | 'waiting-browser'
@@ -129,17 +161,55 @@ export type CapabilityOAuthStage =
 export interface CapabilityOAuthProgress {
   capabilityId: string
   stage: CapabilityOAuthStage
+  code?: CapabilityAuthErrorCode
   message?: string
+  detail?: string
   authorizeUrl?: string
   supportsManualTokenFallback?: boolean
+  discoveredEndpoints?: CapabilityOAuthDiscoveredEndpoints
 }
 
 export interface CapabilityAuthSaveSecretsInput {
   capabilityId: string
   env?: Record<string, string>
   headers?: Record<string, string>
+  /** When true, replaces existing stored headers instead of merging. */
+  replaceHeaders?: boolean
   accountLabel?: string
   sharedClis?: ProfileKind[]
+  /** When true, runs a lightweight connection probe after saving remote MCP headers. */
+  testConnection?: boolean
+}
+
+export interface CapabilityAuthSaveResult {
+  ok: boolean
+  testResult?: {
+    ok: boolean
+    code?: CapabilityAuthErrorCode
+    status?: number
+    detail: string
+    ms: number
+  }
+}
+
+/** Strips whitespace/newlines and any accidental leading `Bearer ` prefix(es) from a raw token. */
+export function normalizeBearerToken(raw: string): string {
+  let cleaned = raw.replace(/[\r\n]+/gu, '').trim()
+  while (/^bearer\s+/iu.test(cleaned)) {
+    cleaned = cleaned.replace(/^bearer\s+/iu, '').trim()
+  }
+  return cleaned
+}
+
+/** Formats a raw token or pasted `Bearer ...` string into a clean `Authorization` header value, preserving explicit non-Bearer schemes (e.g. `Basic ...`). */
+export function normalizeAuthorizationHeader(raw: string): string {
+  const cleaned = raw.replace(/[\r\n]+/gu, '').trim()
+  if (!cleaned) return ''
+  if (/^[a-z0-9_-]+\s+\S/iu.test(cleaned) && !/^bearer\s+/iu.test(cleaned)) {
+    return cleaned
+  }
+  const token = normalizeBearerToken(cleaned)
+  return token ? `Bearer ${token}` : ''
 }
 
 export interface CapabilityItem {

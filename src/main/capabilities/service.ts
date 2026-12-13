@@ -6,8 +6,8 @@ import { shell } from 'electron'
 import {
   capabilityId, DEFAULT_MCP_PROFILE, isBareUrlText, isHostPrivateMcp, isInsidePath, isValidMcpName, mcpFingerprint, normalizeCapabilityName, normalizeMcpConfig, parseMcpServersJson,
   THREAD_HISTORY_MCP_NAME,
-  type CapabilityAuthSaveSecretsInput, type CapabilityCatalog, type CapabilityDetail, type CapabilityItem, type CapabilityKind, type CapabilityMcpTestResult, type CapabilityMutation,
-  type CapabilityOrigin, type CapabilityPackSummary, type CapabilityTransport, type CapabilitySource, type McpConfig, type McpDraft, type McpProfile,
+  type CapabilityAuthSaveResult, type CapabilityAuthSaveSecretsInput, type CapabilityCatalog, type CapabilityDetail, type CapabilityItem, type CapabilityKind, type CapabilityMcpTestResult, type CapabilityMutation,
+  type CapabilityOAuthOptions, type CapabilityOAuthResult, type CapabilityOrigin, type CapabilityPackSummary, type CapabilityTransport, type CapabilitySource, type McpConfig, type McpDraft, type McpProfile,
   type RemoteStoreProvider, type RuntimeHook, type RuntimeMcpServer, type StoreCatalog, type StoreEntry
 } from '@shared/capabilities'
 import type { Locale } from '@shared/i18n'
@@ -886,8 +886,9 @@ export const onCapabilityOAuthProgress = capabilityOAuthBroker.onProgress.bind(c
 
 export async function startCapabilityOAuth(
   id: string,
-  cwd: string | null
-): Promise<{ ok: boolean; error?: string; supportsManualTokenFallback?: boolean }> {
+  cwd: string | null,
+  options?: CapabilityOAuthOptions
+): Promise<CapabilityOAuthResult> {
   const { item } = findItem(id, cwd)
   if (!item || item.kind !== 'mcp') throw new CapabilityInputError('not-found')
   const config = getMcpConfig(id, cwd)
@@ -897,7 +898,9 @@ export async function startCapabilityOAuth(
   return capabilityOAuthBroker.startAuth({
     capabilityId: id,
     serverUrl,
-    defaultSharedClis: compatibleClisOf(summary)
+    defaultSharedClis: compatibleClisOf(summary),
+    ...(options?.clientId?.trim() ? { clientId: options.clientId.trim() } : {}),
+    ...(options?.clientSecret?.trim() ? { clientSecret: options.clientSecret.trim() } : {})
   })
 }
 
@@ -905,24 +908,72 @@ export function cancelCapabilityOAuth(id: string): boolean {
   return capabilityOAuthBroker.cancel(id)
 }
 
-export function saveCapabilityAuthSecrets(
+export async function saveCapabilityAuthSecrets(
   id: string,
   input: CapabilityAuthSaveSecretsInput,
   cwd: string | null
-): void {
+): Promise<CapabilityAuthSaveResult> {
   const { item } = findItem(id, cwd)
   if (!item) throw new CapabilityInputError('not-found')
   const config = item.kind === 'mcp' ? getMcpConfig(id, cwd) : null
   const summary = item.auth ?? computeCapabilityAuthSummary({ item, rawMcp: config })
   const defaultSharedClis = compatibleClisOf(summary)
-  capabilityAuthVault.saveSecrets(id, {
+  const saved = capabilityAuthVault.saveSecrets(id, {
     env: input.env,
     headers: input.headers,
+    replaceHeaders: input.replaceHeaders,
     accountLabel: input.accountLabel,
     sharedClis: input.sharedClis,
     defaultSharedClis,
     method: summary.method === 'oauth' ? 'oauth' : 'api-key'
   })
+
+  if (!input.testConnection || item.kind !== 'mcp' || !config || config.transport === 'stdio' || !config.url) {
+    return { ok: true }
+  }
+
+  const started = Date.now()
+  try {
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...config.headers,
+      ...(saved.headers ?? {})
+    }
+    const response = await fetch(config.url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(INIT),
+      signal: AbortSignal.timeout(6_000)
+    })
+    const ms = Date.now() - started
+    if (response.status === 401 || response.status === 403) {
+      return {
+        ok: true,
+        testResult: { ok: false, code: 'AUTH_UNAUTHORIZED', status: response.status, detail: `HTTP ${response.status}`, ms }
+      }
+    }
+    if (response.ok) {
+      return {
+        ok: true,
+        testResult: { ok: true, status: response.status, detail: `HTTP ${response.status}`, ms }
+      }
+    }
+    return {
+      ok: true,
+      testResult: { ok: false, code: 'AUTH_NETWORK_ERROR', status: response.status, detail: `HTTP ${response.status}`, ms }
+    }
+  } catch (error) {
+    return {
+      ok: true,
+      testResult: {
+        ok: false,
+        code: 'AUTH_NETWORK_ERROR',
+        detail: error instanceof Error ? error.message : String(error),
+        ms: Date.now() - started
+      }
+    }
+  }
 }
 
 export function trustCapabilityScript(id: string, cwd: string | null): void {

@@ -4,7 +4,12 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { CapabilityItem, McpConfig } from '@shared/capabilities'
+import {
+  normalizeAuthorizationHeader,
+  normalizeBearerToken,
+  type CapabilityItem,
+  type McpConfig
+} from '@shared/capabilities'
 import { createCapabilityAuthVault, type VaultCipher } from './authVault'
 import { computeCapabilityAuthSummary, computeScriptFingerprint } from './compatibility'
 import { createMcpAuthProxy } from './mcpAuthProxy'
@@ -342,5 +347,200 @@ describe('computeCapabilityAuthSummary', () => {
     expect(summaryB.method).toBe('script-trust')
     expect(summaryB.credentialStatus).toBe('missing')
     expect(summaryB.scriptPaths).toEqual([mjsPath, shPath].sort())
+  })
+})
+
+describe('Remote MCP OAuth discovery, DCR fallback & manual Bearer Token', () => {
+  it('normalizes Bearer tokens and strips duplicate prefixes, whitespace, and newlines', () => {
+    expect(normalizeBearerToken('  Bearer   tok_123 \r\n')).toBe('tok_123')
+    expect(normalizeBearerToken('bearer Bearer tok_456')).toBe('tok_456')
+    expect(normalizeBearerToken('tok_plain')).toBe('tok_plain')
+    expect(normalizeAuthorizationHeader('Bearer Bearer tok_789\n')).toBe('Bearer tok_789')
+    expect(normalizeAuthorizationHeader('Basic abc123')).toBe('Basic abc123')
+    expect(normalizeAuthorizationHeader('   ')).toBe('')
+  })
+
+  it('discovers resource_metadata from 401 WWW-Authenticate and returns OAUTH_DCR_UNAVAILABLE when registration_endpoint is absent', async () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://remote.mcp.test/mcp') {
+        return new Response('Unauthorized', {
+          status: 401,
+          headers: {
+            'www-authenticate': 'Bearer resource_metadata="https://remote.mcp.test/meta/prm.json"'
+          }
+        })
+      }
+      if (url === 'https://remote.mcp.test/meta/prm.json') {
+        return new Response(JSON.stringify({ authorization_servers: ['https://idp.mcp.test'] }), { status: 200 })
+      }
+      if (url === 'https://idp.mcp.test/.well-known/oauth-authorization-server') {
+        return new Response(JSON.stringify({
+          authorization_endpoint: 'https://idp.mcp.test/authorize',
+          token_endpoint: 'https://idp.mcp.test/token'
+        }), { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const broker = createCapabilityOAuthBroker({
+      vault,
+      fetcher: mockFetch as unknown as typeof fetch,
+      openExternal: vi.fn()
+    })
+
+    const res = await broker.startAuth({
+      capabilityId: 'mcp:remote-no-dcr',
+      serverUrl: 'https://remote.mcp.test/mcp',
+      defaultSharedClis: ['claude', 'gemini']
+    })
+
+    expect(res.ok).toBe(false)
+    expect(res.code).toBe('OAUTH_DCR_UNAVAILABLE')
+    expect(res.supportsManualTokenFallback).toBe(true)
+    expect(res.discoveredEndpoints).toEqual({
+      authorizationEndpoint: 'https://idp.mcp.test/authorize',
+      tokenEndpoint: 'https://idp.mcp.test/token',
+      registrationEndpoint: undefined
+    })
+  })
+
+  it('returns AUTH_NOT_REQUIRED when target MCP endpoint responds 200 without auth', async () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://public.mcp.test/mcp') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', result: {} }), { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const broker = createCapabilityOAuthBroker({
+      vault,
+      fetcher: mockFetch as unknown as typeof fetch,
+      openExternal: vi.fn()
+    })
+
+    const res = await broker.startAuth({
+      capabilityId: 'mcp:public',
+      serverUrl: 'https://public.mcp.test/mcp',
+      defaultSharedClis: ['claude']
+    })
+
+    expect(res.ok).toBe(false)
+    expect(res.code).toBe('AUTH_NOT_REQUIRED')
+  })
+
+  it('skips DCR and completes PKCE flow when custom clientId and clientSecret are provided', async () => {
+    const dir = makeTempDir()
+    const vault = createCapabilityAuthVault({ filePath: join(dir, 'vault.enc.json'), cipher: createMockCipher(true) })
+    let tokenBody = ''
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url === 'https://custom.mcp.test/mcp') {
+        return new Response('Unauthorized', { status: 401 })
+      }
+      if (url.endsWith('/.well-known/oauth-protected-resource')) {
+        return new Response(JSON.stringify({ authorization_servers: ['https://custom-idp.test'] }), { status: 200 })
+      }
+      if (url === 'https://custom-idp.test/.well-known/oauth-authorization-server') {
+        return new Response(JSON.stringify({
+          authorization_endpoint: 'https://custom-idp.test/authorize',
+          token_endpoint: 'https://custom-idp.test/token'
+        }), { status: 200 })
+      }
+      if (url === 'https://custom-idp.test/token') {
+        tokenBody = String(init?.body ?? '')
+        return new Response(JSON.stringify({
+          access_token: 'custom-tok',
+          refresh_token: 'custom-ref',
+          expires_in: 3600
+        }), { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const broker = createCapabilityOAuthBroker({
+      vault,
+      fetcher: mockFetch as unknown as typeof fetch,
+      openExternal: async (authorizeUrl) => {
+        const parsed = new URL(authorizeUrl)
+        expect(parsed.searchParams.get('client_id')).toBe('my-app-client')
+        const redirectUri = parsed.searchParams.get('redirect_uri')!
+        const state = parsed.searchParams.get('state')!
+        await fetch(`${redirectUri}?code=ok-code&state=${encodeURIComponent(state)}`)
+      }
+    })
+
+    const res = await broker.startAuth({
+      capabilityId: 'mcp:custom-client',
+      serverUrl: 'https://custom.mcp.test/mcp',
+      defaultSharedClis: ['claude', 'codex'],
+      clientId: 'my-app-client',
+      clientSecret: 'my-app-secret'
+    })
+
+    expect(res.ok).toBe(true)
+    const params = new URLSearchParams(tokenBody)
+    expect(params.get('client_id')).toBe('my-app-client')
+    expect(params.get('client_secret')).toBe('my-app-secret')
+    expect(vault.getRecord('mcp:custom-client')?.oauth?.clientId).toBe('my-app-client')
+    expect(vault.getRecord('mcp:custom-client')?.oauth?.clientSecret).toBe('my-app-secret')
+  })
+
+  it('stores normalized manual Bearer Token + Custom Headers in encrypted vault and proxies them across shared CLIs', async () => {
+    const dir = makeTempDir()
+    const vaultFile = join(dir, 'vault.enc.json')
+    const vault = createCapabilityAuthVault({ filePath: vaultFile, cipher: createMockCipher(true) })
+
+    vault.saveSecrets('mcp:manual-demo', {
+      headers: {
+        Authorization: '  Bearer   Bearer   secret_token_999 \n',
+        'X-Workspace': '  acme-corp \r\n'
+      },
+      defaultSharedClis: ['claude', 'gemini', 'kiro']
+    })
+
+    const rawDisk = readFileSync(vaultFile, 'utf8')
+    expect(rawDisk).not.toContain('secret_token_999')
+    expect(rawDisk).not.toContain('acme-corp')
+
+    const record = vault.getRecord('mcp:manual-demo')
+    expect(record?.headers).toEqual({
+      Authorization: 'Bearer secret_token_999',
+      'X-Workspace': 'acme-corp'
+    })
+
+    const receivedHeaders: Array<Record<string, string>> = []
+    const mockFetch = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      receivedHeaders.push({ ...((init?.headers ?? {}) as Record<string, string>) })
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    })
+
+    const broker = createCapabilityOAuthBroker({ vault, fetcher: mockFetch as unknown as typeof fetch })
+    const proxy = createMcpAuthProxy({ vault, oauthBroker: broker, fetcher: mockFetch as unknown as typeof fetch })
+
+    try {
+      const claudeUrl = await proxy.proxyUrlFor('mcp:manual-demo', 'claude', { url: 'https://manual.mcp.test/mcp' })
+      const geminiUrl = await proxy.proxyUrlFor('mcp:manual-demo', 'gemini', { url: 'https://manual.mcp.test/mcp' })
+      expect((await fetch(claudeUrl, { method: 'POST', body: '{}' })).status).toBe(200)
+      expect((await fetch(geminiUrl, { method: 'POST', body: '{}' })).status).toBe(200)
+      expect(receivedHeaders).toHaveLength(2)
+      for (const h of receivedHeaders) {
+        expect(h.Authorization).toBe('Bearer secret_token_999')
+        expect(h['X-Workspace']).toBe('acme-corp')
+      }
+    } finally {
+      await proxy.stop()
+    }
   })
 })

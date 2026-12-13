@@ -1,16 +1,22 @@
 import { shell } from 'electron'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
-import type { CapabilityOAuthProgress } from '@shared/capabilities'
+import type {
+  CapabilityOAuthDiscoveredEndpoints,
+  CapabilityOAuthProgress,
+  CapabilityOAuthResult
+} from '@shared/capabilities'
 import type { ProfileKind } from '@shared/types'
 import { capabilityAuthVault, type CapabilityAuthVault } from './authVault'
 
 /**
  * Unified OAuth 2.1 + PKCE S256 broker for remote HTTP/SSE MCP connectors.
  *
- * - Discovers OAuth metadata via RFC 9728 (`/.well-known/oauth-protected-resource`),
- *   RFC 8414 (`/.well-known/oauth-authorization-server`), or `401 WWW-Authenticate`.
- * - Supports RFC 7591 Dynamic Client Registration when no static `client_id` is provided.
+ * - Discovers OAuth metadata via 401 `WWW-Authenticate` `resource_metadata`, RFC 9728
+ *   (`/.well-known/oauth-protected-resource`), and RFC 8414 (`/.well-known/oauth-authorization-server`).
+ * - Detects endpoints that return HTTP 200 without requiring auth (`AUTH_NOT_REQUIRED`).
+ * - Supports RFC 7591 Dynamic Client Registration when no static `client_id` is provided,
+ *   and returns structured `OAUTH_DCR_UNAVAILABLE` with discovered endpoints when DCR is unavailable.
  * - Opens the user's default browser once, receives the callback on `127.0.0.1:<ephemeralPort>`,
  *   exchanges the code for tokens, and stores the single credential in `CapabilityAuthVault`.
  * - Provides Single-Flight silent token refresh (`getValidAccessToken`) so concurrent CLI calls
@@ -24,11 +30,17 @@ export interface OAuthDiscoveryMetadata {
   scopes?: string[]
 }
 
+export type OAuthDiscoveryResult =
+  | { status: 'ok'; metadata: OAuthDiscoveryMetadata }
+  | { status: 'not-required'; detail: string }
+  | { status: 'failed'; detail: string }
+
 export interface StartOAuthInput {
   capabilityId: string
   serverUrl: string
   defaultSharedClis: ProfileKind[]
   clientId?: string
+  clientSecret?: string
   scopes?: string[]
   timeoutMs?: number
 }
@@ -109,15 +121,22 @@ export class CapabilityOAuthBroker {
     }
   }
 
-  /** Discovers OAuth 2.1 endpoints for a remote MCP server. Returns null if not supported. */
-  async discover(serverUrl: string): Promise<OAuthDiscoveryMetadata | null> {
+  /**
+   * Discovers OAuth 2.1 endpoints for a remote MCP server per MCP spec:
+   * 1. Probe MCP endpoint -> read 401 `WWW-Authenticate` `resource_metadata` URL or detect HTTP 200.
+   * 2. Fallback to `/.well-known/oauth-protected-resource` (RFC 9728).
+   * 3. Resolve issuer -> `/.well-known/oauth-authorization-server` (fallback `/.well-known/openid-configuration`).
+   */
+  async discover(serverUrl: string): Promise<OAuthDiscoveryResult> {
     let origin: string
     try {
       const parsed = new URL(serverUrl)
-      if (parsed.protocol !== 'https:' && parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return null
+      if (parsed.protocol !== 'https:' && parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
+        return { status: 'failed', detail: `Unsupported protocol: ${parsed.protocol}` }
+      }
       origin = parsed.origin
     } catch {
-      return null
+      return { status: 'failed', detail: 'Invalid MCP server URL' }
     }
 
     const fetchJson = async (url: string): Promise<Record<string, unknown> | null> => {
@@ -131,18 +150,33 @@ export class CapabilityOAuthBroker {
       }
     }
 
-    // 1. Probe protected resource metadata (or discover its URL via 401 WWW-Authenticate).
+    // 1. Probe target MCP endpoint first: read 401 WWW-Authenticate resource_metadata or detect 200 no-auth.
     let authServerOrigin = origin
     let scopes: string[] | undefined
-    let prMeta = await fetchJson(`${origin}/.well-known/oauth-protected-resource`)
-    if (!prMeta) {
-      try {
-        const probe = await this.fetcher(serverUrl, { method: 'GET', signal: AbortSignal.timeout(6_000) })
+    let prMeta: Record<string, unknown> | null = null
+    let endpointReturnedOk = false
+    let probeStatus: number | null = null
+
+    try {
+      const probe = await this.fetcher(serverUrl, {
+        method: 'GET',
+        headers: { accept: 'application/json, text/event-stream' },
+        signal: AbortSignal.timeout(6_000)
+      })
+      probeStatus = probe.status
+      if (probe.status === 401) {
         const metaUrl = parseWwwAuthenticateResourceMeta(probe.headers.get('www-authenticate'))
         if (metaUrl) prMeta = await fetchJson(metaUrl)
-      } catch {
-        // Ignore probe errors.
+      } else if (probe.status >= 200 && probe.status < 300) {
+        endpointReturnedOk = true
       }
+    } catch {
+      // Ignore probe errors and continue to well-known discovery.
+    }
+
+    // 2. Fallback to RFC 9728 protected resource metadata on origin.
+    if (!prMeta) {
+      prMeta = await fetchJson(`${origin}/.well-known/oauth-protected-resource`)
     }
     if (prMeta) {
       if (Array.isArray(prMeta.authorization_servers) && typeof prMeta.authorization_servers[0] === 'string') {
@@ -153,16 +187,28 @@ export class CapabilityOAuthBroker {
       }
     }
 
-    // 2. Fetch authorization server metadata (RFC 8414 / OIDC).
+    // 3. Fetch authorization server metadata (RFC 8414 / OIDC).
     const asMeta =
       await fetchJson(`${authServerOrigin}/.well-known/oauth-authorization-server`) ??
       await fetchJson(`${authServerOrigin}/.well-known/openid-configuration`)
-    if (!asMeta) return null
-    const authorizationEndpoint = typeof asMeta.authorization_endpoint === 'string' ? asMeta.authorization_endpoint : ''
-    const tokenEndpoint = typeof asMeta.token_endpoint === 'string' ? asMeta.token_endpoint : ''
-    if (!authorizationEndpoint || !tokenEndpoint) return null
-    const registrationEndpoint = typeof asMeta.registration_endpoint === 'string' ? asMeta.registration_endpoint : undefined
-    return { authorizationEndpoint, tokenEndpoint, registrationEndpoint, scopes }
+    if (asMeta) {
+      const authorizationEndpoint = typeof asMeta.authorization_endpoint === 'string' ? asMeta.authorization_endpoint : ''
+      const tokenEndpoint = typeof asMeta.token_endpoint === 'string' ? asMeta.token_endpoint : ''
+      if (authorizationEndpoint && tokenEndpoint) {
+        const registrationEndpoint = typeof asMeta.registration_endpoint === 'string' ? asMeta.registration_endpoint : undefined
+        return { status: 'ok', metadata: { authorizationEndpoint, tokenEndpoint, registrationEndpoint, scopes } }
+      }
+    }
+
+    if (endpointReturnedOk) {
+      return { status: 'not-required', detail: `Endpoint returned HTTP ${probeStatus ?? 200} without requiring OAuth` }
+    }
+    return {
+      status: 'failed',
+      detail: probeStatus !== null
+        ? `No OAuth discovery metadata found at ${authServerOrigin} (endpoint HTTP ${probeStatus})`
+        : `No OAuth discovery metadata found at ${authServerOrigin}`
+    }
   }
 
   /** Cancels an in-progress browser OAuth flow and cleans up its loopback callback server. */
@@ -174,20 +220,75 @@ export class CapabilityOAuthBroker {
   }
 
   /** Runs the full OAuth 2.1 + PKCE flow in the user's browser and saves the credential to the vault. */
-  async startAuth(input: StartOAuthInput): Promise<{ ok: boolean; error?: string; supportsManualTokenFallback?: boolean }> {
+  async startAuth(input: StartOAuthInput): Promise<CapabilityOAuthResult> {
     this.cancel(input.capabilityId)
     this.emit({ capabilityId: input.capabilityId, stage: 'discovering' })
 
-    const meta = await this.discover(input.serverUrl)
-    if (!meta) {
-      const message = 'This remote MCP server does not expose standard MCP OAuth discovery endpoints. You can switch to manual Bearer Token / Header below.'
+    const discovery = await this.discover(input.serverUrl)
+    if (discovery.status === 'not-required') {
       this.emit({
         capabilityId: input.capabilityId,
         stage: 'failed',
-        message,
+        code: 'AUTH_NOT_REQUIRED',
+        detail: discovery.detail,
+        supportsManualTokenFallback: false
+      })
+      return {
+        ok: false,
+        code: 'AUTH_NOT_REQUIRED',
+        error: 'AUTH_NOT_REQUIRED',
+        detail: discovery.detail,
+        supportsManualTokenFallback: false,
+        fallbackHint: 'none'
+      }
+    }
+    if (discovery.status === 'failed') {
+      this.emit({
+        capabilityId: input.capabilityId,
+        stage: 'failed',
+        code: 'OAUTH_DISCOVERY_FAILED',
+        detail: discovery.detail,
         supportsManualTokenFallback: true
       })
-      return { ok: false, error: message, supportsManualTokenFallback: true }
+      return {
+        ok: false,
+        code: 'OAUTH_DISCOVERY_FAILED',
+        error: 'OAUTH_DISCOVERY_FAILED',
+        detail: discovery.detail,
+        supportsManualTokenFallback: true,
+        fallbackHint: 'manual-token'
+      }
+    }
+
+    const meta = discovery.metadata
+    const discoveredEndpoints: CapabilityOAuthDiscoveredEndpoints = {
+      authorizationEndpoint: meta.authorizationEndpoint,
+      tokenEndpoint: meta.tokenEndpoint,
+      ...(meta.registrationEndpoint ? { registrationEndpoint: meta.registrationEndpoint } : {})
+    }
+
+    // Fast-fail before binding a loopback port when neither static clientId nor DCR endpoint is available.
+    let clientId = input.clientId?.trim() || undefined
+    const clientSecret = input.clientSecret?.trim() || undefined
+    if (!clientId && !meta.registrationEndpoint) {
+      const dcrDetail = 'registration_endpoint not advertised by authorization server'
+      this.emit({
+        capabilityId: input.capabilityId,
+        stage: 'failed',
+        code: 'OAUTH_DCR_UNAVAILABLE',
+        detail: dcrDetail,
+        supportsManualTokenFallback: true,
+        discoveredEndpoints
+      })
+      return {
+        ok: false,
+        code: 'OAUTH_DCR_UNAVAILABLE',
+        error: 'OAUTH_DCR_UNAVAILABLE',
+        detail: dcrDetail,
+        supportsManualTokenFallback: true,
+        fallbackHint: 'manual-token',
+        discoveredEndpoints
+      }
     }
 
     const { verifier, challenge, state } = generatePkce()
@@ -201,12 +302,14 @@ export class CapabilityOAuthBroker {
     const addr = server.address()
     if (!addr || typeof addr === 'string') {
       server.close()
-      return { ok: false, error: 'Failed to bind local OAuth callback port.', supportsManualTokenFallback: true }
+      const detail = 'Failed to bind local OAuth callback port.'
+      this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true })
+      return { ok: false, code: 'OAUTH_CALLBACK_FAILED', error: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token' }
     }
     const redirectUri = `http://127.0.0.1:${addr.port}/oauth/callback`
 
     // Dynamic client registration (RFC 7591) when no static client_id is provided.
-    let clientId = input.clientId
+    let dcrDetail = 'registration_endpoint not advertised by authorization server'
     if (!clientId && meta.registrationEndpoint) {
       try {
         const regRes = await this.fetcher(meta.registrationEndpoint, {
@@ -224,16 +327,33 @@ export class CapabilityOAuthBroker {
         if (regRes.ok) {
           const regJson = (await regRes.json()) as Record<string, unknown>
           if (typeof regJson.client_id === 'string' && regJson.client_id) clientId = regJson.client_id
+          else dcrDetail = `DCR response from ${meta.registrationEndpoint} missing client_id`
+        } else {
+          dcrDetail = `DCR rejected by ${meta.registrationEndpoint} (HTTP ${regRes.status})`
         }
-      } catch {
-        // Fall through to manual fallback check below.
+      } catch (error) {
+        dcrDetail = error instanceof Error ? `DCR request failed: ${error.message}` : 'DCR request failed'
       }
     }
     if (!clientId) {
       server.close()
-      const message = 'OAuth dynamic client registration is not available on this server. Use manual Bearer Token / Header instead.'
-      this.emit({ capabilityId: input.capabilityId, stage: 'failed', message, supportsManualTokenFallback: true })
-      return { ok: false, error: message, supportsManualTokenFallback: true }
+      this.emit({
+        capabilityId: input.capabilityId,
+        stage: 'failed',
+        code: 'OAUTH_DCR_UNAVAILABLE',
+        detail: dcrDetail,
+        supportsManualTokenFallback: true,
+        discoveredEndpoints
+      })
+      return {
+        ok: false,
+        code: 'OAUTH_DCR_UNAVAILABLE',
+        error: 'OAUTH_DCR_UNAVAILABLE',
+        detail: dcrDetail,
+        supportsManualTokenFallback: true,
+        fallbackHint: 'manual-token',
+        discoveredEndpoints
+      }
     }
 
     const authUrl = new URL(meta.authorizationEndpoint)
@@ -256,7 +376,7 @@ export class CapabilityOAuthBroker {
         }
         try { server.close() } catch { /* ignore */ }
       }
-      const finish = (result: { ok: boolean; error?: string; supportsManualTokenFallback?: boolean }) => {
+      const finish = (result: CapabilityOAuthResult) => {
         if (settled) return
         settled = true
         cleanup()
@@ -264,17 +384,17 @@ export class CapabilityOAuthBroker {
       }
 
       const timer = setTimeout(() => {
-        const message = 'Authorization timed out waiting for browser callback.'
-        this.emit({ capabilityId: input.capabilityId, stage: 'failed', message, supportsManualTokenFallback: true })
-        finish({ ok: false, error: message, supportsManualTokenFallback: true })
+        const detail = 'Authorization timed out waiting for browser callback.'
+        this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_TIMEOUT', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+        finish({ ok: false, code: 'OAUTH_TIMEOUT', error: 'OAUTH_TIMEOUT', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints })
       }, input.timeoutMs ?? DEFAULT_TIMEOUT_MS)
 
       this.activeFlows.set(input.capabilityId, {
         server,
         timer,
         cancel: () => {
-          this.emit({ capabilityId: input.capabilityId, stage: 'cancelled' })
-          finish({ ok: false, error: 'cancelled' })
+          this.emit({ capabilityId: input.capabilityId, stage: 'cancelled', code: 'OAUTH_CANCELLED' })
+          finish({ ok: false, code: 'OAUTH_CANCELLED', error: 'cancelled', fallbackHint: 'none' })
         }
       })
 
@@ -291,16 +411,16 @@ export class CapabilityOAuthBroker {
         if (errorParam) {
           res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
           res.end(CALLBACK_HTML_ERR(errorParam))
-          this.emit({ capabilityId: input.capabilityId, stage: 'failed', message: errorParam, supportsManualTokenFallback: true })
-          finish({ ok: false, error: errorParam, supportsManualTokenFallback: true })
+          this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail: errorParam, supportsManualTokenFallback: true, discoveredEndpoints })
+          finish({ ok: false, code: 'OAUTH_CALLBACK_FAILED', error: 'OAUTH_CALLBACK_FAILED', detail: errorParam, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints })
           return
         }
         if (!code || returnedState !== state) {
           res.writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
           res.end(CALLBACK_HTML_ERR('Invalid OAuth state or missing code'))
-          const message = 'Invalid OAuth callback state.'
-          this.emit({ capabilityId: input.capabilityId, stage: 'failed', message })
-          finish({ ok: false, error: message })
+          const detail = 'Invalid OAuth callback state.'
+          this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+          finish({ ok: false, code: 'OAUTH_CALLBACK_FAILED', error: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints })
           return
         }
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -313,7 +433,8 @@ export class CapabilityOAuthBroker {
           code,
           redirect_uri: redirectUri,
           client_id: clientId!,
-          code_verifier: verifier
+          code_verifier: verifier,
+          ...(clientSecret ? { client_secret: clientSecret } : {})
         })
         void this.fetcher(meta.tokenEndpoint, {
           method: 'POST',
@@ -342,6 +463,7 @@ export class CapabilityOAuthBroker {
                 tokenType: typeof tokenJson.token_type === 'string' ? tokenJson.token_type : 'Bearer',
                 tokenEndpoint: meta.tokenEndpoint,
                 clientId: clientId!,
+                ...(clientSecret ? { clientSecret } : {}),
                 scopes,
                 expiresAt
               },
@@ -351,17 +473,17 @@ export class CapabilityOAuthBroker {
             finish({ ok: true })
           })
           .catch((error) => {
-            const message = error instanceof Error ? error.message : String(error)
-            this.emit({ capabilityId: input.capabilityId, stage: 'failed', message, supportsManualTokenFallback: true })
-            finish({ ok: false, error: message, supportsManualTokenFallback: true })
+            const detail = error instanceof Error ? error.message : String(error)
+            this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_TOKEN_EXCHANGE_FAILED', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+            finish({ ok: false, code: 'OAUTH_TOKEN_EXCHANGE_FAILED', error: 'OAUTH_TOKEN_EXCHANGE_FAILED', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints })
           })
       })
 
-      this.emit({ capabilityId: input.capabilityId, stage: 'waiting-browser', authorizeUrl: authUrl.toString() })
+      this.emit({ capabilityId: input.capabilityId, stage: 'waiting-browser', authorizeUrl: authUrl.toString(), discoveredEndpoints })
       void Promise.resolve(this.openExternal(authUrl.toString())).catch((error) => {
-        const message = error instanceof Error ? error.message : String(error)
-        this.emit({ capabilityId: input.capabilityId, stage: 'failed', message, supportsManualTokenFallback: true })
-        finish({ ok: false, error: message, supportsManualTokenFallback: true })
+        const detail = error instanceof Error ? error.message : String(error)
+        this.emit({ capabilityId: input.capabilityId, stage: 'failed', code: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, discoveredEndpoints })
+        finish({ ok: false, code: 'OAUTH_CALLBACK_FAILED', error: 'OAUTH_CALLBACK_FAILED', detail, supportsManualTokenFallback: true, fallbackHint: 'manual-token', discoveredEndpoints })
       })
     })
   }
@@ -389,7 +511,7 @@ export class CapabilityOAuthBroker {
     const existing = this.refreshInFlight.get(capabilityId)
     if (existing) return existing
 
-    const promise = this.performRefresh(capabilityId, oauth.tokenEndpoint, oauth.refreshToken, oauth.clientId)
+    const promise = this.performRefresh(capabilityId, oauth.tokenEndpoint, oauth.refreshToken, oauth.clientId, oauth.clientSecret)
       .finally(() => {
         this.refreshInFlight.delete(capabilityId)
       })
@@ -401,13 +523,15 @@ export class CapabilityOAuthBroker {
     capabilityId: string,
     tokenEndpoint: string,
     refreshToken: string,
-    clientId?: string
+    clientId?: string,
+    clientSecret?: string
   ): Promise<string | null> {
     try {
       const body = new URLSearchParams({
         grant_type: 'refresh_token',
         refresh_token: refreshToken,
-        ...(clientId ? { client_id: clientId } : {})
+        ...(clientId ? { client_id: clientId } : {}),
+        ...(clientSecret ? { client_secret: clientSecret } : {})
       })
       const res = await this.fetcher(tokenEndpoint, {
         method: 'POST',

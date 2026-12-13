@@ -748,3 +748,138 @@ describe('Unified Store skeleton & Installed view layout', () => {
     expect(html).not.toContain('backdrop-blur')
   })
 })
+
+describe('Remote MCP OAuth DCR fallback, dual-mode drawer & Toast placement', () => {
+  it('resolves structured error codes to localized messages and auto-switches to manual mode on DCR unavailable', async () => {
+    const {
+      buildManualHeadersPayload,
+      executeDrawerPrimaryAuth,
+      resolveAuthNotice,
+      shouldAutoSwitchToManual
+    } = await import('./CapabilityAuthDrawer')
+    const { t } = await import('../state/i18n')
+
+    const dcrNotice = resolveAuthNotice({
+      code: 'OAUTH_DCR_UNAVAILABLE',
+      error: 'OAuth dynamic client registration is not available on this server.',
+      detail: 'Missing registration_endpoint'
+    })
+    expect(dcrNotice.tone).toBe('info')
+    expect(dcrNotice.message).toBe(t('cap.auth.err.dcrUnavailable'))
+    expect(dcrNotice.message).not.toContain('dynamic client registration is not available')
+    expect(dcrNotice.detail).toBe('Missing registration_endpoint')
+
+    expect(shouldAutoSwitchToManual('OAUTH_DCR_UNAVAILABLE', false)).toBe(true)
+    expect(shouldAutoSwitchToManual('OAUTH_DISCOVERY_FAILED', false)).toBe(true)
+    expect(shouldAutoSwitchToManual('OAUTH_TIMEOUT', false)).toBe(false)
+    expect(shouldAutoSwitchToManual(undefined, true)).toBe(true)
+
+    expect(
+      buildManualHeadersPayload('  Bearer   Bearer  tok_abc \n', [
+        { key: 'X-Tenant', value: '  team-1 \r\n' },
+        { key: '', value: 'ignored' }
+      ])
+    ).toEqual({
+      Authorization: 'Bearer tok_abc',
+      'X-Tenant': 'team-1'
+    })
+
+    const onError = vi.fn()
+    const onNotice = vi.fn()
+    const onClose = vi.fn()
+    const ok = await executeDrawerPrimaryAuth({
+      capabilityId: 'mcp:remote',
+      displayName: 'Remote MCP',
+      wasPending: true,
+      enabled: false,
+      sharedDraft: ['claude'],
+      applySharedDraft: true,
+      projectDir: null,
+      run: async () => ({
+        ok: false,
+        code: 'OAUTH_DCR_UNAVAILABLE',
+        error: 'OAuth dynamic client registration is not available on this server.'
+      }),
+      onNotice,
+      onError,
+      onFallbackToast: vi.fn(),
+      onClose
+    })
+    expect(ok).toBe(false)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onError).toHaveBeenCalledWith(t('cap.auth.err.dcrUnavailable'))
+    expect(onNotice).toHaveBeenCalledWith(
+      expect.objectContaining({ tone: 'info', code: 'OAUTH_DCR_UNAVAILABLE' })
+    )
+  })
+
+  it('renders dual-mode segmented switch, manual Bearer Token form, inline notice, and zero backdrop-blur or native title', async () => {
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { t } = await import('../state/i18n')
+    const { CapabilityAuthPanel, resolveAuthNotice } = await import('./CapabilityAuthDrawer')
+    const noop = () => undefined
+
+    const remoteMcp = makeItem({
+      id: 'mcp:remote',
+      name: 'remote',
+      displayName: 'Remote MCP',
+      kind: 'mcp',
+      enabled: false,
+      mcp: { transport: 'http', url: 'https://remote.mcp.test/mcp', envKeys: [], headerKeys: [] },
+      auth: makeAuth({ method: 'oauth', credentialStatus: 'missing', needsAttention: true })
+    })
+
+    // 1. OAuth mode: segmented switch + custom client toggle, zero backdrop-blur, zero native title in Section 1
+    const oauthHtml = renderToStaticMarkup(createElement(CapabilityAuthPanel, {
+      item: remoteMcp,
+      projectDir: null,
+      onClose: noop,
+      onToast: noop,
+      initialMode: 'oauth'
+    }))
+    const oauthSec1 = oauthHtml.match(/<section[\s\S]*?<\/section>/)?.[0] ?? ''
+    expect(oauthHtml).toContain('data-auth-mode-switch')
+    expect(oauthHtml).toContain('aria-selected="true" data-auth-mode-btn="oauth"')
+    expect(oauthHtml).toContain('aria-selected="false" data-auth-mode-btn="manual"')
+    expect(oauthHtml).toContain(t('cap.auth.mode.oauth'))
+    expect(oauthHtml).toContain(t('cap.auth.mode.manual'))
+    expect(oauthHtml).toContain('data-custom-client-toggle')
+    expect(oauthHtml).not.toContain('backdrop-blur')
+    expect(oauthSec1).not.toMatch(/\stitle="/)
+
+    // 2. Manual mode after DCR fallback: inline localized notice + Bearer input + eye toggle + custom headers + Save & Test
+    const notice = resolveAuthNotice({
+      code: 'OAUTH_DCR_UNAVAILABLE',
+      detail: 'Missing registration_endpoint'
+    })
+    const manualHtml = renderToStaticMarkup(createElement(CapabilityAuthPanel, {
+      item: remoteMcp,
+      projectDir: null,
+      onClose: noop,
+      onToast: noop,
+      initialMode: 'manual',
+      initialNotice: notice
+    }))
+    const manualSec1 = manualHtml.match(/<section[\s\S]*?<\/section>/)?.[0] ?? ''
+    expect(manualHtml).toContain('data-auth-panel-mode="manual"')
+    expect(manualHtml).toContain('data-auth-drawer-error')
+    expect(manualHtml).toContain('data-auth-notice-tone="info"')
+    expect(manualHtml).toContain(t('cap.auth.err.dcrUnavailable'))
+    expect(manualHtml).toContain('data-auth-tech-detail-toggle')
+    expect(manualHtml).toContain('data-manual-bearer-input')
+    expect(manualHtml).toContain('data-bearer-eye-toggle')
+    expect(manualHtml).toContain('data-custom-headers-toggle')
+    expect(manualHtml).toContain('data-manual-save-btn')
+    expect(manualHtml).toContain('data-manual-save-test-btn')
+    expect(manualHtml).not.toContain('backdrop-blur')
+    expect(manualSec1).not.toMatch(/\stitle="/)
+  })
+
+  it('anchors Toasts at bottom-right in standalone store window so it never covers drawer top tabs', async () => {
+    const { toastPlacementStyle } = await import('./Toasts')
+
+    expect(toastPlacementStyle('bottom-right')).toEqual({ inset: 'auto', bottom: 20, right: 20, margin: 0 })
+    expect(toastPlacementStyle('top-right')).toEqual({ inset: 'auto', top: 68, right: 20, margin: 0 })
+  })
+})

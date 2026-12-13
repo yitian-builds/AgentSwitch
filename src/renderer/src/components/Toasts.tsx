@@ -53,7 +53,13 @@ function useModalHost(): HTMLElement {
   return stack.at(-1) ?? document.body
 }
 
-export function Toasts() {
+export function toastPlacementStyle(placement: 'top-right' | 'bottom-right' = 'top-right') {
+  return placement === 'bottom-right'
+    ? { inset: 'auto', bottom: 20, right: 20, margin: 0 }
+    : { inset: 'auto', top: 68, right: 20, margin: 0 }
+}
+
+export function Toasts({ placement = 'top-right' }: { placement?: 'top-right' | 'bottom-right' } = {}) {
   const toasts = useToasts()
   const { dismissToast } = useAppActions()
   const host = useModalHost()
@@ -64,13 +70,15 @@ export function Toasts() {
     if (!el?.showPopover || el.matches(':popover-open')) return
     el.showPopover()
   }, [host])
+  const posStyle = toastPlacementStyle(placement)
   return createPortal(
     <div
       ref={region}
       popover="manual"
       role="region"
       aria-live="polite"
-      style={{ inset: 'auto', top: 68, right: 20, margin: 0 }}
+      data-toast-placement={placement}
+      style={posStyle}
       className="pointer-events-none fixed flex as-toast-stack flex-col gap-2.5 overflow-visible border-0 bg-transparent p-0 text-inherit"
     >
       {toasts.map((toast) => (

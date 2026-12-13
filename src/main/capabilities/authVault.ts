@@ -2,7 +2,7 @@ import { app, safeStorage } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { CAPABILITY_CLI_ORDER, type CapabilityAuthMethod } from '@shared/capabilities'
+import { CAPABILITY_CLI_ORDER, normalizeAuthorizationHeader, type CapabilityAuthMethod } from '@shared/capabilities'
 import type { ProfileKind } from '@shared/types'
 
 /**
@@ -28,6 +28,7 @@ export interface StoredOAuthCredential {
   tokenType?: string
   tokenEndpoint?: string
   clientId?: string
+  clientSecret?: string
   scopes?: string[]
   expiresAt?: number
 }
@@ -255,6 +256,7 @@ export class CapabilityAuthVault {
     input: {
       env?: Record<string, string>
       headers?: Record<string, string>
+      replaceHeaders?: boolean
       accountLabel?: string
       sharedClis?: ProfileKind[]
       defaultSharedClis: ProfileKind[]
@@ -267,15 +269,22 @@ export class CapabilityAuthVault {
     const nextEnv: Record<string, string> = { ...(existing?.env ?? {}) }
     if (input.env) {
       for (const [k, v] of Object.entries(input.env)) {
-        const trimmed = v.trim()
+        const trimmed = v.replace(/[\r\n]+/gu, '').trim()
         if (trimmed) nextEnv[k] = trimmed
       }
     }
-    const nextHeaders: Record<string, string> = { ...(existing?.headers ?? {}) }
+    const nextHeaders: Record<string, string> = input.replaceHeaders ? {} : { ...(existing?.headers ?? {}) }
     if (input.headers) {
       for (const [k, v] of Object.entries(input.headers)) {
-        const trimmed = v.trim()
-        if (trimmed) nextHeaders[k] = trimmed
+        const key = k.replace(/[\r\n]+/gu, '').trim()
+        const trimmed = v.replace(/[\r\n]+/gu, '').trim()
+        if (!key || !trimmed) continue
+        if (/^authorization$/iu.test(key) && /^bearer\s+/iu.test(trimmed)) {
+          const normalized = normalizeAuthorizationHeader(trimmed)
+          if (normalized) nextHeaders[key] = normalized
+        } else {
+          nextHeaders[key] = trimmed
+        }
       }
     }
     const sharedClis = normalizeClis(input.sharedClis ?? existing?.sharedClis ?? input.defaultSharedClis)
