@@ -165,6 +165,7 @@ export function classifyNetworkError(err: unknown): NetworkFailure {
   const combined = `${codeProp} ${raw}`
 
   if (/abort|cancelled|canceled|ERR_ABORTED/i.test(combined)) return { code: 'aborted', message: 'cancelled', raw }
+  if (/SUBPROCESS_UPDATE_TIMEOUT/i.test(combined)) return { code: 'timeout', message: 'Update download timed out', raw }
   if (/STALL_TIMEOUT|stall/i.test(combined)) return { code: 'stall', message: 'Transfer stalled (no data received)', raw }
   if (/LOW_SPEED|too slow/i.test(combined)) return { code: 'low_speed', message: 'Download speed too slow (< 5 KB/s)', raw }
   if (/ETIMEDOUT|CONNECT_TIMEOUT|timed?\s*out|ERR_TIMED_OUT|ERR_CONNECTION_TIMED_OUT/i.test(combined)) return { code: 'timeout', message: 'Connection timed out', raw }

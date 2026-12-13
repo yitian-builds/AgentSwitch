@@ -16,7 +16,7 @@ import { t } from './i18n'
 import { forgetAccountModels, loadModels, reloadAccountModels } from './models'
 
 export type Page = 'workbench' | 'engines' | 'usage'
-export type SettingsSection = 'general' | 'appearance' | 'usage' | 'extensions' | 'data' | 'developer' | 'shortcuts' | 'about'
+export type SettingsSection = 'general' | 'appearance' | 'engines' | 'usage' | 'extensions' | 'data' | 'developer' | 'shortcuts' | 'about'
 
 export interface Toast {
   id: number

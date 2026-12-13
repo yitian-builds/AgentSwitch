@@ -471,7 +471,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
           onClick={() => navigate('usage')}
           trailing={developer ? <UsageSummary /> : undefined}
         />
-        {developer && <NavItem
+        <NavItem
           active={page === 'engines'}
           icon={<IconEngine size={18} className="text-cap-agents" />}
           label={t('nav.engines')}
@@ -483,7 +483,7 @@ export function NavRail({ chatsAvailable, hiddenByMaximize = false, needsTraffic
               </span>
             )
           }
-        />}
+        />
         {developer && <NavItem active={drawer.open} icon={<IconTerminal size={17} />} label={t('mode.terminal')}
           onClick={() => { navigate('workbench'); if (drawer.open) closeDrawer(); else openDrawer() }} />}
         <NavItem active={settingsOpen} icon={<IconGear size={18} strokeWidth={1.75} />} label={t('nav.settings')} onClick={() => openSettings()} trailing={<kbd className="font-mono text-[11px] text-ink-3">⌘,</kbd>} />

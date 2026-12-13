@@ -173,5 +173,21 @@ describe('bundled Node.js runtime', () => {
     writeFileSync(join(globalBin, 'codex'), '#!/usr/bin/env node\n', { mode: 0o755 })
     shellEnv.refreshRuntimePaths()
     expect(shellEnv.findOnPath('codex')).toBe(join(globalBin, 'codex'))
+
+    // Even when an older binary exists in a system PATH directory, managed npm-global/bin takes priority
+    const systemBin = join(dir, 'usr-local-bin')
+    mkdirSync(systemBin, { recursive: true })
+    writeFileSync(join(systemBin, 'codex'), '#!/bin/sh\necho old\n', { mode: 0o755 })
+    const origPath = process.env.PATH
+    process.env.PATH = `${systemBin}:/usr/bin:/bin`
+    delete process.env.AGENTSWITCH_CLEAN_PATH
+    try {
+      vi.resetModules()
+      const shellEnv2 = await import('./shellEnv')
+      await shellEnv2.initShellEnv(join(dir, 'shell-env-priority.json'), () => {})
+      expect(shellEnv2.findOnPath('codex')).toBe(join(globalBin, 'codex'))
+    } finally {
+      process.env.PATH = origPath
+    }
   })
 })

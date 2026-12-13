@@ -134,6 +134,22 @@ export function npmCacheDir(userData = safeUserData()): string | null {
 }
 
 /**
+ * Existing user-writable managed npm global bin directories, prioritized ahead of system PATH
+ * (e.g. `/usr/local/bin`) so AgentSwitch-managed CLI updates immediately shadow stale system installs.
+ */
+export function managedNpmGlobalBins(userData = safeUserData(), fallbackHome?: string): string[] {
+  const candidates: string[] = []
+  const userDataBin = npmGlobalBin(userData)
+  if (userDataBin) candidates.push(userDataBin)
+  if (fallbackHome) candidates.push(join(fallbackHome, '.agentswitch', 'npm-global', 'bin'))
+  const out: string[] = []
+  for (const dir of candidates) {
+    if (isDir(dir) && !out.includes(dir)) out.push(dir)
+  }
+  return out
+}
+
+/**
  * Fallback bin directories appended AFTER the user's own PATH and common install locations:
  * 1. `<userData>/runtime/npm-global/bin` (if created) — CLIs installed via bundled npm
  * 2. `<runtime>/bin` (if bundled) — fallback `node` / `npm` / `npx`

@@ -20,6 +20,8 @@ export type CliInstallErrorCode =
   | 'no_proxy_available'
   | 'dual_route_failed'
   | 'direct_failed'
+  | 'permission_denied'
+  | 'update_timeout'
   | 'install_failed'
   | 'missing_tool'
   | 'unknown'
@@ -43,6 +45,8 @@ export interface CliInstallProgressState {
   etaSeconds: number | null
   errorCode: CliInstallErrorCode | null
   errorMessage: string | null
+  /** Copyable terminal fix command shown for recoverable errors such as EACCES. */
+  fixCommand: string | null
   directError: string | null
   proxyError: string | null
   noProxyDetected: boolean
@@ -71,6 +75,7 @@ export function createIdleCliInstallState(
     etaSeconds: null,
     errorCode: null,
     errorMessage: null,
+    fixCommand: null,
     directError: null,
     proxyError: null,
     noProxyDetected: false,

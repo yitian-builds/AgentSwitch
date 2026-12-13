@@ -27,6 +27,7 @@ import { useUsage } from '../state/usage'
 import { useModelsVersion } from '../state/models'
 import { dims, terminals } from '../lib/terminals'
 import { t } from '../state/i18n'
+import { useSettings } from '../state/settings'
 import { DialogHeader } from '../components/PageDialog'
 import { scrollMovesAnchor } from '../lib/scrollDismiss'
 
@@ -145,6 +146,7 @@ function scrollToEngineTarget(element: HTMLElement | null) {
 }
 
 function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: ProfileState[]; hidden: boolean }) {
+  const developer = useSettings().uiMode === 'developer'
   const { kindState, cliVersions, cliInstallStates } = useAppData()
   const { engineFocus } = useAppLayout()
   const { install, cancelInstall, dismissInstallState, openSettings, refresh, toast, openCliConfig, openAddAccount } = useAppActions()
@@ -184,7 +186,7 @@ function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: 
             <span className="truncate text-[12px] text-ink-3">{installed ? t('eng.updating') : t('eng.installing')}</span>
           ) : installed ? (
             version && (
-              <span className="text-[12px] text-ink-3 tabular-nums" title={ks?.binaryPath ?? undefined}>
+              <span className="text-[12px] text-ink-3 tabular-nums" title={developer ? (ks?.binaryPath ?? undefined) : undefined}>
                 v{version.replace(/^v/, '')}
               </span>
             )
@@ -197,7 +199,7 @@ function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: 
             <Spinner size={12} /> {installed ? t('eng.updatingBadge') : t('eng.installingBadge')}
           </span>
         ) : installed ? (
-          (!getProviderCapabilities(kind).isUnmaintained || ks?.updateCommand) && <button className={btnText} onClick={() => void install(kind, true)} title={ks?.updateCommand || ks?.installCommand}>
+          (!getProviderCapabilities(kind).isUnmaintained || ks?.updateCommand) && <button className={btnText} onClick={() => void install(kind, true)} title={developer ? (ks?.updateCommand || ks?.installCommand) : undefined}>
             {t('eng.checkUpdate')}
           </button>
         ) : (
@@ -205,14 +207,16 @@ function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: 
             <button className={btnText} onClick={() => void recheck()} disabled={checking} title={t('eng.recheckHint')}>
               {checking ? <Spinner size={12} /> : t('eng.recheck')}
             </button>
-            <button className={btnSolid} onClick={() => void install(kind)} title={ks?.installCommand}>
+            <button className={btnSolid} onClick={() => void install(kind)} title={developer ? ks?.installCommand : undefined}>
               <IconDownload size={13} /> {t('eng.install')}
             </button>
           </>
         )}
-        <button type="button" className={btnIcon} onClick={() => openCliConfig(kind)} title={t('eng.cliSettings')} aria-label={t('eng.cliSettings')}>
-          <IconGear size={16} strokeWidth={1.6} />
-        </button>
+        {developer && (
+          <button type="button" className={btnIcon} onClick={() => openCliConfig(kind)} title={t('eng.cliSettings')} aria-label={t('eng.cliSettings')}>
+            <IconGear size={16} strokeWidth={1.6} />
+          </button>
+        )}
       </div>
 
       {installState && (
@@ -255,6 +259,7 @@ function EngineGroup({ kind, accounts, hidden }: { kind: ProfileKind; accounts: 
 }
 
 function AccountRow({ account: a, cliReady }: { account: ProfileState; cliReady: boolean }) {
+  const developer = useSettings().uiMode === 'developer'
   const { engineFocus } = useAppLayout()
   const { openLogin, openConfig, openDrawer, removeAccount, toast } = useAppActions()
   useModelsVersion() // model labels resolve once the list is cached
@@ -387,7 +392,7 @@ function AccountRow({ account: a, cliReady }: { account: ProfileState; cliReady:
                   ]
                 : []),
             ...(a.loggedIn ? [] : [{ label: t('eng.accountSettings'), run: () => openConfig(a.id) }]),
-            { label: t('eng.openTerminal'), run: () => void openTerminal() },
+            ...(developer ? [{ label: t('eng.openTerminal'), run: () => void openTerminal() }] : []),
             { label: t('common.rename'), run: () => setEditing(true) },
             { label: t('eng.deleteAccount'), run: () => void removeAccount(a.id), destructive: true }
           ]}

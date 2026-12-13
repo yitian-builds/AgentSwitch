@@ -9,6 +9,7 @@ import type { SettingsSection as SettingsTab } from '../state/AppContext'
 
 const fixture = vi.hoisted(() => ({
   tab: 'general' as SettingsTab,
+  uiMode: 'simple' as 'simple' | 'developer',
   update: vi.fn<() => AppUpdateState>(),
   openSettings: vi.fn(),
   setQuery: vi.fn(),
@@ -23,7 +24,15 @@ vi.mock('react', async (load) => {
 vi.mock('../state/AppContext', () => ({
   useAppOverlays: () => ({ settingsOpen: true, settingsSection: fixture.tab, settingsAutoDownloadSeq: 0 }),
   useAppActions: () => ({ openSettings: fixture.openSettings }),
-  useAppData: () => ({ profiles: [], cliVersions: {} }),
+  useAppData: () => ({
+    profiles: [],
+    cliVersions: { claude: '2.1.0', codex: '1.4.0' },
+    cliInstallStates: {},
+    kindState: (kind: string) =>
+      kind === 'claude' || kind === 'codex'
+        ? { kind, binaryPath: `/usr/local/bin/${kind}`, installing: false, installCommand: `npm i -g ${kind}`, updateCommand: `${kind} update` }
+        : { kind, binaryPath: null, installing: false, installCommand: `npm i -g ${kind}`, updateCommand: '' }
+  }),
   useAppDrawer: () => ({ drawer: { open: false } })
 }))
 
@@ -33,7 +42,7 @@ vi.mock('../state/i18n', () => ({
 }))
 vi.mock('../state/theme', () => ({ useTheme: () => ({ mode: 'system' }) }))
 vi.mock('../state/settings', () => ({
-  useSettings: () => ({ uiMode: 'simple', sendKey: 'enter', quotaWarn: 80 }),
+  useSettings: () => ({ uiMode: fixture.uiMode, sendKey: 'enter', quotaWarn: 80 }),
   sendKeys: () => ({ send: '↩', newline: '⇧↩' })
 }))
 vi.mock('../state/chat', () => ({ useChatStatus: () => 'ready' }))
@@ -66,6 +75,7 @@ vi.mock('./SettingsPrimitives', async (load) => {
 const tabs = [
   ['general', 'set.general', 'set.networkProxy', 'proxy'],
   ['appearance', 'set.appearance', 'set.theme', 'theme'],
+  ['engines', 'set.engines', 'set.enginesDesc', 'codex'],
   ['usage', 'set.usage', 'set.threshold', '80%'],
   ['extensions', 'set.extensions', '', 'mcp'],
   ['data', 'set.data', 'set.historyIndex', 'rescan'],
@@ -82,6 +92,7 @@ function renderDialog(tab: SettingsTab, query = '') {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  fixture.uiMode = 'simple'
   fixture.searchDestinations.clear()
   fixture.update.mockReturnValue(createInitialAppUpdateState('0.1.14'))
 })
@@ -146,6 +157,25 @@ describe('SettingsDialog', () => {
   it('highlights the matched text in an About result', () => {
     const markup = renderDialog('about', 'about')
     expect(markup).toMatch(/<mark[^>]*>About<\/mark>/)
+  })
+
+  it('renders Model Engines entry and update/install actions in Simple Mode while hiding developer-only items', () => {
+    fixture.uiMode = 'simple'
+    const markup = renderDialog('engines')
+    expect(markup).toContain(translate('en', 'set.engines'))
+    expect(markup).toContain(translate('en', 'eng.checkUpdate'))
+    expect(markup).toContain(translate('en', 'eng.install'))
+    expect(markup).toContain('v2.1.0')
+    expect(markup).not.toContain('data-engine-binary-path="true"')
+    expect(markup).not.toContain('data-engine-cli-settings="true"')
+  })
+
+  it('shows developer-only binary paths and CLI settings controls in Developer Mode', () => {
+    fixture.uiMode = 'developer'
+    const markup = renderDialog('engines')
+    expect(markup).toContain('data-engine-binary-path="true"')
+    expect(markup).toContain('/usr/local/bin/codex')
+    expect(markup).toContain('data-engine-cli-settings="true"')
   })
 })
 

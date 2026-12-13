@@ -1,7 +1,8 @@
-import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdirSync, rmSync } from 'node:fs'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { constants as fsConstants, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { access as fsAccess } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   SlidingSpeedTracker,
   computeProgressMetrics,
@@ -27,11 +28,42 @@ import {
   type NetworkFailure
 } from './cliInstallProxy'
 import { buildInstallSpec, installCommand, kindBinaryPath, missingInstallTool } from './profiles'
-import { refreshRuntimePaths } from './shellEnv'
+import { npmCacheDir, npmGlobalPrefix } from './runtime'
+import { realHome, refreshRuntimePaths } from './shellEnv'
 
 const PROGRESS_THROTTLE_MS = 120
 const MAX_DETAIL_LOG_CHARS = 8_000
-const DIRECT_CMD_IDLE_TIMEOUT_MS = 12_000
+/**
+ * Black-box CLI subprocesses (e.g. `claude update`, `agy update`, `kiro-cli update`, install scripts)
+ * often download large binaries silently without emitting stdout/stderr progress bytes.
+ * Never apply the 8-10s HTTP stream stall fuse here; allow a generous silent window + total cap.
+ */
+export const CLI_SUBPROCESS_SILENT_TIMEOUT_MS = 240_000
+export const CLI_SUBPROCESS_TOTAL_TIMEOUT_MS = 600_000
+
+export class CliPermissionError extends Error {
+  readonly fixCommand: string
+  readonly raw: string
+
+  constructor(message: string, fixCommand: string, raw: string) {
+    super(message)
+    this.name = 'CliPermissionError'
+    this.fixCommand = fixCommand
+    this.raw = raw
+  }
+}
+
+export class CliUpdateTimeoutError extends Error {
+  readonly hadProgress: boolean
+  readonly raw: string
+
+  constructor(message: string, hadProgress: boolean, raw: string) {
+    super(message)
+    this.name = 'CliUpdateTimeoutError'
+    this.hadProgress = hadProgress
+    this.raw = raw
+  }
+}
 
 export interface CliInstallerDeps {
   broadcastProgress: (state: CliInstallProgressState) => void
@@ -39,6 +71,19 @@ export interface CliInstallerDeps {
   onCliUpdated: (kind: ProfileKind, meta: { source: CliInstallAction }) => Promise<CliUpdatedEvent>
   network?: CliInstallerNetworkDeps
   tempRoot?: string
+  /** Optional overrides primarily used by unit tests. */
+  subprocessSilentTimeoutMs?: number
+  subprocessTotalTimeoutMs?: number
+  resolveNpmGlobalPrefix?: (env: Record<string, string>) => Promise<string | null>
+  checkDirWritable?: (dir: string) => Promise<boolean>
+  managedNpmPrefix?: () => string
+  managedNpmCache?: () => string
+  installCommand?: (kind: ProfileKind, update: boolean) => string
+  missingInstallTool?: (kind: ProfileKind, update: boolean) => string | null
+  buildInstallSpec?: (kind: ProfileKind, update: boolean, nonInteractive: boolean) => ReturnType<typeof buildInstallSpec>
+  kindBinaryPath?: (kind: ProfileKind) => string | null
+  refreshRuntimePaths?: () => void
+  spawnCommand?: typeof spawn
 }
 
 interface ActiveJob {
@@ -78,6 +123,80 @@ export function parseOutputHints(text: string): { percent?: number; version?: st
   const verMatch = /\bv?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/.exec(text)
   if (verMatch) out.version = verMatch[1]
   return out
+}
+
+/** True when a black-box CLI subprocess has already emitted progress indicating network connectivity. */
+export function hasSubprocessProgressOutput(output: string): boolean {
+  return /(?:Checking for updates|Updating\s+(?:to|from)|Downloading|Fetching|Installing|Extracting|Unpacking|Migrating|\b\d{1,3}%\b)/i.test(
+    output
+  )
+}
+
+/** True when installer output or error text indicates filesystem permission denial (EACCES / EPERM). */
+export function isPermissionDeniedOutput(output: string): boolean {
+  return /(?:EACCES|EPERM|permission denied)/i.test(output)
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+export function buildPermissionFixCommand(targetArg: string, managedPrefix: string): string {
+  const quoted = shellQuote(managedPrefix)
+  return `mkdir -p ${quoted} && npm install -g --prefix ${quoted} ${targetArg}`
+}
+
+async function defaultCheckWritable(targetPath: string): Promise<boolean> {
+  let cursor = targetPath
+  while (!existsSync(cursor)) {
+    const parent = dirname(cursor)
+    if (parent === cursor) break
+    cursor = parent
+  }
+  try {
+    await fsAccess(cursor, fsConstants.W_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Verifies that the active global npm prefix's `lib/node_modules`, target package (and scope dir),
+ * and `bin/` directory are writable by the current user before running `npm install -g`.
+ */
+export async function checkNpmGlobalPrefixWritable(
+  prefix: string,
+  pkgName: string,
+  checkWritable: (dir: string) => Promise<boolean> = defaultCheckWritable
+): Promise<boolean> {
+  const nodeModulesDir = join(prefix, 'lib', 'node_modules')
+  const binDir = join(prefix, 'bin')
+  const targets = [nodeModulesDir, binDir]
+
+  const parts = pkgName.split('/').filter(Boolean)
+  if (parts.length === 2 && parts[0].startsWith('@')) {
+    const scopeDir = join(nodeModulesDir, parts[0])
+    if (existsSync(scopeDir)) targets.push(scopeDir)
+  }
+  const pkgDir = join(nodeModulesDir, ...parts)
+  if (existsSync(pkgDir)) targets.push(pkgDir)
+
+  for (const dir of targets) {
+    if (!(await checkWritable(dir))) return false
+  }
+  return true
+}
+
+async function resolveCurrentNpmPrefix(env: Record<string, string>): Promise<string | null> {
+  if (env.npm_config_prefix?.trim()) return env.npm_config_prefix.trim()
+  return new Promise((resolve) => {
+    execFile('npm', ['prefix', '-g'], { env, timeout: 5_000 }, (err, stdout) => {
+      if (err) return resolve(null)
+      const trimmed = stdout?.trim()
+      resolve(trimmed || null)
+    })
+  })
 }
 
 function looksLikeNetworkFailure(output: string): boolean {
@@ -246,22 +365,28 @@ export class CliInstallerManager {
       detailLog = appendLog(detailLog, line)
     }
 
+    const getInstallCommand = this.deps.installCommand ?? installCommand
+    const getMissingTool = this.deps.missingInstallTool ?? missingInstallTool
+    const getBinaryPath = this.deps.kindBinaryPath ?? kindBinaryPath
+    const doRefreshRuntimePaths = this.deps.refreshRuntimePaths ?? refreshRuntimePaths
+
     try {
-      const missing = missingInstallTool(kind, action === 'update')
+      const missing = getMissingTool(kind, action === 'update')
       if (missing) {
         const errState: CliInstallProgressState = {
           ...this.getState(kind),
           stage: 'error',
           errorCode: 'missing_tool',
           errorMessage: `Missing required tool: ${missing}`,
-          detailLog: `Required tool "${missing}" was not found on PATH for command: ${installCommand(kind, action === 'update')}`,
+          fixCommand: null,
+          detailLog: `Required tool "${missing}" was not found on PATH for command: ${getInstallCommand(kind, action === 'update')}`,
           updatedAt: Date.now()
         }
         this.publish(errState, true)
         return errState
       }
 
-      const cmd = installCommand(kind, action === 'update')
+      const cmd = getInstallCommand(kind, action === 'update')
       const npmPkg = parseNpmGlobalPackage(cmd)
       const curlScriptUrl = parseCurlPipeScriptUrl(cmd)
 
@@ -285,9 +410,9 @@ export class CliInstallerManager {
 
       // Stage 4: Verify binary & refresh version
       this.patch(kind, { stage: 'verifying', percent: 100, bytesPerSecond: 0, etaSeconds: 0, detailLog }, true)
-      refreshRuntimePaths()
+      doRefreshRuntimePaths()
       const updated = await this.deps.onCliUpdated(kind, { source: action })
-      const verifiedPath = updated.binaryPath ?? kindBinaryPath(kind)
+      const verifiedPath = updated.binaryPath ?? getBinaryPath(kind)
       if (!verifiedPath) {
         throw new Error('Installation finished, but the CLI executable was not found on PATH')
       }
@@ -301,6 +426,7 @@ export class CliInstallerManager {
         etaSeconds: 0,
         errorCode: null,
         errorMessage: null,
+        fixCommand: null,
         detailLog,
         updatedAt: Date.now()
       }
@@ -317,6 +443,44 @@ export class CliInstallerManager {
         return cancelled
       }
 
+      if (err instanceof CliPermissionError) {
+        const errorState: CliInstallProgressState = {
+          ...this.getState(kind),
+          stage: 'error',
+          bytesPerSecond: 0,
+          etaSeconds: null,
+          errorCode: 'permission_denied',
+          errorMessage: err.message,
+          fixCommand: err.fixCommand,
+          directError: null,
+          proxyError: null,
+          noProxyDetected: false,
+          detailLog: appendLog(detailLog, `\n[permission-error] ${err.raw}\n`),
+          updatedAt: Date.now()
+        }
+        this.publish(errorState, true)
+        return errorState
+      }
+
+      if (err instanceof CliUpdateTimeoutError) {
+        const errorState: CliInstallProgressState = {
+          ...this.getState(kind),
+          stage: 'error',
+          bytesPerSecond: 0,
+          etaSeconds: null,
+          errorCode: 'update_timeout',
+          errorMessage: 'Update download timed out; please retry or check your network speed',
+          fixCommand: null,
+          directError: null,
+          proxyError: null,
+          noProxyDetected: false,
+          detailLog: appendLog(detailLog, `\n[update-timeout] ${err.raw || err.message}\n`),
+          updatedAt: Date.now()
+        }
+        this.publish(errorState, true)
+        return errorState
+      }
+
       if (err instanceof CliRouteError) {
         const errorState: CliInstallProgressState = {
           ...this.getState(kind),
@@ -325,6 +489,7 @@ export class CliInstallerManager {
           etaSeconds: null,
           errorCode: err.code === 'no_proxy_available' ? 'no_proxy_available' : 'dual_route_failed',
           errorMessage: err.message,
+          fixCommand: null,
           directError: err.directError.message,
           proxyError: err.proxyError?.message ?? null,
           noProxyDetected: err.noProxyDetected,
@@ -336,13 +501,15 @@ export class CliInstallerManager {
       }
 
       const failure = classifyNetworkError(err)
+      const isPermission = failure.code === 'permission' || isPermissionDeniedOutput(detailLog)
       const errorState: CliInstallProgressState = {
         ...this.getState(kind),
         stage: 'error',
         bytesPerSecond: 0,
         etaSeconds: null,
-        errorCode: 'install_failed',
+        errorCode: isPermission ? 'permission_denied' : 'install_failed',
         errorMessage: failure.message,
+        fixCommand: null,
         detailLog: appendLog(detailLog, `\n[error] ${failure.raw}\n`),
         updatedAt: Date.now()
       }
@@ -355,7 +522,8 @@ export class CliInstallerManager {
    * npm-based CLI install/update:
    * 1. Query registry metadata (direct-first -> proxy fallback) to resolve target version & tarball URL(s)
    * 2. Stream-download core tarball + matching platform binary optionalDependency tarball with live bytes & sliding-window speed
-   * 3. Run local `npm install -g` using the winning route's isolated env
+   * 3. Pre-check global npm prefix write permissions; if not writable, switch to user-writable managed prefix
+   * 4. Run local `npm install -g` using the winning route's isolated env
    */
   private async runNpmPackageInstall(
     kind: ProfileKind,
@@ -487,7 +655,7 @@ export class CliInstallerManager {
       log(`[downloaded] ${item.label} (${dlRes.downloadedBytes} bytes via ${dlRes.route})\n`)
     }
 
-    // Stage 3: Install locally with the winning route's env
+    // Stage 3: Pre-check global npm write permission & install locally with the winning route's env
     this.patch(
       kind,
       {
@@ -502,11 +670,56 @@ export class CliInstallerManager {
       true
     )
 
-    const spec = buildInstallSpec(kind, action === 'update', true)
+    const getSpec = this.deps.buildInstallSpec ?? buildInstallSpec
+    const spec = getSpec(kind, action === 'update', true)
     const targetArg = targetVersion ? `${pkg.pkgName}@${targetVersion}` : `${pkg.pkgName}@${pkg.tag}`
-    const installCmd = `npm install -g ${targetArg}`
-    const env = winningRoute === 'proxy' && winningProxyUrl ? buildProxyEnv(spec.env, winningProxyUrl) : buildDirectEnv(spec.env)
-    await this.runShellCommand({ shell: spec.shell, args: ['-fc', installCmd], cwd: spec.cwd, env }, job, (text) => log(text))
+    let env = winningRoute === 'proxy' && winningProxyUrl ? buildProxyEnv(spec.env, winningProxyUrl) : buildDirectEnv(spec.env)
+
+    const activePrefix = await (this.deps.resolveNpmGlobalPrefix ?? resolveCurrentNpmPrefix)(env)
+    const prefixWritable = activePrefix
+      ? await checkNpmGlobalPrefixWritable(activePrefix, pkg.pkgName, this.deps.checkDirWritable)
+      : false
+
+    const managedPrefix = this.deps.managedNpmPrefix?.() ?? npmGlobalPrefix() ?? join(realHome, '.agentswitch', 'npm-global')
+    const managedCache = this.deps.managedNpmCache?.() ?? npmCacheDir() ?? join(realHome, '.agentswitch', 'npm-cache')
+
+    let installCmd: string
+    if (!prefixWritable) {
+      const managedBin = join(managedPrefix, 'bin')
+      mkdirSync(managedBin, { recursive: true })
+      mkdirSync(join(managedPrefix, 'lib', 'node_modules'), { recursive: true })
+      mkdirSync(managedCache, { recursive: true })
+      env = {
+        ...env,
+        npm_config_prefix: managedPrefix,
+        npm_config_cache: managedCache,
+        PATH: [managedBin, env.PATH].filter(Boolean).join(':')
+      }
+      installCmd = `npm install -g --prefix ${shellQuote(managedPrefix)} ${targetArg}`
+      log(
+        `[npm-prefix] Global npm prefix (${activePrefix ?? 'unknown'}) is not writable; switching to managed prefix ${managedPrefix}\n`
+      )
+    } else {
+      installCmd = `npm install -g ${targetArg}`
+    }
+
+    let npmOutput = ''
+    try {
+      await this.runShellCommand({ shell: spec.shell, args: ['-fc', installCmd], cwd: spec.cwd, env }, job, (text) => {
+        npmOutput = appendLog(npmOutput, text)
+        log(text)
+      })
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err)
+      if (isPermissionDeniedOutput(rawMsg) || isPermissionDeniedOutput(npmOutput)) {
+        throw new CliPermissionError(
+          'Missing write permission for the global npm directory',
+          buildPermissionFixCommand(targetArg, managedPrefix),
+          npmOutput.trim() || rawMsg
+        )
+      }
+      throw err
+    }
   }
 
   /**
@@ -544,7 +757,11 @@ export class CliInstallerManager {
     })
     log(`[script-ready] ${dl.downloadedBytes} bytes via ${dl.route}\n`)
 
-    const spec = buildInstallSpec(kind, action === 'update', true)
+    const getSpec = this.deps.buildInstallSpec ?? buildInstallSpec
+    const spec = getSpec(kind, action === 'update', true)
+    const silentTimeoutMs = this.deps.subprocessSilentTimeoutMs ?? CLI_SUBPROCESS_SILENT_TIMEOUT_MS
+    const totalTimeoutMs = this.deps.subprocessTotalTimeoutMs ?? CLI_SUBPROCESS_TOTAL_TIMEOUT_MS
+
     const runWithRoute = async (route: CliNetworkRoute, proxyUrl: string | null) => {
       const env = route === 'proxy' && proxyUrl ? buildProxyEnv(spec.env, proxyUrl) : buildDirectEnv(spec.env)
       this.patch(kind, { stage: 'downloading', route, percent: null, bytesPerSecond: 0, etaSeconds: null }, true)
@@ -563,7 +780,7 @@ export class CliInstallerManager {
             })
           }
         },
-        route === 'direct' ? DIRECT_CMD_IDLE_TIMEOUT_MS : undefined
+        { silentTimeoutMs, totalTimeoutMs }
       )
       return output
     }
@@ -576,7 +793,7 @@ export class CliInstallerManager {
     try {
       await runWithRoute('direct', null)
     } catch (directErr) {
-      if (job.controller.signal.aborted) throw directErr
+      if (job.controller.signal.aborted || directErr instanceof CliUpdateTimeoutError) throw directErr
       const directFailure = classifyNetworkError(directErr)
       const proxy = await detectUserProxy(scriptUrl, this.deps.network)
       if (!proxy) {
@@ -591,6 +808,7 @@ export class CliInstallerManager {
       try {
         await runWithRoute('proxy', proxy.url)
       } catch (proxyErr) {
+        if (proxyErr instanceof CliUpdateTimeoutError) throw proxyErr
         const proxyFailure = classifyNetworkError(proxyErr)
         throw new CliRouteError({
           code: 'dual_route_failed',
@@ -606,6 +824,7 @@ export class CliInstallerManager {
   /**
    * Native CLI updater (`claude update`, `agy update`, `kiro-cli update`, or custom command):
    * Strict direct-first env -> on network failure/timeout auto-detect proxy & retry -> structured dual-route error.
+   * Uses generous silent & total timeouts because black-box CLIs do not stream byte progress to stdout.
    */
   private async runDirectThenProxyCommand(
     kind: ProfileKind,
@@ -614,7 +833,10 @@ export class CliInstallerManager {
     job: ActiveJob,
     log: (s: string) => void
   ): Promise<void> {
-    const spec = buildInstallSpec(kind, action === 'update', true)
+    const getSpec = this.deps.buildInstallSpec ?? buildInstallSpec
+    const spec = getSpec(kind, action === 'update', true)
+    const silentTimeoutMs = this.deps.subprocessSilentTimeoutMs ?? CLI_SUBPROCESS_SILENT_TIMEOUT_MS
+    const totalTimeoutMs = this.deps.subprocessTotalTimeoutMs ?? CLI_SUBPROCESS_TOTAL_TIMEOUT_MS
     const probeUrl =
       kind === 'claude'
         ? 'https://claude.ai'
@@ -640,7 +862,7 @@ export class CliInstallerManager {
             ...(hints.version ? { targetVersion: hints.version } : {})
           })
         },
-        route === 'direct' ? DIRECT_CMD_IDLE_TIMEOUT_MS : undefined
+        { silentTimeoutMs, totalTimeoutMs }
       )
     }
 
@@ -648,7 +870,7 @@ export class CliInstallerManager {
     try {
       await execOnce('direct', null)
     } catch (directErr) {
-      if (job.controller.signal.aborted) throw directErr
+      if (job.controller.signal.aborted || directErr instanceof CliUpdateTimeoutError) throw directErr
       const rawMsg = directErr instanceof Error ? directErr.message : String(directErr)
       const directFailure: NetworkFailure = classifyNetworkError(directErr)
       if (!looksLikeNetworkFailure(rawMsg) && directFailure.code === 'unknown') {
@@ -673,6 +895,7 @@ export class CliInstallerManager {
       try {
         await execOnce('proxy', proxy.url)
       } catch (proxyErr) {
+        if (proxyErr instanceof CliUpdateTimeoutError) throw proxyErr
         const proxyFailure = classifyNetworkError(proxyErr)
         throw new CliRouteError({
           code: 'dual_route_failed',
@@ -689,11 +912,12 @@ export class CliInstallerManager {
     spec: { shell: string; args: string[]; cwd: string; env: Record<string, string> },
     job: ActiveJob,
     onChunk: (text: string) => void,
-    idleTimeoutMs?: number
+    timeouts?: { silentTimeoutMs?: number; totalTimeoutMs?: number }
   ): Promise<void> {
     return new Promise((resolve, reject) => {
       if (job.controller.signal.aborted) return reject(new Error('ERR_ABORTED'))
-      const child: ChildProcess = spawn(spec.shell, spec.args, {
+      const spawnFn = this.deps.spawnCommand ?? spawn
+      const child: ChildProcess = spawnFn(spec.shell, spec.args, {
         cwd: spec.cwd,
         env: spec.env,
         stdio: ['ignore', 'pipe', 'pipe']
@@ -701,11 +925,15 @@ export class CliInstallerManager {
 
       let settled = false
       let outputTail = ''
-      let idleTimer: NodeJS.Timeout | null = null
+      let sawProgress = false
+      let silentTimer: NodeJS.Timeout | null = null
+      let totalTimer: NodeJS.Timeout | null = null
 
       const cleanup = () => {
-        if (idleTimer) clearTimeout(idleTimer)
-        idleTimer = null
+        if (silentTimer) clearTimeout(silentTimer)
+        if (totalTimer) clearTimeout(totalTimer)
+        silentTimer = null
+        totalTimer = null
         job.killChild = null
         job.controller.signal.removeEventListener('abort', onAbort)
       }
@@ -723,21 +951,42 @@ export class CliInstallerManager {
         reject(err)
       }
 
-      const armIdle = () => {
-        if (!idleTimeoutMs) return
-        if (idleTimer) clearTimeout(idleTimer)
-        idleTimer = setTimeout(() => fail(new Error('CONNECT_TIMEOUT: installer produced no output')), idleTimeoutMs)
+      const handleTimeout = () => {
+        if (sawProgress) {
+          fail(
+            new CliUpdateTimeoutError(
+              'SUBPROCESS_UPDATE_TIMEOUT: Update download timed out; please retry or check your network speed',
+              true,
+              outputTail
+            )
+          )
+        } else {
+          fail(new Error('CONNECT_TIMEOUT: installer produced no output'))
+        }
       }
-      armIdle()
+
+      const armSilent = () => {
+        if (!timeouts?.silentTimeoutMs) return
+        if (silentTimer) clearTimeout(silentTimer)
+        silentTimer = setTimeout(handleTimeout, timeouts.silentTimeoutMs)
+      }
+      armSilent()
+
+      if (timeouts?.totalTimeoutMs) {
+        totalTimer = setTimeout(handleTimeout, timeouts.totalTimeoutMs)
+      }
 
       const onAbort = () => fail(new Error('ERR_ABORTED'))
       job.controller.signal.addEventListener('abort', onAbort, { once: true })
 
       const handleData = (buf: Buffer) => {
         if (settled) return
-        armIdle()
+        armSilent()
         const text = buf.toString('utf8')
         outputTail = appendLog(outputTail, text)
+        if (!sawProgress && hasSubprocessProgressOutput(outputTail)) {
+          sawProgress = true
+        }
         onChunk(text)
       }
 

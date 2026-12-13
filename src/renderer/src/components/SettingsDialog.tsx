@@ -12,6 +12,9 @@ import { openOnboarding } from '../state/onboarding'
 import { sendKeys, setSetting, useSettings, type SendKey } from '../state/settings'
 import { KIND_META, accountBadge, isReady } from '../lib/ui'
 import { BrandMark, KindAvatar, Segmented } from './common'
+import { isCliInstallActiveStage } from '@shared/cliInstall'
+import { getProviderCapabilities } from '@shared/providerCapabilities'
+import { CliInstallPanel } from './CliInstallPanel'
 import { ExportThreadsDialog, ImportThreadsDialog, todayStamp } from './ThreadTransferDialog'
 import { TransferProgressModal } from './TransferProgressModal'
 import { SheetCloseButton, WorkspaceSheetModal } from './WorkspaceSheetModal'
@@ -29,9 +32,11 @@ import {
   IconCopy,
   IconDatabase,
   IconDownload,
+  IconEngine,
   IconExternal,
   IconFolder,
   IconGauge,
+  IconGear,
   IconInfo,
   IconKeyboard,
   IconMoon,
@@ -52,6 +57,7 @@ const LICENSE_URL = `${GITHUB_REPO}/blob/main/LICENSE`
 const SECTIONS: { id: SettingsTab; Icon: (p: { size?: number }) => ReactElement; tone: string }[] = [
   { id: 'general', Icon: IconSliders, tone: 'bg-slate-500/12 text-slate-700 dark:text-slate-300' },
   { id: 'appearance', Icon: IconSun, tone: 'bg-cap-plugins-soft text-cap-plugins' },
+  { id: 'engines', Icon: IconEngine, tone: 'bg-cap-agents-soft text-cap-agents' },
   { id: 'usage', Icon: IconGauge, tone: 'bg-engine-codex-soft text-engine-codex' },
   { id: 'extensions', Icon: IconPuzzle, tone: 'bg-cap-skills-soft text-cap-skills' },
   { id: 'data', Icon: IconDatabase, tone: 'bg-engine-gemini-soft text-engine-gemini' },
@@ -82,6 +88,20 @@ interface Item {
 }
 
 const ITEMS: Item[] = [
+  {
+    id: 'engines',
+    section: 'engines',
+    title: 'set.engines',
+    hint: 'set.enginesDesc',
+    keys: ['eng.checkUpdate', 'eng.install', 'eng.installed', 'eng.notInstalled'],
+    words: 'engines cli claude codex gemini kiro update install version 模型 引擎 更新 安装 版本 エンジン アップデート',
+    Body: ({ title, onOpen }) => (
+      <button type="button" className="w-full px-4 py-3 text-left hover:bg-fill" onClick={onOpen}>
+        <span className="block text-[13.5px] text-ink">{title}</span>
+        <span className="mt-0.5 block text-[12px] leading-relaxed text-ink-3">{t('set.enginesDesc')}</span>
+      </button>
+    )
+  },
   {
     id: 'extensions',
     section: 'extensions',
@@ -255,7 +275,7 @@ const ITEMS: Item[] = [
 ]
 
 /** Cards per section: ids that share one card. */
-const LAYOUT: Record<Exclude<SettingsTab, 'about' | 'extensions'>, string[][]> = {
+const LAYOUT: Record<Exclude<SettingsTab, 'about' | 'extensions' | 'engines'>, string[][]> = {
   general: [['language'], ['sendKey', 'defaultDriver'], ['networkProxy'], ['onboarding']],
   appearance: [['theme'], ['uiMode']],
   usage: [['probe', 'threshold']],
@@ -265,7 +285,7 @@ const LAYOUT: Record<Exclude<SettingsTab, 'about' | 'extensions'>, string[][]> =
 }
 
 const byId = new Map(ITEMS.map((i) => [i.id, i]))
-const SECTION_KEY = { general: 'set.general', appearance: 'set.appearance', usage: 'set.usage', extensions: 'set.extensions', data: 'set.data', developer: 'set.developer', shortcuts: 'set.shortcuts', about: 'set.about' } as const
+const SECTION_KEY = { general: 'set.general', appearance: 'set.appearance', engines: 'set.engines', usage: 'set.usage', extensions: 'set.extensions', data: 'set.data', developer: 'set.developer', shortcuts: 'set.shortcuts', about: 'set.about' } as const
 
 let index: Map<string, string> | null = null
 /** Lower-cased search text per item, in every language (built once). */
@@ -505,8 +525,126 @@ function ExtensionsSettingsPanel({ onClose }: { onClose?: () => void }) {
   )
 }
 
+function EnginesSettingsPanel({ onClose }: { onClose?: () => void }) {
+  const developer = useSettings().uiMode === 'developer'
+  const { kindState, cliVersions, cliInstallStates } = useAppData()
+  const { install, cancelInstall, dismissInstallState, openSettings, openCliConfig, navigate } = useAppActions()
+
+  return (
+    <div data-engines-settings="true" className="space-y-4">
+      <SettingsSection title={t('set.engines')} hint={t('set.enginesDesc')}>
+        <SettingsCard>
+          {KINDS.map((kind) => {
+            const meta = KIND_META[kind]
+            const ks = kindState?.(kind)
+            const version = cliVersions?.[kind]
+            const installState = cliInstallStates?.[kind]
+            const installed = Boolean(ks?.binaryPath || version)
+            const installing = Boolean(ks?.installing) || (installState ? isCliInstallActiveStage(installState.stage) : false)
+            const canUpdate = !getProviderCapabilities(kind).isUnmaintained || Boolean(ks?.updateCommand)
+            const statusText = installing
+              ? installed
+                ? t('eng.updating')
+                : t('eng.installing')
+              : installed
+                ? cliVersionText(version)
+                : t('eng.notInstalled')
+
+            return (
+              <div key={kind} data-engine-row={kind}>
+                <SettingsRow
+                  label={
+                    <span className="flex items-center gap-2.5">
+                      <KindAvatar kind={kind} size={20} />
+                      <span className="font-medium text-ink">{meta.cli}</span>
+                    </span>
+                  }
+                  hint={
+                    <span className="flex flex-col gap-0.5">
+                      <span className="font-mono text-[12px] text-ink-3 tabular-nums">{statusText}</span>
+                      {developer && ks?.binaryPath && (
+                        <code data-engine-binary-path="true" className={diagnosticValue}>
+                          {ks.binaryPath}
+                        </code>
+                      )}
+                    </span>
+                  }
+                >
+                  <div className="flex items-center gap-2">
+                    {installing ? (
+                      <span className="inline-flex h-7 items-center gap-1.5 rounded-md bg-fill px-2.5 text-[12px] font-medium text-ink-2">
+                        <Spinner size={12} />
+                        <span>{installed ? t('eng.updatingBadge') : t('eng.installingBadge')}</span>
+                      </span>
+                    ) : installed ? (
+                      canUpdate && (
+                        <button
+                          type="button"
+                          className={btn}
+                          onClick={() => void install?.(kind, true)}
+                          title={developer ? (ks?.updateCommand || ks?.installCommand) : undefined}
+                        >
+                          <IconRefresh size={12} /> {t('eng.checkUpdate')}
+                        </button>
+                      )
+                    ) : (
+                      <button
+                        type="button"
+                        className={primaryUpdateBtn}
+                        onClick={() => void install?.(kind, false)}
+                        title={developer ? ks?.installCommand : undefined}
+                      >
+                        <IconDownload size={12} /> {t('eng.install')}
+                      </button>
+                    )}
+                    {developer && (
+                      <button
+                        type="button"
+                        data-engine-cli-settings="true"
+                        className={btn + ' px-2'}
+                        onClick={() => openCliConfig?.(kind)}
+                        title={t('eng.cliSettings')}
+                        aria-label={t('eng.cliSettings')}
+                      >
+                        <IconGear size={14} />
+                      </button>
+                    )}
+                  </div>
+                </SettingsRow>
+                {installState && installState.stage !== 'idle' && (
+                  <CliInstallPanel
+                    kind={kind}
+                    state={installState}
+                    onCancel={() => void cancelInstall?.(kind)}
+                    onRetry={() => void install?.(kind, installState.action === 'update')}
+                    onDismiss={() => dismissInstallState?.(kind)}
+                    onOpenProxySettings={() => openSettings?.('general')}
+                  />
+                )}
+              </div>
+            )
+          })}
+        </SettingsCard>
+      </SettingsSection>
+      <div className="flex justify-end px-1">
+        <button
+          type="button"
+          className={btn}
+          onClick={() => {
+            navigate?.('engines')
+            onClose?.()
+          }}
+        >
+          {t('set.enginesOpenFull')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function Section({ id, onClose }: { id: SettingsTab; onClose?: () => void }) {
   if (id === 'about') return <About />
+  if (id === 'engines') return <EnginesSettingsPanel onClose={onClose} />
   if (id === 'extensions') return <ExtensionsSettingsPanel onClose={onClose} />
   return (
     <div className="space-y-4">

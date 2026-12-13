@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { userInfo } from 'node:os'
-import { runtimeFallbackPaths } from './runtime'
+import { managedNpmGlobalBins, runtimeFallbackPaths } from './runtime'
 
 /**
  * GUI-launched Electron apps on macOS get a minimal PATH (/usr/bin:/bin:...),
@@ -183,9 +183,10 @@ function applyEnv(env: Record<string, string>, src: ShellEnvSource): void {
   for (const k of ['SHLVL', '_', 'OLDPWD', 'PWD']) delete cleaned[k]
   const next = sanitize({ ...process.env, ...cleaned })
   const cleanPath = process.env.AGENTSWITCH_CLEAN_PATH === '1'
+  const managedBins = managedNpmGlobalBins(undefined, realHome).join(':')
   next.PATH = cleanPath
-    ? mergePath(runtimeFallbackPaths().join(':'), SYSTEM_PATHS.join(':'))
-    : mergePath(next.PATH, extraPaths().join(':'), runtimeFallbackPaths().join(':'), SYSTEM_PATHS.join(':'))
+    ? mergePath(managedBins, runtimeFallbackPaths().join(':'), SYSTEM_PATHS.join(':'))
+    : mergePath(managedBins, next.PATH, extraPaths().join(':'), runtimeFallbackPaths().join(':'), SYSTEM_PATHS.join(':'))
   next.HOME = realHome
   next.TERM = 'xterm-256color'
   next.COLORTERM = 'truecolor'

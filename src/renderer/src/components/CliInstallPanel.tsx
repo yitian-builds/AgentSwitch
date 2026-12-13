@@ -49,6 +49,7 @@ export function CliInstallPanel({
   const [cancelling, setCancelling] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [copiedFix, setCopiedFix] = useState(false)
   const cliName = assistantName ?? KIND_META[kind].cli
   const isUpdate = state.action === 'update'
   const active = isCliInstallActiveStage(state.stage)
@@ -92,6 +93,8 @@ export function CliInstallPanel({
   }
 
   if (state.stage === 'error') {
+    const isPermissionDenied = state.errorCode === 'permission_denied'
+    const isUpdateTimeout = state.errorCode === 'update_timeout'
     const copyLog = async () => {
       if (!state.detailLog) return
       await window.agentswitch.sys.copy(state.detailLog)
@@ -99,7 +102,22 @@ export function CliInstallPanel({
       toast({ kind: 'success', title: t('eng.install.logCopied') })
       setTimeout(() => setCopied(false), 1500)
     }
-    const showRouteBreakdown = Boolean(state.directError && (state.proxyError || state.noProxyDetected))
+    const copyFixCommand = async () => {
+      if (!state.fixCommand) return
+      await window.agentswitch.sys.copy(state.fixCommand)
+      setCopiedFix(true)
+      toast({ kind: 'success', title: t('eng.install.fixCmdCopied') })
+      setTimeout(() => setCopiedFix(false), 1500)
+    }
+    const displayErrorMessage = isPermissionDenied
+      ? t('eng.install.permissionDeniedHint')
+      : isUpdateTimeout
+        ? t('eng.install.updateTimeoutHint')
+        : state.errorMessage
+    const showRouteBreakdown =
+      !isPermissionDenied &&
+      !isUpdateTimeout &&
+      Boolean(state.directError && (state.proxyError || state.noProxyDetected))
     return (
       <div className="border-b border-hairline bg-danger-soft px-4 py-3">
         <div className="flex items-start gap-2.5">
@@ -108,8 +126,8 @@ export function CliInstallPanel({
             <div className="text-[12.5px] font-semibold text-ink">
               {isUpdate ? t('eng.install.failedUpdate', { cli: cliName }) : t('eng.install.failedInstall', { cli: cliName })}
             </div>
-            {state.errorMessage && (
-              <div className="mt-0.5 text-[12px] leading-relaxed text-ink-2">{state.errorMessage}</div>
+            {displayErrorMessage && (
+              <div className="mt-0.5 text-[12px] leading-relaxed text-ink-2">{displayErrorMessage}</div>
             )}
             {showRouteBreakdown && (
               <div className="mt-1.5 space-y-0.5 text-[11.5px] leading-relaxed text-ink-3">
@@ -126,11 +144,29 @@ export function CliInstallPanel({
             <IconX size={12} />
           </button>
         </div>
+        {isPermissionDenied && state.fixCommand && (
+          <div className="mt-2.5 ml-[25px] overflow-hidden rounded-lg border border-hairline bg-surface">
+            <div className="flex h-7 items-center justify-between border-b border-hairline bg-surface-2 px-2.5">
+              <span className="text-[11px] font-medium text-ink-3">{t('eng.install.fixCommandLabel')}</span>
+              <button
+                type="button"
+                className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-fill hover:text-ink"
+                onClick={() => void copyFixCommand()}
+              >
+                {copiedFix ? <IconCheck size={11} className="text-ok" /> : <IconCopy size={11} />}
+                <span>{t('eng.install.copyFixCmd')}</span>
+              </button>
+            </div>
+            <code className="block overflow-x-auto px-2.5 py-2 font-mono text-[11.5px] leading-relaxed text-ink select-text">
+              {state.fixCommand}
+            </code>
+          </div>
+        )}
         <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-[25px]">
           <button type="button" className={btnSolid + ' h-6.5 px-2.5 text-[12px]'} onClick={onRetry}>
             <IconRefresh size={12} /> {t('eng.install.retry')}
           </button>
-          {state.noProxyDetected && (
+          {state.noProxyDetected && !isPermissionDenied && !isUpdateTimeout && (
             <button
               type="button"
               className="inline-flex h-6.5 items-center rounded-lg border border-hairline bg-surface px-2.5 text-[12px] font-medium text-ink transition-colors hover:bg-fill"
