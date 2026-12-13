@@ -42,13 +42,13 @@ export function sanitizeStoreOpenParams(raw: unknown): StoreOpenParams {
   return out
 }
 
-function readSavedStoreBounds(): PersistedWindowBounds | null {
+function readSavedStoreBounds(): Partial<PersistedWindowBounds> | null {
   try {
     const raw = readSettings().storeWindowBounds as Partial<PersistedWindowBounds> | undefined
     if (!raw || typeof raw !== 'object') return null
     return {
-      x: typeof raw.x === 'number' ? raw.x : 0,
-      y: typeof raw.y === 'number' ? raw.y : 0,
+      ...(typeof raw.x === 'number' ? { x: raw.x } : {}),
+      ...(typeof raw.y === 'number' ? { y: raw.y } : {}),
       width: typeof raw.width === 'number' ? raw.width : DEFAULT_STORE_WINDOW_WIDTH,
       height: typeof raw.height === 'number' ? raw.height : DEFAULT_STORE_WINDOW_HEIGHT,
       maximized: raw.maximized === true,
@@ -115,6 +115,10 @@ export class StoreWindowManager {
       height: bounds.height,
       minWidth: MIN_STORE_WINDOW_WIDTH,
       minHeight: MIN_STORE_WINDOW_HEIGHT,
+      resizable: true,
+      maximizable: true,
+      minimizable: true,
+      movable: true,
       title: 'AgentSwitch — Capabilities & Discover',
       backgroundColor: windowBackgroundColor(dark),
       titleBarStyle: 'hiddenInset',
@@ -134,7 +138,7 @@ export class StoreWindowManager {
     this.ready = false
     this.pendingNavigate = navEvent
 
-    windowZoomController.track({
+    const stopTracking = windowZoomController.track({
       win,
       initialNormalBounds: bounds,
       defaultWidth: DEFAULT_STORE_WINDOW_WIDTH,
@@ -176,6 +180,7 @@ export class StoreWindowManager {
     })
 
     win.on('closed', () => {
+      stopTracking()
       if (this.win === win) {
         this.win = null
         this.ready = false

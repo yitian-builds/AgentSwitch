@@ -1,6 +1,26 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { CapabilityAuthSummary, CapabilityItem } from '@shared/capabilities'
 
+vi.mock('../state/AppContext', () => ({
+  useAppActions: () => ({ toast: vi.fn() })
+}))
+vi.mock('../state/settings', () => ({
+  useSettings: () => ({ uiMode: 'developer' })
+}))
+vi.mock('../state/extensions', () => ({
+  setShowOriginalDesc: vi.fn(),
+  useShowOriginalDesc: () => false,
+  useTranslateProgress: () => null
+}))
+vi.mock('../state/capabilities', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../state/capabilities')>()
+  return {
+    ...actual,
+    useCapabilities: () => ({ data: { items: [], libraryDir: '/tmp/caps', hiddenCount: 0, errors: 0, untranslatedCount: 0, hasTranslations: false, mcpProfile: 'balanced', syncCrossCliRules: false }, loading: false, reload: vi.fn() }),
+    useStoreNavRequest: () => null
+  }
+})
+
 const memStorage = { getItem: () => null, setItem: () => undefined, removeItem: () => undefined }
 vi.stubGlobal('localStorage', memStorage)
 vi.stubGlobal('window', {
@@ -627,5 +647,43 @@ describe('Single-Drawer Dual-Tab architecture & 1-step routing', () => {
 
     expect(ok).toBe(true)
     expect(drawerState).toBeNull()
+  })
+})
+
+describe('Unified Store skeleton & Installed view layout', () => {
+  it('renders full-height Tier 0 left sidebar with resizable handle, puts secondary toolbar inside right main canvas, and removes collapsible chevron prefixes', async () => {
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { CapabilityStoreView } = await import('./CapabilityStore')
+
+    const html = renderToStaticMarkup(
+      createElement(CapabilityStoreView, {
+        standalone: true,
+        projectDir: null
+      })
+    )
+
+    // Top bar has drag region and single refresh button (no native title on refresh button)
+    const headerMatch = html.match(/<div data-store-header[\s\S]*?<div class="flex min-h-0 flex-1">/)
+    expect(headerMatch).toBeTruthy()
+    expect(headerMatch![0]).toContain('as-drag-region')
+    expect(headerMatch![0]).toContain('data-store-refresh-btn')
+    expect(headerMatch![0]).not.toMatch(/\stitle="/)
+
+    // Left nav is Tier 0 full-height directly under top bar, followed by a resizable separator
+    const navMatch = html.match(/<nav data-installed-nav[\s\S]*?<\/nav>/)
+    expect(navMatch).toBeTruthy()
+    expect(navMatch![0]).toContain('bg-(--as-canvas-subtle)')
+    expect(navMatch![0]).not.toContain('—')
+    expect(navMatch![0]).toContain('role="separator"')
+    expect(navMatch![0]).not.toMatch(/\stitle="/)
+
+    // Secondary filter toolbar is nested inside data-installed-main (not cutting across the left sidebar)
+    const mainMatch = html.match(/<div data-installed-main[\s\S]*$/)
+    expect(mainMatch).toBeTruthy()
+    expect(mainMatch![0]).toContain('data-store-toolbar')
+
+    // Zero backdrop-blur
+    expect(html).not.toContain('backdrop-blur')
   })
 })

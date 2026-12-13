@@ -151,32 +151,72 @@ describe('AgentIndexDiscoverView interaction helpers', () => {
 })
 
 describe('AgentIndexDiscoverView polished UI layout', () => {
-  it('omits duplicate left action-tier nav, shows top-bar compare (0/4), humanized L1 CTA, and fixed attribution footer', () => {
+  it('omits duplicate left action-tier nav and bottom refresh, uses Tier 0 nav, resizable splitters, neutral tier badges, and discoverable compare checkbox', () => {
+    const snapshotWithInstalled: AgentIndexSnapshot = {
+      ...sampleSnapshot,
+      installedBySlug: {
+        'blender-mcp': 'mcp:blender-mcp'
+      }
+    }
+
     const html = renderToStaticMarkup(
       createElement(AgentIndexDiscoverView, {
         cwd: null,
         query: '',
         refreshSeq: 0,
-        initialSnapshot: sampleSnapshot,
+        sidebarWidth: 240,
+        windowWidth: 1280,
+        onSidebarWidthChange: () => {},
+        onSidebarWidthReset: () => {},
+        initialSnapshot: snapshotWithInstalled,
         onJumpToInstalled: () => {}
       })
     )
 
-    // Left nav has NO duplicate "接入方式" group
+    // Left nav uses Tier 0 bg-(--as-canvas-subtle), custom width, NO duplicate "Action Tier" group, NO duplicate bottom refresh button
     const navMatch = html.match(/<aside data-discover-nav[\s\S]*?<\/aside>/)
     expect(navMatch).toBeTruthy()
+    expect(navMatch![0]).toContain('bg-(--as-canvas-subtle)')
+    expect(navMatch![0]).toContain('width:240px')
     expect(navMatch![0]).not.toContain('Action Tier')
     expect(navMatch![0]).not.toContain('All Tiers')
     expect(navMatch![0]).toContain('Best MCP Servers')
+
+    const statusMatch = html.match(/<div data-discover-source-status[\s\S]*?<\/div>/)
+    expect(statusMatch).toBeTruthy()
+    expect(statusMatch![0]).not.toContain('<button')
+
+    // Two resizable splitters (left nav + right detail pane)
+    const separators = html.match(/role="separator"/g) ?? []
+    expect(separators.length).toBe(2)
 
     // Middle toolbar retains the single tier pills bar + Compare (0/4) entry
     expect(html).toContain('data-discover-tier-bar')
     expect(html).toContain('data-discover-compare-btn')
     expect(html).toContain('Compare (0/4)')
 
-    // Dual-zone row card has inline compare toggle and no extra uppercase kind pill next to title
-    expect(html).toContain('data-discover-row="context7-mcp"')
-    expect(html).toContain('data-row-compare="context7-mcp"')
+    // Selected row (first item context7-mcp) has high-contrast pure solid bg + left accent bar + always-visible checkbox
+    expect(html).toContain('data-discover-row="context7-mcp" data-row-selected="true"')
+    expect(html).toContain('bg-[#EEF3FA] dark:bg-[#232732]')
+    expect(html).toContain('border-l-2')
+    expect(html).toContain('border-l-accent')
+    expect(html).toContain('role="checkbox"')
+    expect(html).toContain('data-row-compare="context7-mcp" data-compare-visible="always"')
+    expect(html).toContain('data-row-compare="blender-mcp" data-compare-visible="hover"')
+
+    // Semantic green (bg-ok-soft text-ok) is reserved exclusively for Installed badge, NOT non-installed L1 tier badge
+    const l1RowMatch = html.match(/data-discover-row="context7-mcp"[\s\S]*?data-discover-row="blender-mcp"/)
+    expect(l1RowMatch).toBeTruthy()
+    expect(l1RowMatch![0]).toContain('bg-fill text-ink-2')
+    expect(l1RowMatch![0]).not.toContain('bg-ok-soft')
+
+    const installedRowMatch = html.match(/data-discover-row="blender-mcp"[\s\S]*?data-discover-row="dify"/)
+    expect(installedRowMatch).toBeTruthy()
+    expect(installedRowMatch![0]).toContain('data-row-badge="installed"')
+    expect(installedRowMatch![0]).toContain('bg-ok-soft')
+    expect(installedRowMatch![0]).toContain('text-ok')
+
+    // Dual-zone row card metadata
     expect(html).toContain('12/12w · MCP')
 
     // Humanized L1 primary button copy & plain-text metadata header in right pane

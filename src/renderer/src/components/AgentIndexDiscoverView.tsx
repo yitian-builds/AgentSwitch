@@ -7,10 +7,25 @@ import type {
   AgentIndexSnapshot
 } from '@shared/agentIndex'
 import type { ProfileKind } from '@shared/types'
+import {
+  clampStoreDetailWidth,
+  clampStoreSidebarWidth,
+  maxStoreDetailWidth,
+  maxStoreSidebarWidth,
+  readStoredPaneWidth,
+  STORE_DETAIL_DEFAULT,
+  STORE_DETAIL_MIN,
+  STORE_DETAIL_STORAGE_KEY,
+  STORE_SIDEBAR_DEFAULT,
+  STORE_SIDEBAR_MIN,
+  STORE_SIDEBAR_STORAGE_KEY,
+  writeStoredPaneWidth
+} from '../lib/storeLayout'
 import { useAppActions } from '../state/AppContext'
 import { useSettings } from '../state/settings'
 import { t, useI18n } from '../state/i18n'
 import { CLI_SEMANTIC, SolidPortalTooltip } from './CapabilityAuthDrawer'
+import { EditorResizeHandle } from './EditorResizeHandle'
 import {
   IconAlert as AlertTriangle,
   IconArrowUp as Send,
@@ -19,7 +34,6 @@ import {
   IconExternal as ExternalLink,
   IconLock as ShieldCheck,
   IconPuzzle as Layers,
-  IconRefresh as RefreshCw,
   IconSliders as Scale,
   IconSparkle as Sparkles,
   IconStar as Star,
@@ -33,8 +47,18 @@ export interface AgentIndexDiscoverViewProps {
   refreshSeq: number
   initialSlug?: string | null
   initialSnapshot?: AgentIndexSnapshot | null
+  sidebarWidth?: number
+  windowWidth?: number
+  onSidebarWidthChange?: (width: number) => void
+  onSidebarWidthReset?: () => void
   onJumpToInstalled: (capabilityId: string, openAuth?: boolean) => void
-  onCatalogStatsChange?: (stats: { total: number; source: AgentIndexSnapshot['source']; loading: boolean }) => void
+  onCatalogStatsChange?: (stats: {
+    total: number
+    source: AgentIndexSnapshot['source']
+    loading: boolean
+    lastSyncedAt?: number | null
+    generatedAt?: string
+  }) => void
 }
 
 type SortKey = 'recommended' | 'trending' | 'stars' | 'active'
@@ -80,17 +104,21 @@ function localizedText(
   return fallback
 }
 
+/**
+ * Restrained low-saturation gray badges for action tiers in list/compare rows so soft semantic
+ * green (`bg-ok-soft text-ok`) stays exclusively reserved for `✓ 已安装`.
+ */
 function tierBadgeStyle(
   tier: AgentIndexActionTier,
   compact = false
 ): { labelKey: Parameters<typeof t>[0]; cls: string } {
   if (tier === 'l1-install') {
-    return { labelKey: 'discover.tierL1', cls: 'bg-ok-soft text-ok' }
+    return { labelKey: 'discover.tierL1', cls: 'bg-fill text-ink-2' }
   }
   if (tier === 'l2-ai-assist') {
-    return { labelKey: compact ? 'discover.tierL2Short' : 'discover.tierL2', cls: 'bg-info-soft text-info' }
+    return { labelKey: compact ? 'discover.tierL2Short' : 'discover.tierL2', cls: 'bg-fill text-ink-2' }
   }
-  return { labelKey: 'discover.tierL3', cls: 'bg-fill text-ink-2' }
+  return { labelKey: 'discover.tierL3', cls: 'bg-fill text-ink-3' }
 }
 
 /** Pure keyboard-stepping helper for middle list Up/Down navigation (exported for tests). */
@@ -228,6 +256,10 @@ export function AgentIndexDiscoverView({
   refreshSeq,
   initialSlug,
   initialSnapshot = null,
+  sidebarWidth: controlledSidebarWidth,
+  windowWidth: controlledWindowWidth,
+  onSidebarWidthChange,
+  onSidebarWidthReset,
   onJumpToInstalled,
   onCatalogStatsChange
 }: AgentIndexDiscoverViewProps) {
@@ -235,6 +267,75 @@ export function AgentIndexDiscoverView({
   const { toast } = useAppActions()
   const { uiMode } = useSettings()
   const developer = uiMode !== 'simple'
+
+  const [localWindowWidth, setLocalWindowWidth] = useState<number>(() =>
+    typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280
+  )
+  const effectiveWindowWidth = controlledWindowWidth ?? localWindowWidth
+
+  const [localSidebarWidth, setLocalSidebarWidth] = useState<number>(() =>
+    clampStoreSidebarWidth(
+      readStoredPaneWidth(STORE_SIDEBAR_STORAGE_KEY, STORE_SIDEBAR_DEFAULT),
+      effectiveWindowWidth
+    )
+  )
+  const effectiveSidebarWidth = controlledSidebarWidth ?? localSidebarWidth
+
+  const [detailWidth, setDetailWidth] = useState<number>(() =>
+    clampStoreDetailWidth(
+      readStoredPaneWidth(STORE_DETAIL_STORAGE_KEY, STORE_DETAIL_DEFAULT),
+      effectiveWindowWidth,
+      effectiveSidebarWidth
+    )
+  )
+
+  useEffect(() => {
+    if (controlledWindowWidth !== undefined || typeof window === 'undefined') return
+    const onResize = () => {
+      const nextW = window.innerWidth > 0 ? window.innerWidth : 1280
+      setLocalWindowWidth(nextW)
+      setLocalSidebarWidth((prev) => clampStoreSidebarWidth(prev, nextW))
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [controlledWindowWidth])
+
+  useEffect(() => {
+    setDetailWidth((prev) => clampStoreDetailWidth(prev, effectiveWindowWidth, effectiveSidebarWidth))
+  }, [effectiveWindowWidth, effectiveSidebarWidth])
+
+  const handleSidebarResize = useCallback((nextWidth: number) => {
+    const clamped = clampStoreSidebarWidth(nextWidth, effectiveWindowWidth)
+    if (onSidebarWidthChange) {
+      onSidebarWidthChange(clamped)
+    } else {
+      setLocalSidebarWidth(clamped)
+      writeStoredPaneWidth(STORE_SIDEBAR_STORAGE_KEY, clamped)
+    }
+  }, [effectiveWindowWidth, onSidebarWidthChange])
+
+  const handleSidebarReset = useCallback(() => {
+    if (onSidebarWidthReset) {
+      onSidebarWidthReset()
+    } else {
+      const clamped = clampStoreSidebarWidth(STORE_SIDEBAR_DEFAULT, effectiveWindowWidth)
+      setLocalSidebarWidth(clamped)
+      writeStoredPaneWidth(STORE_SIDEBAR_STORAGE_KEY, clamped)
+    }
+  }, [effectiveWindowWidth, onSidebarWidthReset])
+
+  const handleDetailResize = useCallback((nextWidth: number) => {
+    const clamped = clampStoreDetailWidth(nextWidth, effectiveWindowWidth, effectiveSidebarWidth)
+    setDetailWidth(clamped)
+    writeStoredPaneWidth(STORE_DETAIL_STORAGE_KEY, clamped)
+  }, [effectiveWindowWidth, effectiveSidebarWidth])
+
+  const handleDetailReset = useCallback(() => {
+    const clamped = clampStoreDetailWidth(STORE_DETAIL_DEFAULT, effectiveWindowWidth, effectiveSidebarWidth)
+    setDetailWidth(clamped)
+    writeStoredPaneWidth(STORE_DETAIL_STORAGE_KEY, clamped)
+  }, [effectiveWindowWidth, effectiveSidebarWidth])
+
   const [snapshot, setSnapshot] = useState<AgentIndexSnapshot | null>(initialSnapshot)
   const [loading, setLoading] = useState(initialSnapshot === null)
   const [navScope, setNavScope] = useState<NavScope>({ kind: 'all' })
@@ -262,7 +363,13 @@ export function AgentIndexDiscoverView({
     try {
       const snap = await window.agentswitch.store.agentIndexCatalog(cwd, forceRefresh)
       setSnapshot(snap)
-      onCatalogStatsChange?.({ total: snap.items.length, source: snap.source, loading: false })
+      onCatalogStatsChange?.({
+        total: snap.items.length,
+        source: snap.source,
+        loading: false,
+        lastSyncedAt: snap.lastSyncedAt,
+        generatedAt: snap.generatedAt
+      })
     } catch (err) {
       toast({ kind: 'error', title: t('discover.loadFailed'), desc: err instanceof Error ? err.message : String(err) })
       onCatalogStatsChange?.({ total: 0, source: 'bundled', loading: false })
@@ -350,7 +457,6 @@ export function AgentIndexDiscoverView({
       if (navScope.kind === 'trending' || sortBy === 'trending') return (b.starsDelta7d ?? 0) - (a.starsDelta7d ?? 0) || b.stars - a.stars
       if (sortBy === 'stars') return b.stars - a.stars
       if (sortBy === 'active') return (b.commitWeeks12 ?? 0) - (a.commitWeeks12 ?? 0) || b.stars - a.stars
-      // recommended: editor's pick -> L1 -> 7d delta -> stars
       const pickDiff = Number(Boolean(b.editorsPick)) - Number(Boolean(a.editorsPick))
       if (pickDiff !== 0) return pickDiff
       const tDiff = tierRank[a.actionTier] - tierRank[b.actionTier]
@@ -496,9 +602,13 @@ export function AgentIndexDiscoverView({
   const showRightModeTabs = canCompare || (Boolean(activeBestList) && filteredItems.length >= 2)
 
   return (
-    <div data-discover-view className="relative flex min-h-0 flex-1 overflow-hidden bg-canvas">
-      {/* Column 1: Left Navigation (204px, Tier 0 — no duplicate action-tier group) */}
-      <aside data-discover-nav className="flex w-[204px] shrink-0 flex-col border-r border-hairline bg-canvas">
+    <div data-discover-view className="relative flex min-h-0 flex-1 overflow-hidden bg-surface">
+      {/* Column 1: Unified full-height Tier 0 Left Navigation (shared resizable width) */}
+      <aside
+        data-discover-nav
+        style={{ width: effectiveSidebarWidth }}
+        className="relative flex shrink-0 flex-col border-r border-hairline bg-(--as-canvas-subtle)"
+      >
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
           {/* Group 1: Curated views */}
           <div className="space-y-0.5">
@@ -509,7 +619,7 @@ export function AgentIndexDiscoverView({
                 navScope.kind === 'all' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
-              <span className="truncate">{t('discover.navAll')}</span>
+              <span className="min-w-0 flex-1 truncate text-left">{t('discover.navAll')}</span>
               <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{items.length}</span>
             </button>
             <button
@@ -519,7 +629,7 @@ export function AgentIndexDiscoverView({
                 navScope.kind === 'picks' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
-              <span className="flex min-w-0 items-center gap-1.5 truncate">
+              <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate">
                 <Sparkles size={13} className="shrink-0 text-amber-500" />
                 <span className="truncate">{t('discover.navPicks')}</span>
               </span>
@@ -532,7 +642,7 @@ export function AgentIndexDiscoverView({
                 navScope.kind === 'trending' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
-              <span className="truncate">{t('discover.navTrending')}</span>
+              <span className="min-w-0 flex-1 truncate text-left">{t('discover.navTrending')}</span>
               <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{trendingCount}</span>
             </button>
             <button
@@ -542,12 +652,12 @@ export function AgentIndexDiscoverView({
                 navScope.kind === 'l1' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
-              <span className="truncate">{t('discover.navL1Quick')}</span>
+              <span className="min-w-0 flex-1 truncate text-left">{t('discover.navL1Quick')}</span>
               <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{l1Count}</span>
             </button>
           </div>
 
-          {/* Group 2: Best Lists (Scenario Rankings) with Portal Tooltip */}
+          {/* Group 2: Best Lists (Scenario Rankings) with gap-2 + Portal Tooltip */}
           {bestLists.length > 0 && (
             <div className="space-y-1">
               <div className="px-2.5 text-[11px] font-medium tracking-wide text-ink-3">
@@ -562,11 +672,11 @@ export function AgentIndexDiscoverView({
                     <button
                       type="button"
                       onClick={() => { setNavScope({ kind: 'best-list', id: list.id }); setCompareMode(false) }}
-                      className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-left text-[12px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                      className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-[12px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
                         active ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
                       }`}
                     >
-                      <span className="min-w-0 truncate">{titleText}</span>
+                      <span className="min-w-0 flex-1 truncate">{titleText}</span>
                       <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{list.itemSlugs.length}</span>
                     </button>
                   )
@@ -596,67 +706,70 @@ export function AgentIndexDiscoverView({
               {categories.map(([cat, count]) => {
                 const active = navScope.kind === 'category' && navScope.name === cat
                 return (
-                  <button
+                  <SolidPortalTooltip
                     key={cat}
-                    type="button"
-                    onClick={() => { setNavScope({ kind: 'category', name: cat }); setCompareMode(false) }}
-                    className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-left text-[12px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
-                      active ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
-                    }`}
-                  >
-                    <span className="min-w-0 truncate">{cat}</span>
-                    <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{count}</span>
-                  </button>
+                    content={<span className="text-[11.5px] text-ink">{cat}</span>}
+                    trigger={
+                      <button
+                        type="button"
+                        onClick={() => { setNavScope({ kind: 'category', name: cat }); setCompareMode(false) }}
+                        className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-[12px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                          active ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{cat}</span>
+                        <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{count}</span>
+                      </button>
+                    }
+                  />
                 )
               })}
             </div>
           </div>
         </div>
 
-        {/* Fixed bottom source status bar (compact, Portal Tooltip for sync time & zero-telemetry) */}
-        <div className="shrink-0 border-t border-hairline bg-canvas px-3 py-2 text-[11px] text-ink-3">
-          <div className="flex items-center justify-between gap-1.5">
-            <SolidPortalTooltip
-              trigger={
-                <span className="flex min-w-0 cursor-default items-center gap-1.5 truncate">
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      snapshot?.source === 'live' ? 'bg-ok' : snapshot?.source === 'cache' ? 'bg-info' : 'bg-muted-dot'
-                    }`}
-                  />
-                  <span className="truncate">{sourceLabel}</span>
-                </span>
-              }
-              content={
-                <div className="max-w-[230px] space-y-1 text-[11.5px]">
-                  <div className="font-medium text-ink">{sourceLabel}</div>
-                  {syncedTime && (
-                    <div className="tabular-nums text-ink-2">{t('discover.lastSyncedAt', { time: syncedTime })}</div>
-                  )}
-                  <div className="text-ink-3">{t('discover.attributionFooter')}</div>
-                </div>
-              }
-            />
-            <SolidPortalTooltip
-              content={<span>{t('discover.refreshTooltip')}</span>}
-              trigger={
-                <button
-                  type="button"
-                  aria-label={t('discover.refreshTooltip')}
-                  onClick={() => void loadSnapshot(true)}
-                  disabled={loading}
-                  className="grid size-6 shrink-0 place-items-center rounded text-ink-3 transition-colors duration-[160ms] hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-40"
-                >
-                  <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-                </button>
-              }
-            />
-          </div>
+        {/* Fixed bottom sync status bar (pure status indicator, no duplicate refresh icon) */}
+        <div
+          data-discover-source-status
+          className="shrink-0 border-t border-hairline bg-(--as-canvas-subtle) px-3 py-2 text-[11px] text-ink-3"
+        >
+          <SolidPortalTooltip
+            trigger={
+              <div className="flex min-w-0 cursor-default items-center gap-1.5">
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    snapshot?.source === 'live' ? 'bg-ok' : snapshot?.source === 'cache' ? 'bg-info' : 'bg-muted-dot'
+                  }`}
+                />
+                <span className="min-w-0 flex-1 truncate">{sourceLabel}</span>
+              </div>
+            }
+            content={
+              <div className="max-w-[230px] space-y-1 text-[11.5px]">
+                <div className="font-medium text-ink">{sourceLabel}</div>
+                {syncedTime && (
+                  <div className="tabular-nums text-ink-2">{t('discover.lastSyncedAt', { time: syncedTime })}</div>
+                )}
+                <div className="text-ink-3">{t('discover.attributionFooter')}</div>
+              </div>
+            }
+          />
         </div>
+
+        <EditorResizeHandle
+          edge="right"
+          size={effectiveSidebarWidth}
+          min={STORE_SIDEBAR_MIN}
+          max={maxStoreSidebarWidth(effectiveWindowWidth)}
+          label={t('nav.sidebarWidth')}
+          title=""
+          onResize={handleSidebarResize}
+          onReset={handleSidebarReset}
+        />
       </aside>
 
-      {/* Column 2: Middle Tool List (flex-1 min-w-[360px], Tier 1) */}
-      <section className="flex min-w-[360px] flex-1 flex-col border-r border-hairline bg-chat-canvas">
+      {/* Column 2: Middle Tool List (flex-1 min-w-[380px], Tier 1) */}
+      <section className="flex min-w-[380px] flex-1 flex-col border-r border-hairline bg-chat-canvas">
         <div className="flex shrink-0 flex-col gap-2 border-b border-hairline px-4 py-2.5">
           {/* Row 1: View title + total count | Compare (k/4) + clear × + Sort select */}
           <div className="flex items-center justify-between gap-2">
@@ -813,25 +926,32 @@ export function AgentIndexDiscoverView({
                     role="button"
                     tabIndex={-1}
                     data-discover-row={item.slug}
+                    data-row-selected={active ? 'true' : 'false'}
                     aria-selected={active}
                     onClick={() => { setSelectedSlug(item.slug); setCompareMode(false) }}
                     className={`group flex cursor-pointer items-start justify-between gap-4 border-l-2 px-4 py-3 transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
                       active
-                        ? 'border-l-accent bg-elevated'
+                        ? 'border-l-accent bg-[#EEF3FA] dark:bg-[#232732]'
                         : 'border-l-transparent hover:bg-(--as-hover-bg)'
                     }`}
                   >
-                    {/* Left zone: Title + single core badge + 2-line description */}
+                    {/* Left zone: Title + single core badge (soft green exclusively for Installed) + 2-line description */}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="truncate text-[13.5px] font-semibold text-ink">{item.name}</span>
                         {installedId ? (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-ok-soft px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-ok">
+                          <span
+                            data-row-badge="installed"
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-ok-soft px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-ok"
+                          >
                             <Check size={10} strokeWidth={2.5} />
                             {t('discover.installed')}
                           </span>
                         ) : (
-                          <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10.5px] leading-none font-medium ${badge.cls}`}>
+                          <span
+                            data-row-badge={item.actionTier}
+                            className={`shrink-0 rounded px-1.5 py-0.5 text-[10.5px] leading-none font-medium ${badge.cls}`}
+                          >
                             {t(badge.labelKey)}
                           </span>
                         )}
@@ -841,7 +961,7 @@ export function AgentIndexDiscoverView({
                       </p>
                     </div>
 
-                    {/* Right zone: Fixed-width aligned metrics + fixed 24px inline compare slot */}
+                    {/* Right zone: Fixed-width aligned metrics + fixed 24px inline compare checkbox slot */}
                     <div className="flex shrink-0 items-center gap-3 pt-0.5">
                       <div className="w-[128px] text-right tabular-nums">
                         <div className="flex items-center justify-end gap-1.5 text-[12px] leading-tight">
@@ -860,25 +980,27 @@ export function AgentIndexDiscoverView({
                         </div>
                       </div>
 
-                      <div className="h-6 w-6 shrink-0">
+                      <div className="flex h-6 w-6 shrink-0 items-center justify-center">
                         <SolidPortalTooltip
                           content={<span>{inCompare ? t('discover.removeFromCompare') : t('discover.addToCompare')}</span>}
                           trigger={
                             <button
                               type="button"
+                              role="checkbox"
+                              aria-checked={inCompare}
                               data-row-compare={item.slug}
+                              data-compare-visible={inCompare || active ? 'always' : 'hover'}
                               aria-label={inCompare ? t('discover.removeFromCompare') : t('discover.addToCompare')}
-                              aria-pressed={inCompare}
                               onClick={(e) => { e.stopPropagation(); toggleCompare(item.slug) }}
-                              className={`grid h-6 w-6 place-items-center rounded-md border transition-[opacity,colors] duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                              className={`grid h-5 w-5 place-items-center rounded-[5px] border transition-[opacity,background-color,border-color] duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
                                 inCompare
-                                  ? 'border-accent bg-info-soft text-accent opacity-100'
-                                  : `border-hairline bg-surface text-ink-3 hover:border-(--as-border-strong) hover:text-ink ${
+                                  ? 'border-accent bg-accent text-white opacity-100 dark:text-[#141518]'
+                                  : `border-ink-3/75 bg-surface text-transparent hover:border-accent ${
                                       active ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
                                     }`
                               }`}
                             >
-                              {inCompare ? <Check size={12} strokeWidth={2.5} /> : <Scale size={12} />}
+                              <Check size={12} strokeWidth={2.75} className={inCompare ? 'opacity-100' : 'opacity-0'} />
                             </button>
                           }
                         />
@@ -904,8 +1026,23 @@ export function AgentIndexDiscoverView({
         </div>
       </section>
 
-      {/* Column 3: Right Dual-Mode Detail / Compare Pane (440px, fixed footer layout) */}
-      <aside data-discover-detail className="flex h-full w-[440px] shrink-0 flex-col bg-chat-canvas">
+      {/* Column 3: Resizable Right Dual-Mode Detail / Compare Pane (fixed footer layout) */}
+      <aside
+        data-discover-detail
+        style={{ width: detailWidth }}
+        className="relative flex h-full shrink-0 flex-col bg-chat-canvas"
+      >
+        <EditorResizeHandle
+          edge="left"
+          size={detailWidth}
+          min={STORE_DETAIL_MIN}
+          max={maxStoreDetailWidth(effectiveWindowWidth, effectiveSidebarWidth)}
+          label={t('chg.resize')}
+          title=""
+          onResize={handleDetailResize}
+          onReset={handleDetailReset}
+        />
+
         {/* Top Detail / Compare switcher when comparing or browsing a Best List */}
         {showRightModeTabs && (
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-hairline px-5 py-2">
@@ -1358,7 +1495,7 @@ export function AgentIndexDiscoverView({
         {/* Fixed Bottom Attribution Footer */}
         <footer
           data-discover-attribution-footer
-          className="flex shrink-0 items-center justify-between gap-2 border-t border-hairline bg-canvas px-5 py-2.5 text-[11px] text-ink-3"
+          className="flex shrink-0 items-center justify-between gap-2 border-t border-hairline bg-(--as-canvas-subtle) px-5 py-2.5 text-[11px] text-ink-3"
         >
           <span className="truncate">{t('discover.attributionFooter')}</span>
           <button

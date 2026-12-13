@@ -40,7 +40,7 @@ export function EditorResizeHandle({
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={size !== undefined ? Math.round(size) : undefined}
-      title={title}
+      title={title || undefined}
       tabIndex={0}
       className={`group/splitter no-drag absolute z-20 flex touch-none select-none focus:outline-none ${edgeClass}`}
       onKeyDown={(event) => {

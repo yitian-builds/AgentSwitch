@@ -8,6 +8,16 @@ import {
 import type { MsgKey } from '@shared/i18n'
 import type { ProfileKind } from '@shared/types'
 import { useEscape } from '../lib/escStack'
+import {
+  clampStoreSidebarWidth,
+  maxStoreSidebarWidth,
+  readStoredPaneWidth,
+  STORE_SIDEBAR_DEFAULT,
+  STORE_SIDEBAR_MIN,
+  STORE_SIDEBAR_STORAGE_KEY,
+  writeStoredPaneWidth
+} from '../lib/storeLayout'
+import { handleTitleBarDoubleClick } from '../lib/titleBarZoom'
 import { matchesExtensionSearch } from '../lib/slashTrigger'
 import { EXT_CAPABILITY_TONE } from '../lib/ui'
 import { useAppActions } from '../state/AppContext'
@@ -20,6 +30,7 @@ import type { StoreNavigateEvent } from '@shared/agentIndex'
 import { setShowOriginalDesc, useShowOriginalDesc, useTranslateProgress } from '../state/extensions'
 import { t, useI18n } from '../state/i18n'
 import { AgentIndexDiscoverView } from './AgentIndexDiscoverView'
+import { EditorResizeHandle } from './EditorResizeHandle'
 import { CapabilityAuthPanel, CLI_SEMANTIC, SolidPortalTooltip, type CapabilityAuthSuccessInfo } from './CapabilityAuthDrawer'
 import { Modal, ModalBody, ModalFooter, Segmented, Switch } from './common'
 import { Markdown } from './Markdown'
@@ -1381,29 +1392,36 @@ function DiscoverView({ projectDir, category, query, onInstalled, onImportUrl, o
 
 // ---- navigation -----------------------------------------------------------------------------------
 
-function NavRow({ label, count, active, onClick, indent = false }: { label: string; count?: number; active: boolean; onClick: () => void; indent?: boolean }) {
-  return (
-    <button type="button" aria-pressed={active} onClick={onClick}
-      className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md text-left text-[12.5px] transition-colors duration-[160ms] ${indent ? 'pr-2 pl-3' : 'px-2'} ${
+function NavRow({ label, count, active, onClick, showTooltip = false }: { label: string; count?: number; active: boolean; onClick: () => void; showTooltip?: boolean }) {
+  const btn = (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
         active ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
-      }`}>
+      }`}
+    >
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {count !== undefined && <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">{count}</span>}
+      {count !== undefined && <span className="ml-auto shrink-0 text-[11px] text-ink-3 tabular-nums">{count}</span>}
     </button>
+  )
+  if (!showTooltip) return btn
+  return (
+    <SolidPortalTooltip
+      trigger={btn}
+      content={<span className="max-w-[260px] break-all text-[11.5px] text-ink">{label}</span>}
+    />
   )
 }
 
-function NavGroup({ title, children, collapsible = false, defaultOpen = true }: { title: string; children: ReactNode; collapsible?: boolean; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(defaultOpen)
+function NavGroup({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="space-y-0.5">
-      {collapsible ? (
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-          className="flex h-6 w-full items-center gap-1 px-2 text-left text-[11px] font-medium text-ink-3 hover:text-ink-2">
-          <IconChevronDown size={11} className={`transition-transform duration-[160ms] ${open ? '' : '-rotate-90'}`} />{title}
-        </button>
-      ) : <div className="flex h-6 items-center px-2 text-[11px] font-medium text-ink-3">{title}</div>}
-      {(!collapsible || open) && children}
+    <div className="space-y-1">
+      <div data-nav-group-title className="px-2.5 text-[11px] font-medium tracking-wide text-ink-3">
+        {title}
+      </div>
+      <div className="space-y-0.5">{children}</div>
     </div>
   )
 }
@@ -1435,7 +1453,7 @@ export function CapabilityStoreView({
   projectDir = null,
   externalNav = null,
   onExternalNavConsumed
-}: CapabilityStoreViewProps = {}) {
+}: CapabilityStoreViewProps) {
   const { toast } = useAppActions()
   const { locale } = useI18n()
   const { uiMode } = useSettings()
@@ -1449,6 +1467,14 @@ export function CapabilityStoreView({
   const [query, setQuery] = useState('')
   const [discoverRefreshSeq, setDiscoverRefreshSeq] = useState(0)
   const [discoverSlug, setDiscoverSlug] = useState<string | null>(null)
+  const [discoverSyncTime, setDiscoverSyncTime] = useState<string | null>(null)
+  const [windowWidth, setWindowWidth] = useState<number>(() => (typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280))
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() =>
+    clampStoreSidebarWidth(
+      readStoredPaneWidth(STORE_SIDEBAR_STORAGE_KEY, STORE_SIDEBAR_DEFAULT),
+      typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280
+    )
+  )
   const [drawerState, setDrawerState] = useState<CapabilityDrawerState | null>(null)
   const [adding, setAdding] = useState<AddTab | null>(null)
   const [storeToast, setStoreToast] = useState<StoreAuthToastState | null>(null)
@@ -1465,6 +1491,29 @@ export function CapabilityStoreView({
   const nav = useStoreNavRequest()
   const searchRef = useRef<HTMLInputElement>(null)
   const isMacStandalone = standalone && typeof navigator !== 'undefined' && navigator.userAgent.includes('Mac')
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onResize = () => {
+      const nextW = window.innerWidth > 0 ? window.innerWidth : 1280
+      setWindowWidth(nextW)
+      setSidebarWidth((prev) => clampStoreSidebarWidth(prev, nextW))
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  const handleSidebarResize = (nextWidth: number) => {
+    const clamped = clampStoreSidebarWidth(nextWidth, windowWidth)
+    setSidebarWidth(clamped)
+    writeStoredPaneWidth(STORE_SIDEBAR_STORAGE_KEY, clamped)
+  }
+
+  const handleSidebarReset = () => {
+    const clamped = clampStoreSidebarWidth(STORE_SIDEBAR_DEFAULT, windowWidth)
+    setSidebarWidth(clamped)
+    writeStoredPaneWidth(STORE_SIDEBAR_STORAGE_KEY, clamped)
+  }
 
   useEffect(() => () => {
     if (highlightTimerRef.current !== undefined) window.clearTimeout(highlightTimerRef.current)
@@ -1676,8 +1725,12 @@ export function CapabilityStoreView({
           onDismiss={() => setStoreToast(null)}
         />
       )}
-      {/* Top header bar */}
-      <div className={`flex h-[48px] shrink-0 items-center gap-3 border-b border-hairline bg-elevated pr-4 ${isMacStandalone ? 'pl-[84px]' : 'pl-4'} ${standalone ? 'as-drag-region drag' : ''}`}>
+      {/* Top header bar (explicit drag region + double-click zoom/restore) */}
+      <div
+        data-store-header
+        onDoubleClick={standalone ? handleTitleBarDoubleClick : undefined}
+        className={`flex h-[48px] shrink-0 select-none items-center gap-3 border-b border-hairline bg-elevated pr-4 ${isMacStandalone ? 'pl-[84px]' : 'pl-4'} ${standalone ? 'as-drag-region drag' : ''}`}
+      >
         <h2 className="shrink-0 text-[14px] font-semibold whitespace-nowrap text-ink">{t('cap.title')}</h2>
         <div className="as-no-drag no-drag shrink-0">
           <Segmented size="md" value={view} onChange={(next) => { setView(next); setDrawerState(null) }} options={[
@@ -1698,15 +1751,82 @@ export function CapabilityStoreView({
           )}
         </label>
         <button type="button" data-store-add-btn data-variant={view === 'discover' ? 'secondary' : 'primary'} className={`as-no-drag no-drag ${view === 'discover' ? secondaryHeaderBtn : primaryBtn}`} onClick={() => setAdding('mcp')}><IconPlus size={13} />{t('cap.addImport')}</button>
-        <button type="button" onClick={() => { if (view === 'discover') setDiscoverRefreshSeq((s) => s + 1); else void reload() }} disabled={view === 'installed' && loading} aria-label={t('ext.reload')}
-          className="as-no-drag no-drag grid size-7 shrink-0 place-items-center rounded-md text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-60">
-          {view === 'installed' && loading ? <Spinner size={12} /> : <IconRefresh size={14} />}
-        </button>
+        <SolidPortalTooltip
+          content={
+            <div className="space-y-0.5 text-[11.5px]">
+              <div className="text-ink">{view === 'discover' ? t('discover.refreshTooltip') : t('ext.reload')}</div>
+              {view === 'discover' && discoverSyncTime && (
+                <div className="tabular-nums text-ink-3">{t('discover.lastSyncedAt', { time: discoverSyncTime })}</div>
+              )}
+            </div>
+          }
+          trigger={
+            <button
+              type="button"
+              data-store-refresh-btn
+              onClick={() => { if (view === 'discover') setDiscoverRefreshSeq((s) => s + 1); else void reload() }}
+              disabled={view === 'installed' && loading}
+              aria-label={view === 'discover' ? t('discover.refreshTooltip') : t('ext.reload')}
+              className="as-no-drag no-drag grid size-7 shrink-0 place-items-center rounded-md text-ink-2 transition-colors duration-[160ms] hover:bg-(--as-hover-bg) hover:text-ink disabled:opacity-60"
+            >
+              {view === 'installed' && loading ? <Spinner size={12} /> : <IconRefresh size={14} />}
+            </button>
+          }
+        />
         {onClose && <div className="as-no-drag no-drag"><SheetCloseButton onClick={onClose} label={t('set.close')} /></div>}
       </div>
 
-      {/* Secondary toolbar: single-line, unified h-7 rounded-md, 3 groups separated by 1px hairline */}
-      {view === 'installed' && (
+      {/* Body: Unified full-height Tier 0 Sidebar -> Tier 1 Main Canvas */}
+      <div className="flex min-h-0 flex-1">
+        {view === 'installed' && (
+          <nav
+            data-installed-nav
+            aria-label={t('cap.title')}
+            style={{ width: sidebarWidth }}
+            className="relative flex shrink-0 flex-col border-r border-hairline bg-(--as-canvas-subtle)"
+          >
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
+              <NavGroup title={t('cap.nav.byType')}>
+                {categories.map((id) => (
+                  <NavRow key={id} label={t(CATEGORY_LABEL[id])} count={counts[id]}
+                    active={category === id} onClick={() => pickCategory(id)} />
+                ))}
+              </NavGroup>
+              {!developer && counts.context > 0 && (
+                <NavGroup title={t('cap.nav.advanced')}>
+                  <NavRow label={t('cap.cat.context')} count={counts.context} active={category === 'context'} onClick={() => pickCategory('context')} />
+                </NavGroup>
+              )}
+              <NavGroup title={t('cap.nav.bySource')}>
+                <NavRow label={t('cap.nav.allSources')} active={source === null} onClick={() => setSource(null)} />
+                {sourceCounts.project > 0 && <NavRow label={t('cap.src.project')} count={sourceCounts.project} active={source === 'project'} onClick={() => setSource('project')} />}
+                <NavRow label={t('cap.nav.local')} count={sourceCounts.local} active={source === 'local'} onClick={() => setSource('local')} />
+                <NavRow label={t('cap.nav.managed')} count={sourceCounts.managed} active={source === 'managed'} onClick={() => setSource('managed')} />
+              </NavGroup>
+              {linkedPacks.length > 0 && (
+                <NavGroup title={t('cap.nav.packs')}>
+                  {linkedPacks.map((pack) => (
+                    <NavRow key={pack.id} label={pack.label} count={pack.count} active={source === `pack:${pack.label}`} showTooltip
+                      onClick={() => setSource(source === `pack:${pack.label}` ? null : `pack:${pack.label}`)} />
+                  ))}
+                </NavGroup>
+              )}
+            </div>
+            <EditorResizeHandle
+              edge="right"
+              size={sidebarWidth}
+              min={STORE_SIDEBAR_MIN}
+              max={maxStoreSidebarWidth(windowWidth)}
+              label={t('nav.sidebarWidth')}
+              title=""
+              onResize={handleSidebarResize}
+              onReset={handleSidebarReset}
+            />
+          </nav>
+        )}
+
+        {view === 'installed' ? (
+          <div data-installed-main className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
         <div
           data-store-toolbar
           className="flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b border-hairline bg-elevated px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -1795,45 +1915,7 @@ export function CapabilityStoreView({
             {running && <Spinner size={11} />}<span>{translateLabel}</span>{running && <span className="text-ink-3">· {t('common.cancel')}</span>}
           </button>
         </div>
-      )}
-
-      {/* Body: Tier 0 Sidebar -> Tier 1 Main Canvas */}
-      <div className="flex min-h-0 flex-1">
-        {view === 'installed' && (
-          <nav
-            aria-label={t('cap.title')}
-            className="w-[196px] shrink-0 space-y-3.5 overflow-y-auto border-r border-hairline bg-(--as-canvas-subtle) px-2.5 py-3"
-          >
-            <NavGroup title={t('cap.nav.byType')}>
-              {categories.map((id) => (
-                <NavRow key={id} label={t(CATEGORY_LABEL[id])} count={counts[id]}
-                  active={category === id} onClick={() => pickCategory(id)} />
-              ))}
-            </NavGroup>
-            {!developer && counts.context > 0 && (
-              <NavGroup title={t('cap.nav.advanced')} collapsible defaultOpen={category === 'context'}>
-                <NavRow label={t('cap.cat.context')} count={counts.context} active={category === 'context'} onClick={() => pickCategory('context')} indent />
-              </NavGroup>
-            )}
-            <NavGroup title={t('cap.nav.bySource')} collapsible>
-              <NavRow label={t('cap.nav.allSources')} active={source === null} onClick={() => setSource(null)} indent />
-              {sourceCounts.project > 0 && <NavRow label={t('cap.src.project')} count={sourceCounts.project} active={source === 'project'} onClick={() => setSource('project')} indent />}
-              <NavRow label={t('cap.nav.local')} count={sourceCounts.local} active={source === 'local'} onClick={() => setSource('local')} indent />
-              <NavRow label={t('cap.nav.managed')} count={sourceCounts.managed} active={source === 'managed'} onClick={() => setSource('managed')} indent />
-            </NavGroup>
-            {linkedPacks.length > 0 && (
-              <NavGroup title={t('cap.nav.packs')} collapsible>
-                {linkedPacks.map((pack) => (
-                  <NavRow key={pack.id} label={pack.label} count={pack.count} active={source === `pack:${pack.label}`}
-                    onClick={() => setSource(source === `pack:${pack.label}` ? null : `pack:${pack.label}`)} indent />
-                ))}
-              </NavGroup>
-            )}
-          </nav>
-        )}
-
-        {view === 'installed' ? (
-          <div className="@container min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface p-4">
+            <div className="@container min-h-0 min-w-0 flex-1 overflow-y-auto bg-surface p-4">
             {!data ? <div className="grid place-items-center py-16"><Spinner size={14} /></div> : visible.length ? (
               <div className="as-store-grid grid gap-3">
                 {visible.slice(0, limit).map((item) => (
@@ -1879,6 +1961,7 @@ export function CapabilityStoreView({
                 {data.errors > 0 && <span className="text-warn"> · {t('ext.parseErrors', { n: data.errors })}</span>}
               </p>
             )}
+            </div>
           </div>
         ) : (
           <AgentIndexDiscoverView
@@ -1886,6 +1969,24 @@ export function CapabilityStoreView({
             query={query}
             refreshSeq={discoverRefreshSeq}
             initialSlug={discoverSlug}
+            sidebarWidth={sidebarWidth}
+            windowWidth={windowWidth}
+            onSidebarWidthChange={handleSidebarResize}
+            onSidebarWidthReset={handleSidebarReset}
+            onCatalogStatsChange={(stats) => {
+              const raw = stats.lastSyncedAt ?? stats.generatedAt
+              if (!raw) {
+                setDiscoverSyncTime(null)
+                return
+              }
+              const d = new Date(raw)
+              if (Number.isNaN(d.getTime())) {
+                setDiscoverSyncTime(null)
+                return
+              }
+              const pad = (v: number) => String(v).padStart(2, '0')
+              setDiscoverSyncTime(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`)
+            }}
             onJumpToInstalled={(capabilityId, openAuth) => {
               setView('installed')
               setStatus('all')

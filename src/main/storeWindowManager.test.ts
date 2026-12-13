@@ -115,10 +115,13 @@ vi.mock('electron', () => ({
   },
   shell: {
     openExternal: vi.fn()
+  },
+  systemPreferences: {
+    getUserDefault: () => 'Maximize'
   }
 }))
 
-vi.mock('./settings', () => ({
+vi.mock('./appSettings', () => ({
   readSettings: () => electronMocks.getSettings(),
   writeSettings: (patch: Record<string, unknown>) => electronMocks.patchSettings(patch)
 }))
@@ -130,6 +133,7 @@ vi.mock('./theme', () => ({
 }))
 
 import { sanitizeStoreOpenParams, StoreWindowManager } from './storeWindowManager'
+import { windowZoomController } from './windowZoom'
 
 describe('StoreWindowManager', () => {
   beforeEach(() => {
@@ -206,5 +210,45 @@ describe('StoreWindowManager', () => {
     manager.destroyAll()
     expect(win.destroyCalls).toBe(1)
     expect(win.isDestroyed()).toBe(true)
+  })
+
+  it('toggles title-bar double-click zoom and restores exact pre-zoom bounds even when isMaximized() is false within workArea ± 8px', () => {
+    vi.useFakeTimers()
+    try {
+      electronMocks.setSettings({
+        storeWindowBounds: { x: 140, y: 90, width: 1280, height: 820 }
+      })
+      const manager = new StoreWindowManager()
+      manager.openWindow({ tab: 'discover' })
+      const win = electronMocks.createdWindows[0]
+      win.maximize = () => {
+        win.maximized = true
+        win.bounds = { ...electronMocks.workArea }
+      }
+      win.unmaximize = () => {
+        win.maximized = false
+      }
+
+      const r1 = windowZoomController.toggleZoom(win as never)
+      expect(r1.action).toBe('zoom')
+      expect(win.bounds).toEqual(electronMocks.workArea)
+
+      // Advance past NATIVE_ZOOM_GUARD_MS (350ms) and simulate macOS hiddenInset rounding:
+      // isMaximized() returns false while bounds are within workArea ± 2px
+      vi.advanceTimersByTime(400)
+      win.maximized = false
+      win.bounds = { x: 0, y: 1, width: 1920, height: 1078 }
+      win.emit('resize')
+      vi.advanceTimersByTime(400)
+      const savedWhileZoomed = electronMocks.getSettings().storeWindowBounds as { width?: number; height?: number } | undefined
+      expect(savedWhileZoomed?.width).toBe(1280)
+      expect(savedWhileZoomed?.height).toBe(820)
+
+      const r2 = windowZoomController.toggleZoom(win as never)
+      expect(r2.action).toBe('restore')
+      expect(win.bounds).toEqual({ x: 140, y: 90, width: 1280, height: 820 })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
