@@ -1398,30 +1398,31 @@ function NavRow({ label, count, active, onClick, showTooltip = false }: { label:
       type="button"
       aria-pressed={active}
       onClick={onClick}
-      className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+      className={`flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-md px-2.5 text-left text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
         active ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
       }`}
     >
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {count !== undefined && <span className="ml-auto shrink-0 text-[11px] text-ink-3 tabular-nums">{count}</span>}
+      {count !== undefined && <span className="shrink-0 text-[11px] text-ink-3 tabular-nums">{count}</span>}
     </button>
   )
   if (!showTooltip) return btn
   return (
     <SolidPortalTooltip
+      triggerClassName="block w-full min-w-0"
       trigger={btn}
       content={<span className="max-w-[260px] break-all text-[11.5px] text-ink">{label}</span>}
     />
   )
 }
 
-function NavGroup({ title, children }: { title: string; children: ReactNode }) {
+function NavGroup({ title, listKey, children }: { title: string; listKey?: string; children: ReactNode }) {
   return (
     <div className="space-y-1">
       <div data-nav-group-title className="px-2.5 text-[11px] font-medium tracking-wide text-ink-3">
         {title}
       </div>
-      <div className="space-y-0.5">{children}</div>
+      <div data-nav-list={listKey} className="flex flex-col gap-0.5">{children}</div>
     </div>
   )
 }
@@ -1786,25 +1787,25 @@ export function CapabilityStoreView({
             className="relative flex shrink-0 flex-col border-r border-hairline bg-(--as-canvas-subtle)"
           >
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
-              <NavGroup title={t('cap.nav.byType')}>
+              <NavGroup title={t('cap.nav.byType')} listKey="by-type">
                 {categories.map((id) => (
                   <NavRow key={id} label={t(CATEGORY_LABEL[id])} count={counts[id]}
                     active={category === id} onClick={() => pickCategory(id)} />
                 ))}
               </NavGroup>
               {!developer && counts.context > 0 && (
-                <NavGroup title={t('cap.nav.advanced')}>
+                <NavGroup title={t('cap.nav.advanced')} listKey="advanced">
                   <NavRow label={t('cap.cat.context')} count={counts.context} active={category === 'context'} onClick={() => pickCategory('context')} />
                 </NavGroup>
               )}
-              <NavGroup title={t('cap.nav.bySource')}>
+              <NavGroup title={t('cap.nav.bySource')} listKey="by-source">
                 <NavRow label={t('cap.nav.allSources')} active={source === null} onClick={() => setSource(null)} />
                 {sourceCounts.project > 0 && <NavRow label={t('cap.src.project')} count={sourceCounts.project} active={source === 'project'} onClick={() => setSource('project')} />}
                 <NavRow label={t('cap.nav.local')} count={sourceCounts.local} active={source === 'local'} onClick={() => setSource('local')} />
                 <NavRow label={t('cap.nav.managed')} count={sourceCounts.managed} active={source === 'managed'} onClick={() => setSource('managed')} />
               </NavGroup>
               {linkedPacks.length > 0 && (
-                <NavGroup title={t('cap.nav.packs')}>
+                <NavGroup title={t('cap.nav.packs')} listKey="packs">
                   {linkedPacks.map((pack) => (
                     <NavRow key={pack.id} label={pack.label} count={pack.count} active={source === `pack:${pack.label}`} showTooltip
                       onClick={() => setSource(source === `pack:${pack.label}` ? null : `pack:${pack.label}`)} />

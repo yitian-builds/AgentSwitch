@@ -32,11 +32,13 @@ export const CLI_SEMANTIC: Record<ProfileKind, { label: string; color: string }>
 export function SolidPortalTooltip({
   trigger,
   content,
-  align = 'left'
+  align = 'left',
+  triggerClassName = 'inline-flex'
 }: {
   trigger: ReactNode
   content: ReactNode
   align?: 'left' | 'right'
+  triggerClassName?: string
 }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
@@ -79,7 +81,7 @@ export function SolidPortalTooltip({
     <>
       <span
         ref={triggerRef}
-        className="inline-flex"
+        className={triggerClassName}
         onMouseEnter={() => { updatePos(); setOpen(true) }}
         onMouseLeave={() => setOpen(false)}
         onClick={(event) => {

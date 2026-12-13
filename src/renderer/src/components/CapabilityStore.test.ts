@@ -16,7 +16,49 @@ vi.mock('../state/capabilities', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../state/capabilities')>()
   return {
     ...actual,
-    useCapabilities: () => ({ data: { items: [], libraryDir: '/tmp/caps', hiddenCount: 0, errors: 0, untranslatedCount: 0, hasTranslations: false, mcpProfile: 'balanced', syncCrossCliRules: false }, loading: false, reload: vi.fn() }),
+    useCapabilities: () => ({
+      data: {
+        items: [
+          {
+            id: 'skill:alpha',
+            name: 'alpha',
+            displayName: 'Alpha',
+            description: 'Alpha skill',
+            kind: 'skill',
+            pack: 'Superpowers',
+            origin: 'local-discovered',
+            readonlySource: true,
+            enabled: true,
+            pinned: false,
+            sources: [],
+            updatedAt: 0
+          },
+          {
+            id: 'skill:beta',
+            name: 'beta',
+            displayName: 'Beta',
+            description: 'Beta skill',
+            kind: 'skill',
+            pack: 'Frontend',
+            origin: 'agentswitch-managed',
+            readonlySource: false,
+            enabled: true,
+            pinned: false,
+            sources: [],
+            updatedAt: 0
+          }
+        ],
+        libraryDir: '/tmp/caps',
+        hiddenCount: 0,
+        errors: 0,
+        untranslatedCount: 0,
+        hasTranslations: false,
+        mcpProfile: 'balanced',
+        syncCrossCliRules: false
+      },
+      loading: false,
+      reload: vi.fn()
+    }),
     useStoreNavRequest: () => null
   }
 })
@@ -677,6 +719,25 @@ describe('Unified Store skeleton & Installed view layout', () => {
     expect(navMatch![0]).not.toContain('—')
     expect(navMatch![0]).toContain('role="separator"')
     expect(navMatch![0]).not.toMatch(/\stitle="/)
+
+    // Every Installed left-nav group (including Packs wrapped in SolidPortalTooltip) must stay strict single-column vertical list
+    for (const key of ['by-type', 'by-source', 'packs'] as const) {
+      const listMatch = navMatch![0].match(new RegExp(`<div data-nav-list="${key}" class="([^"]+)">([\\s\\S]*?)<\\/div>`))
+      expect(listMatch, `expected data-nav-list="${key}"`).toBeTruthy()
+      const containerCls = listMatch![1]
+      const innerHtml = listMatch![2]
+      expect(containerCls).toContain('flex-col')
+      expect(containerCls).not.toContain('flex-wrap')
+      expect(containerCls).not.toContain('grid-cols-')
+      expect(innerHtml).not.toContain('inline-flex')
+
+      const buttons = [...innerHtml.matchAll(/<button[^>]*class="([^"]+)"/g)]
+      expect(buttons.length).toBeGreaterThan(0)
+      for (const [, btnCls] of buttons) {
+        expect(btnCls).toContain('w-full')
+        expect(btnCls).toContain('justify-between')
+      }
+    }
 
     // Secondary filter toolbar is nested inside data-installed-main (not cutting across the left sidebar)
     const mainMatch = html.match(/<div data-installed-main[\s\S]*$/)

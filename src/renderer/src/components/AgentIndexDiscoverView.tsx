@@ -611,21 +611,21 @@ export function AgentIndexDiscoverView({
       >
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
           {/* Group 1: Curated views */}
-          <div className="space-y-0.5">
+          <div data-nav-list="curated" className="flex flex-col gap-0.5">
             <button
               type="button"
               onClick={() => { setNavScope({ kind: 'all' }); setCompareMode(false) }}
-              className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+              className={`flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-md px-2.5 text-left text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
                 navScope.kind === 'all' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
               <span className="min-w-0 flex-1 truncate text-left">{t('discover.navAll')}</span>
-              <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{items.length}</span>
+              <span className="shrink-0 tabular-nums text-[11px] text-ink-3">{items.length}</span>
             </button>
             <button
               type="button"
               onClick={() => { setNavScope({ kind: 'picks' }); setCompareMode(false) }}
-              className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+              className={`flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-md px-2.5 text-left text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
                 navScope.kind === 'picks' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
@@ -633,37 +633,37 @@ export function AgentIndexDiscoverView({
                 <Sparkles size={13} className="shrink-0 text-amber-500" />
                 <span className="truncate">{t('discover.navPicks')}</span>
               </span>
-              <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{picksCount}</span>
+              <span className="shrink-0 tabular-nums text-[11px] text-ink-3">{picksCount}</span>
             </button>
             <button
               type="button"
               onClick={() => { setNavScope({ kind: 'trending' }); setCompareMode(false) }}
-              className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+              className={`flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-md px-2.5 text-left text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
                 navScope.kind === 'trending' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
               <span className="min-w-0 flex-1 truncate text-left">{t('discover.navTrending')}</span>
-              <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{trendingCount}</span>
+              <span className="shrink-0 tabular-nums text-[11px] text-ink-3">{trendingCount}</span>
             </button>
             <button
               type="button"
               onClick={() => { setNavScope({ kind: 'l1' }); setTierFilter('all'); setCompareMode(false) }}
-              className={`flex h-7 w-full items-center gap-2 rounded-md px-2.5 text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+              className={`flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-md px-2.5 text-left text-[12.5px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
                 navScope.kind === 'l1' ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
               }`}
             >
               <span className="min-w-0 flex-1 truncate text-left">{t('discover.navL1Quick')}</span>
-              <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{l1Count}</span>
+              <span className="shrink-0 tabular-nums text-[11px] text-ink-3">{l1Count}</span>
             </button>
           </div>
 
-          {/* Group 2: Best Lists (Scenario Rankings) with gap-2 + Portal Tooltip */}
+          {/* Group 2: Best Lists (Scenario Rankings) with strict single-column stack + block Portal Tooltip */}
           {bestLists.length > 0 && (
             <div className="space-y-1">
               <div className="px-2.5 text-[11px] font-medium tracking-wide text-ink-3">
                 {t('discover.navBestLists')}
               </div>
-              <div className="space-y-0.5">
+              <div data-nav-list="best-lists" className="flex flex-col gap-0.5">
                 {bestLists.map((list) => {
                   const active = navScope.kind === 'best-list' && navScope.id === list.id
                   const titleText = localizedText(list.title, list.titleI18n, locale)
@@ -672,17 +672,18 @@ export function AgentIndexDiscoverView({
                     <button
                       type="button"
                       onClick={() => { setNavScope({ kind: 'best-list', id: list.id }); setCompareMode(false) }}
-                      className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-[12px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                      className={`flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-md px-2.5 text-left text-[12px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
                         active ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
                       }`}
                     >
                       <span className="min-w-0 flex-1 truncate">{titleText}</span>
-                      <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{list.itemSlugs.length}</span>
+                      <span className="shrink-0 tabular-nums text-[11px] text-ink-3">{list.itemSlugs.length}</span>
                     </button>
                   )
                   return (
                     <SolidPortalTooltip
                       key={list.id}
+                      triggerClassName="block w-full min-w-0"
                       trigger={btn}
                       content={
                         <div className="max-w-[240px] space-y-0.5 text-[11.5px]">
@@ -702,23 +703,24 @@ export function AgentIndexDiscoverView({
             <div className="px-2.5 text-[11px] font-medium tracking-wide text-ink-3">
               {t('discover.navCategories')}
             </div>
-            <div className="space-y-0.5">
+            <div data-nav-list="categories" className="flex flex-col gap-0.5">
               {categories.map(([cat, count]) => {
                 const active = navScope.kind === 'category' && navScope.name === cat
                 return (
                   <SolidPortalTooltip
                     key={cat}
+                    triggerClassName="block w-full min-w-0"
                     content={<span className="text-[11.5px] text-ink">{cat}</span>}
                     trigger={
                       <button
                         type="button"
                         onClick={() => { setNavScope({ kind: 'category', name: cat }); setCompareMode(false) }}
-                        className={`flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-[12px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+                        className={`flex h-7 w-full min-w-0 items-center justify-between gap-2 rounded-md px-2.5 text-left text-[12px] transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
                           active ? 'bg-(--as-active-bg) font-medium text-ink' : 'text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
                         }`}
                       >
                         <span className="min-w-0 flex-1 truncate">{cat}</span>
-                        <span className="ml-auto shrink-0 tabular-nums text-[11px] text-ink-3">{count}</span>
+                        <span className="shrink-0 tabular-nums text-[11px] text-ink-3">{count}</span>
                       </button>
                     }
                   />
@@ -734,6 +736,7 @@ export function AgentIndexDiscoverView({
           className="shrink-0 border-t border-hairline bg-(--as-canvas-subtle) px-3 py-2 text-[11px] text-ink-3"
         >
           <SolidPortalTooltip
+            triggerClassName="block w-full min-w-0"
             trigger={
               <div className="flex min-w-0 cursor-default items-center gap-1.5">
                 <span

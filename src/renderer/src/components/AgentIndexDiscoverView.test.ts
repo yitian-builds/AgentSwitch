@@ -17,7 +17,8 @@ vi.mock('./CapabilityAuthDrawer', () => ({
     reasonix: { color: '#6366F1', label: 'Reasonix' },
     kiro: { color: '#8B5CF6', label: 'Kiro' }
   },
-  SolidPortalTooltip: ({ trigger }: { trigger: unknown }) => trigger
+  SolidPortalTooltip: ({ trigger, triggerClassName = 'inline-flex' }: { trigger: unknown; triggerClassName?: string }) =>
+    createElement('span', { className: triggerClassName }, trigger as never)
 }))
 
 import {
@@ -231,5 +232,39 @@ describe('AgentIndexDiscoverView polished UI layout', () => {
     // Zero backdrop-blur & zero native title attributes
     expect(html).not.toContain('backdrop-blur')
     expect(html).not.toMatch(/\stitle="/)
+  })
+
+  it('enforces strict single-column vertical list for Best Lists and Categories even when sidebar is dragged wide', () => {
+    const html = renderToStaticMarkup(
+      createElement(AgentIndexDiscoverView, {
+        cwd: null,
+        query: '',
+        refreshSeq: 0,
+        sidebarWidth: 420,
+        windowWidth: 1440,
+        onSidebarWidthChange: () => {},
+        onSidebarWidthReset: () => {},
+        initialSnapshot: sampleSnapshot,
+        onJumpToInstalled: () => {}
+      })
+    )
+
+    for (const key of ['curated', 'best-lists', 'categories'] as const) {
+      const match = html.match(new RegExp(`<div data-nav-list="${key}" class="([^"]+)">([\\s\\S]*?)<\\/div>`))
+      expect(match, `expected data-nav-list="${key}"`).toBeTruthy()
+      const containerCls = match![1]
+      const innerHtml = match![2]
+      expect(containerCls).toContain('flex-col')
+      expect(containerCls).not.toContain('flex-wrap')
+      expect(containerCls).not.toContain('grid-cols-')
+      expect(innerHtml).not.toContain('inline-flex')
+
+      const buttons = [...innerHtml.matchAll(/<button[^>]*class="([^"]+)"/g)]
+      expect(buttons.length).toBeGreaterThan(0)
+      for (const [, btnCls] of buttons) {
+        expect(btnCls).toContain('w-full')
+        expect(btnCls).toContain('justify-between')
+      }
+    }
   })
 })
