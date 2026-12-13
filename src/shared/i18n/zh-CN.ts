@@ -2669,5 +2669,17 @@ export const zhCN = {
   'cap.auth.switchPendingHint': '已启用，完成授权后生效',
   'cap.auth.ctaAuthorize': '去授权',
   'cap.auth.ctaManageShareShort': '共享管理',
-  'cap.auth.scriptFiles': '检测到的本地脚本'
+  'cap.auth.scriptFiles': '检测到的本地脚本',
+  'cap.auth.toastMovedOut': '「{name}」已授权并共享给 {n} 个模型，已移出“待授权”列表',
+  'cap.auth.toastDone': '「{name}」已授权并共享给 {n} 个模型',
+  'cap.auth.viewEnabled': '查看已启用',
+  'cap.needsAuth.allDone': '所有需要授权的能力均已完成授权',
+  'cap.needsAuth.viewEnabled': '查看已启用能力',
+  'cap.drawer.tabAuth': '授权与共享',
+  'cap.drawer.tabConnectConfig': '连接配置',
+  'cap.drawer.tabDetailConfig': '详情与配置',
+  'cap.drawer.authHintPending': '尚未完成授权，启用后需授权才会生效',
+  'cap.drawer.authHintExpired': '授权已过期，重新授权一次即可恢复共享',
+  'cap.drawer.authHintAuthorized': '已授权并共享给 {shared}/{supported} 个支持模型',
+  'cap.drawer.goAuthTab': '前往授权与共享 →'
 } as const

@@ -2667,5 +2667,17 @@ export const zhTW: Dict = {
   'cap.auth.switchPendingHint': '已啟用，完成授權後生效',
   'cap.auth.ctaAuthorize': '去授權',
   'cap.auth.ctaManageShareShort': '共享管理',
-  'cap.auth.scriptFiles': '偵測到的本機腳本'
+  'cap.auth.scriptFiles': '偵測到的本機腳本',
+  'cap.auth.toastMovedOut': '「{name}」已授權並共享給 {n} 個模型，已移出「待授權」列表',
+  'cap.auth.toastDone': '「{name}」已授權並共享給 {n} 個模型',
+  'cap.auth.viewEnabled': '檢視已啟用',
+  'cap.needsAuth.allDone': '所有需要授權的能力均已完成授權',
+  'cap.needsAuth.viewEnabled': '檢視已啟用能力',
+  'cap.drawer.tabAuth': '授權與共享',
+  'cap.drawer.tabConnectConfig': '連線設定',
+  'cap.drawer.tabDetailConfig': '詳情與設定',
+  'cap.drawer.authHintPending': '尚未完成授權，啟用後需授權才會生效',
+  'cap.drawer.authHintExpired': '授權已過期，重新授權一次即可恢復共享',
+  'cap.drawer.authHintAuthorized': '已授權並共享給 {shared}/{supported} 個支援模型',
+  'cap.drawer.goAuthTab': '前往授權與共享 →'
 }

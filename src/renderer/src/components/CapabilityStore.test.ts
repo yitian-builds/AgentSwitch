@@ -272,5 +272,360 @@ describe('CapabilityCard rendering', () => {
     expect(expiredHtml).toContain(t('cap.auth.ctaReauthorize'))
     expect(expiredHtml).toContain('data-switch-tone="warn"')
     expect(expiredHtml).toContain('data-cli-pill="claude" data-cli-state="expired"')
+
+    // 5. Exiting & highlighted states on CapabilityCard
+    const exitingHtml = renderToStaticMarkup(createElement(CapabilityCard, { ...baseProps, item: authItem, exiting: true }))
+    expect(exitingHtml).toContain('data-auth-exiting="true"')
+    const highlightedHtml = renderToStaticMarkup(createElement(CapabilityCard, { ...baseProps, item: authItem, highlighted: true }))
+    expect(highlightedHtml).toContain('data-auth-highlighted="true"')
+  })
+})
+
+describe('CapabilityAuthDrawer auto-close & post-auth UX', () => {
+  it('auto-closes drawer on first-time auth success, applies pre-selected CLIs, and stays open on failure', async () => {
+    const { executeDrawerPrimaryAuth } = await import('./CapabilityAuthDrawer')
+    const setSharedClis = vi.fn().mockResolvedValue(undefined)
+    const setEnabled = vi.fn().mockResolvedValue(undefined)
+    const onSuccess = vi.fn()
+    const onClose = vi.fn()
+    const onError = vi.fn()
+
+    // Script trust / OAuth / API key success from pending state -> auto-close + apply pre-selected CLIs
+    const ok = await executeDrawerPrimaryAuth({
+      capabilityId: 'skill:deploy',
+      displayName: 'Deploy',
+      wasPending: true,
+      enabled: false,
+      sharedDraft: ['claude', 'gemini', 'kiro'],
+      applySharedDraft: true,
+      projectDir: '/tmp/proj',
+      run: async () => ({ ok: true }),
+      onError,
+      onSuccess,
+      onFallbackToast: vi.fn(),
+      onClose,
+      deps: { setSharedClis, setEnabled }
+    })
+
+    expect(ok).toBe(true)
+    expect(setSharedClis).toHaveBeenCalledWith('skill:deploy', ['claude', 'gemini', 'kiro'], '/tmp/proj')
+    expect(setEnabled).toHaveBeenCalledWith('skill:deploy', true)
+    expect(onSuccess).toHaveBeenCalledWith({
+      capabilityId: 'skill:deploy',
+      displayName: 'Deploy',
+      sharedCount: 3,
+      wasPending: true
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onError).not.toHaveBeenCalled()
+
+    // Auth failure -> stays open and reports error
+    const onCloseFail = vi.fn()
+    const onErrorFail = vi.fn()
+    const failed = await executeDrawerPrimaryAuth({
+      capabilityId: 'mcp:figma',
+      displayName: 'Figma',
+      wasPending: true,
+      enabled: true,
+      sharedDraft: ['claude'],
+      applySharedDraft: true,
+      projectDir: null,
+      run: async () => ({ ok: false, error: 'OAuth callback timed out' }),
+      onError: onErrorFail,
+      onSuccess: vi.fn(),
+      onFallbackToast: vi.fn(),
+      onClose: onCloseFail,
+      deps: { setSharedClis, setEnabled }
+    })
+
+    expect(failed).toBe(false)
+    expect(onCloseFail).not.toHaveBeenCalled()
+    expect(onErrorFail).toHaveBeenCalledWith('OAuth callback timed out')
+  })
+
+  it('keeps drawer open when toggling individual CLI sharing switches in authorized state', async () => {
+    const { executeDrawerCliToggle } = await import('./CapabilityAuthDrawer')
+    const setSharedClis = vi.fn().mockResolvedValue(undefined)
+    const onDraftChange = vi.fn()
+    const onToast = vi.fn()
+
+    const next = await executeDrawerCliToggle({
+      capabilityId: 'mcp:stripe',
+      kind: 'gemini',
+      nextOn: false,
+      isAuthorized: true,
+      currentShared: ['claude', 'gemini', 'kiro'],
+      projectDir: null,
+      onDraftChange,
+      onToast,
+      deps: { setSharedClis }
+    })
+
+    expect(next).toEqual(['claude', 'kiro'])
+    expect(onDraftChange).toHaveBeenCalledWith(['claude', 'kiro'])
+    expect(setSharedClis).toHaveBeenCalledWith('mcp:stripe', ['claude', 'kiro'], null)
+    expect(onToast).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps recently authorized card in needs-auth list during smooth exit window and renders Toast + completion empty state', async () => {
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { t } = await import('../state/i18n')
+    const { NeedsAuthAllDoneEmpty, StoreAuthToast } = await import('./CapabilityStore')
+
+    const authorizedItem = makeItem({
+      id: 'skill:deploy',
+      name: 'deploy',
+      displayName: 'Deploy',
+      kind: 'skill',
+      enabled: true,
+      auth: makeAuth({ credentialStatus: 'authorized', needsAttention: false, sharedCount: 3 })
+    })
+
+    // During 650ms exit window: keepIds preserves the card in needs-auth view
+    const kept = filterCapabilities([authorizedItem], {
+      category: 'all',
+      status: 'needs-auth',
+      source: null,
+      query: '',
+      keepIds: new Set(['skill:deploy'])
+    })
+    expect(kept.map((i) => i.id)).toEqual(['skill:deploy'])
+
+    // After 650ms window clears: card exits needs-auth view
+    const cleared = filterCapabilities([authorizedItem], {
+      category: 'all',
+      status: 'needs-auth',
+      source: null,
+      query: ''
+    })
+    expect(cleared).toEqual([])
+
+    // Solid Tier-2 Toast in needs-auth view includes capability name, count, moved-out copy, and View Enabled button (no backdrop-blur)
+    const movedToastHtml = renderToStaticMarkup(createElement(StoreAuthToast, {
+      toast: { seq: 1, capabilityId: 'skill:deploy', displayName: 'Deploy', sharedCount: 3, fromNeedsAuth: true },
+      onViewEnabled: () => undefined,
+      onDismiss: () => undefined
+    }))
+    const decodeHtml = (html: string) => html.replace(/&quot;/gu, '"')
+    expect(movedToastHtml).toContain('data-store-auth-toast')
+    expect(decodeHtml(movedToastHtml)).toContain(t('cap.auth.toastMovedOut', { name: 'Deploy', n: 3 }))
+    expect(movedToastHtml).toContain('data-toast-view-enabled')
+    expect(movedToastHtml).toContain(t('cap.auth.viewEnabled'))
+    expect(movedToastHtml).not.toContain('backdrop-blur')
+
+    // Toast in all/enabled view omits View Enabled button
+    const inPlaceToastHtml = renderToStaticMarkup(createElement(StoreAuthToast, {
+      toast: { seq: 2, capabilityId: 'skill:deploy', displayName: 'Deploy', sharedCount: 3, fromNeedsAuth: false },
+      onViewEnabled: () => undefined,
+      onDismiss: () => undefined
+    }))
+    expect(decodeHtml(inPlaceToastHtml)).toContain(t('cap.auth.toastDone', { name: 'Deploy', n: 3 }))
+    expect(inPlaceToastHtml).not.toContain('data-toast-view-enabled')
+
+    // Friendly completion empty state when needs-auth list is completely cleared
+    const emptyHtml = renderToStaticMarkup(createElement(NeedsAuthAllDoneEmpty, { onViewEnabled: () => undefined }))
+    expect(emptyHtml).toContain('data-needs-auth-complete')
+    expect(emptyHtml).toContain(t('cap.needsAuth.allDone'))
+    expect(emptyHtml).toContain(t('cap.needsAuth.viewEnabled'))
+    expect(emptyHtml).not.toContain(t('ext.quickNoMatch'))
+  })
+})
+
+describe('Single-Drawer Dual-Tab architecture & 1-step routing', () => {
+  it('renders a single right-side drawer with dual tabs for auth-required capabilities and hides tabs for exempt ones', async () => {
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { t } = await import('../state/i18n')
+    const { CapabilityDrawer } = await import('./CapabilityStore')
+    const noop = () => undefined
+
+    const pendingMcp = makeItem({
+      id: 'mcp:figma',
+      name: 'figma',
+      displayName: 'Figma',
+      kind: 'mcp',
+      enabled: false,
+      auth: makeAuth({ method: 'oauth', credentialStatus: 'missing', needsAttention: true })
+    })
+
+    const decodeHtml = (html: string) => html.replace(/&amp;/gu, '&').replace(/&quot;/gu, '"')
+
+    // 1. Direct entry to Auth tab: renders auth panel inside the single drawer, zero nested auth drawer, zero backdrop-blur
+    const authTabHtml = decodeHtml(renderToStaticMarkup(createElement(CapabilityDrawer, {
+      item: pendingMcp,
+      activeTab: 'auth',
+      onTabChange: noop,
+      projectDir: null,
+      original: false,
+      developer: true,
+      onClose: noop,
+      onToast: noop
+    })))
+    expect(authTabHtml).toContain('data-capability-drawer')
+    expect(authTabHtml).toContain('data-drawer-tab="auth"')
+    expect(authTabHtml).toContain('data-drawer-tabs')
+    expect(authTabHtml).toContain('data-drawer-tab-btn="auth" aria-selected="true"')
+    expect(authTabHtml).toContain('data-drawer-tab-btn="config" aria-selected="false"')
+    expect(authTabHtml).toContain('data-drawer-auth-dot')
+    expect(authTabHtml).toContain(t('cap.drawer.tabAuth'))
+    expect(authTabHtml).toContain(t('cap.drawer.tabConnectConfig'))
+    expect(authTabHtml).toContain('data-capability-auth-panel')
+    expect(authTabHtml).not.toContain('data-capability-auth-drawer')
+    expect(authTabHtml).not.toContain('backdrop-blur')
+
+    // 2. Config tab: renders lightweight in-place tab switch link instead of old nested jump button
+    const configTabHtml = decodeHtml(renderToStaticMarkup(createElement(CapabilityDrawer, {
+      item: pendingMcp,
+      activeTab: 'config',
+      onTabChange: noop,
+      projectDir: null,
+      original: false,
+      developer: true,
+      onClose: noop,
+      onToast: noop
+    })))
+    expect(configTabHtml).toContain('data-drawer-tab="config"')
+    expect(configTabHtml).toContain('data-drawer-tab-btn="config" aria-selected="true"')
+    expect(configTabHtml).toContain('data-switch-to-auth-tab')
+    expect(configTabHtml).toContain(t('cap.drawer.goAuthTab'))
+    expect(configTabHtml).not.toContain('data-capability-auth-panel')
+    expect(configTabHtml).not.toContain('data-capability-auth-drawer')
+    expect(configTabHtml).not.toContain(t('cap.auth.ctaAuthorizeAndShare'))
+
+    // 3. Skill with script-trust uses detail/config label
+    const pendingSkill = makeItem({
+      id: 'skill:deploy',
+      name: 'deploy',
+      displayName: 'Deploy',
+      kind: 'skill',
+      enabled: false,
+      auth: makeAuth({ method: 'script-trust', credentialStatus: 'missing', needsAttention: true })
+    })
+    const skillDrawerHtml = decodeHtml(renderToStaticMarkup(createElement(CapabilityDrawer, {
+      item: pendingSkill,
+      activeTab: 'auth',
+      onTabChange: noop,
+      projectDir: null,
+      original: false,
+      developer: true,
+      onClose: noop,
+      onToast: noop
+    })))
+    expect(skillDrawerHtml).toContain(t('cap.drawer.tabDetailConfig'))
+
+    // 4. Exempt capability: hides tab bar and forces config view even if activeTab='auth'
+    const freeSkill = makeItem({
+      id: 'skill:clean',
+      name: 'clean-code',
+      displayName: 'clean-code',
+      kind: 'skill',
+      enabled: true,
+      auth: makeAuth({ required: false, method: 'none', credentialStatus: 'not-required', needsAttention: false })
+    })
+    const freeDrawerHtml = renderToStaticMarkup(createElement(CapabilityDrawer, {
+      item: freeSkill,
+      activeTab: 'auth',
+      onTabChange: noop,
+      projectDir: null,
+      original: false,
+      developer: true,
+      onClose: noop,
+      onToast: noop
+    }))
+    expect(freeDrawerHtml).toContain('data-drawer-tab="config"')
+    expect(freeDrawerHtml).not.toContain('data-drawer-tabs')
+    expect(freeDrawerHtml).not.toContain('data-capability-auth-panel')
+    expect(freeDrawerHtml).not.toContain('data-switch-to-auth-tab')
+  })
+
+  it('exposes explicit card action targets and clickable shared CLI pills for 1-step routing', async () => {
+    const { createElement } = await import('react')
+    const { renderToStaticMarkup } = await import('react-dom/server')
+    const { CapabilityCard } = await import('./CapabilityStore')
+    const noop = () => undefined
+
+    const baseProps = {
+      projectDir: null,
+      original: false,
+      developer: true,
+      selected: false,
+      onOpen: noop,
+      onOpenAuth: noop,
+      onToast: noop
+    }
+
+    const pendingCardHtml = renderToStaticMarkup(createElement(CapabilityCard, {
+      ...baseProps,
+      item: makeItem({
+        id: 'mcp:figma',
+        name: 'figma',
+        displayName: 'Figma',
+        kind: 'mcp',
+        enabled: false,
+        auth: makeAuth({ method: 'oauth', credentialStatus: 'missing', needsAttention: true })
+      })
+    }))
+    expect(pendingCardHtml).toContain('data-card-action="authorize"')
+    expect(pendingCardHtml).toContain('data-card-action="configure"')
+    expect(pendingCardHtml).toContain('<button type="button" data-cli-pill="claude" data-cli-state="pending"')
+
+    const authorizedCardHtml = renderToStaticMarkup(createElement(CapabilityCard, {
+      ...baseProps,
+      item: makeItem({
+        id: 'mcp:stripe',
+        name: 'stripe',
+        displayName: 'Stripe',
+        kind: 'mcp',
+        enabled: true,
+        auth: makeAuth({
+          method: 'api-key',
+          credentialStatus: 'authorized',
+          needsAttention: false,
+          supportedCount: 3,
+          sharedCount: 2,
+          cliMatrix: [
+            { kind: 'claude', support: 'proxied', shareState: 'shared' },
+            { kind: 'codex', support: 'unsupported', shareState: 'unsupported' },
+            { kind: 'gemini', support: 'proxied', shareState: 'paused' },
+            { kind: 'reasonix', support: 'unsupported', shareState: 'unsupported' },
+            { kind: 'kiro', support: 'proxied', shareState: 'shared' }
+          ]
+        })
+      })
+    }))
+    expect(authorizedCardHtml).toContain('data-card-action="manage-share"')
+    expect(authorizedCardHtml).toContain('data-card-action="configure"')
+    expect(authorizedCardHtml).toContain('<button type="button" data-cli-pill="claude" data-cli-state="shared"')
+  })
+
+  it('closes the entire single drawer (drawerState = null) after primary auth succeeds instead of falling back to config', async () => {
+    const { executeDrawerPrimaryAuth } = await import('./CapabilityAuthDrawer')
+    let drawerState: { capabilityId: string; activeTab: 'auth' | 'config' } | null = {
+      capabilityId: 'mcp:figma',
+      activeTab: 'auth'
+    }
+
+    const ok = await executeDrawerPrimaryAuth({
+      capabilityId: 'mcp:figma',
+      displayName: 'Figma',
+      wasPending: true,
+      enabled: false,
+      sharedDraft: ['claude', 'gemini', 'kiro'],
+      applySharedDraft: true,
+      projectDir: null,
+      run: async () => ({ ok: true }),
+      onError: vi.fn(),
+      onSuccess: vi.fn(),
+      onFallbackToast: vi.fn(),
+      onClose: () => { drawerState = null },
+      deps: {
+        setSharedClis: vi.fn().mockResolvedValue(undefined),
+        setEnabled: vi.fn().mockResolvedValue(undefined)
+      }
+    })
+
+    expect(ok).toBe(true)
+    expect(drawerState).toBeNull()
   })
 })

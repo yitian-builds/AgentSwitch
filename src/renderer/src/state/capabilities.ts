@@ -214,7 +214,7 @@ window.agentswitch?.cap?.onOAuthProgress?.((progress) => {
 })
 
 export function useCapabilityOAuthProgress(capabilityId: string | null): CapabilityOAuthProgress | null {
-  useSyncExternalStore((cb) => (oauthSubs.add(cb), () => void oauthSubs.delete(cb)), () => oauthRev)
+  useSyncExternalStore((cb) => (oauthSubs.add(cb), () => void oauthSubs.delete(cb)), () => oauthRev, () => oauthRev)
   return capabilityId ? oauthProgressMap.get(capabilityId) ?? null : null
 }
 

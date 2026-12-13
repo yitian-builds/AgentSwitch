@@ -20,7 +20,7 @@ import { activeThread, useChat } from '../state/chat'
 import { useDraft } from '../state/draft'
 import { setShowOriginalDesc, useShowOriginalDesc, useTranslateProgress } from '../state/extensions'
 import { t, useI18n } from '../state/i18n'
-import { CapabilityAuthDrawer, CLI_SEMANTIC, SolidPortalTooltip } from './CapabilityAuthDrawer'
+import { CapabilityAuthPanel, CLI_SEMANTIC, SolidPortalTooltip, type CapabilityAuthSuccessInfo } from './CapabilityAuthDrawer'
 import { Modal, ModalBody, ModalFooter, Segmented, Switch } from './common'
 import { Markdown } from './Markdown'
 import { SheetCloseButton } from './WorkspaceSheetModal'
@@ -106,6 +106,7 @@ export function filterCapabilities(items: CapabilityItem[], opts: {
   source: SourceFilter
   model?: ModelFilter
   query: string
+  keepIds?: ReadonlySet<string>
 }): CapabilityItem[] {
   const q = opts.query.trim()
   const model = opts.model ?? 'all'
@@ -113,7 +114,7 @@ export function filterCapabilities(items: CapabilityItem[], opts: {
     if (!inCategory(item, opts.category)) return false
     if (opts.status === 'enabled' && !item.enabled) return false
     if (opts.status === 'pinned' && !item.pinned) return false
-    if (opts.status === 'needs-auth' && !item.auth?.needsAttention) return false
+    if (opts.status === 'needs-auth' && !item.auth?.needsAttention && !opts.keepIds?.has(item.id)) return false
     if (!supportsCliModel(item, model)) return false
     if (opts.source === 'project' && !isProjectItem(item)) return false
     if (opts.source === 'local' && !isLocal(item)) return false
@@ -402,18 +403,20 @@ function CliMatrixStrip({
             )
           }
 
-          // Authorized — shared (soft emerald) vs paused (click to resume immediately)
+          // Authorized — shared (soft emerald, clicks directly to auth/sharing tab) vs paused (click to resume immediately)
           if (entry.shareState === 'shared') {
             return (
-              <span
+              <button
                 key={cli}
+                type="button"
                 data-cli-pill={cli}
                 data-cli-state="shared"
-                className="inline-flex items-center gap-1 rounded border border-emerald-600/25 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-500/14 dark:text-emerald-300"
+                onClick={(e) => { e.stopPropagation(); onOpenAuth() }}
+                className="inline-flex items-center gap-1 rounded border border-emerald-600/25 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] leading-none whitespace-nowrap text-emerald-700 transition-colors hover:bg-emerald-500/18 dark:border-emerald-400/25 dark:bg-emerald-500/14 dark:text-emerald-300 dark:hover:bg-emerald-500/22"
               >
                 <span aria-hidden>✓</span>
                 <span>{meta.label}</span>
-              </span>
+              </button>
             )
           }
 
@@ -440,12 +443,105 @@ function CliMatrixStrip({
   )
 }
 
-export function CapabilityCard({ item, projectDir, original, developer, selected, onOpen, onOpenAuth, onUsed, onToast }: {
+export interface StoreAuthToastState {
+  seq: number
+  capabilityId: string
+  displayName: string
+  sharedCount: number
+  fromNeedsAuth: boolean
+}
+
+/** Solid Tier-2 in-store Toast for post-authorization feedback (zero backdrop-blur, 4s auto-dismiss paused on hover). */
+export function StoreAuthToast({
+  toast,
+  onViewEnabled,
+  onDismiss
+}: {
+  toast: StoreAuthToastState
+  onViewEnabled: (capabilityId: string) => void
+  onDismiss: () => void
+}) {
+  const [paused, setPaused] = useState(false)
+
+  useEffect(() => {
+    if (paused) return
+    const timer = window.setTimeout(onDismiss, 4000)
+    return () => window.clearTimeout(timer)
+  }, [toast.seq, paused, onDismiss])
+
+  const message = toast.fromNeedsAuth
+    ? t('cap.auth.toastMovedOut', { name: toast.displayName, n: toast.sharedCount })
+    : t('cap.auth.toastDone', { name: toast.displayName, n: toast.sharedCount })
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-store-auth-toast
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      className="absolute top-3 left-1/2 z-30 flex max-w-[min(560px,calc(100%-32px))] -translate-x-1/2 items-center gap-2.5 rounded-lg border border-(--as-border-strong) bg-elevated px-3.5 py-2.5 text-[12.5px] text-ink shadow-[0_8px_24px_rgba(0,0,0,0.14)]"
+    >
+      <span
+        aria-hidden
+        className="grid size-5 shrink-0 place-items-center rounded-full border border-emerald-600/25 bg-emerald-500/12 text-[11px] font-semibold text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/16 dark:text-emerald-300"
+      >
+        ✓
+      </span>
+      <span className="min-w-0 flex-1 leading-[1.4] tabular-nums">{message}</span>
+      {toast.fromNeedsAuth && (
+        <button
+          type="button"
+          data-toast-view-enabled
+          onClick={() => onViewEnabled(toast.capabilityId)}
+          className="inline-flex h-6 shrink-0 items-center rounded-md border border-hairline bg-surface px-2 text-[11.5px] font-medium whitespace-nowrap text-ink transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:bg-(--as-hover-bg)"
+        >
+          {t('cap.auth.viewEnabled')}
+        </button>
+      )}
+      <button
+        type="button"
+        aria-label={t('common.close')}
+        onClick={onDismiss}
+        className="grid size-6 shrink-0 place-items-center rounded-md text-ink-3 transition-colors duration-[160ms] hover:bg-(--as-hover-bg) hover:text-ink"
+      >
+        <IconX size={13} />
+      </button>
+    </div>
+  )
+}
+
+/** Friendly completion empty state when all items in the Needs-Auth filter have been authorized. */
+export function NeedsAuthAllDoneEmpty({ onViewEnabled }: { onViewEnabled: () => void }) {
+  return (
+    <div data-needs-auth-complete className="flex flex-col items-center gap-3 py-16 text-center">
+      <span
+        aria-hidden
+        className="grid size-10 place-items-center rounded-full border border-emerald-600/25 bg-emerald-500/10 text-[16px] font-semibold text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/14 dark:text-emerald-300"
+      >
+        ✓
+      </span>
+      <p className="text-[13px] font-medium text-ink">{t('cap.needsAuth.allDone')}</p>
+      <button
+        type="button"
+        data-needs-auth-view-enabled
+        onClick={onViewEnabled}
+        className="inline-flex h-7 items-center rounded-md border border-hairline bg-elevated px-3 text-[12px] font-medium text-ink transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] hover:bg-(--as-hover-bg)"
+      >
+        {t('cap.needsAuth.viewEnabled')}
+      </button>
+    </div>
+  )
+}
+
+export function CapabilityCard({ item, projectDir, original, developer, selected, exiting = false, highlighted = false, onOpen, onOpenAuth, onUsed, onToast }: {
   item: CapabilityItem
   projectDir: string | null
   original: boolean
   developer: boolean
   selected: boolean
+  exiting?: boolean
+  highlighted?: boolean
   onOpen: () => void
   onOpenAuth: () => void
   onUsed?: () => void
@@ -498,11 +594,21 @@ export function CapabilityCard({ item, projectDir, original, developer, selected
     />
   )
 
+  const cardBorderCls = exiting
+    ? 'border-emerald-500/60 dark:border-emerald-400/60 opacity-45 scale-[0.985] pointer-events-none'
+    : highlighted
+      ? 'border-emerald-500/75 shadow-[0_0_0_2px_rgba(16,185,129,0.22)] dark:border-emerald-400/75 dark:shadow-[0_0_0_2px_rgba(52,211,153,0.24)]'
+      : selected
+        ? 'border-accent shadow-[0_0_0_1px_var(--accent)]'
+        : 'border-hairline hover:border-(--as-border-strong)'
+
   return (
     <div
       role="button"
       tabIndex={0}
       data-capability-card={item.id}
+      data-auth-exiting={exiting ? 'true' : undefined}
+      data-auth-highlighted={highlighted ? 'true' : undefined}
       aria-pressed={selected}
       onClick={onOpen}
       onKeyDown={(event) => {
@@ -512,9 +618,7 @@ export function CapabilityCard({ item, projectDir, original, developer, selected
           onOpen()
         }
       }}
-      className={`group flex min-w-0 cursor-default flex-col gap-2.5 rounded-xl border bg-elevated p-4 text-left outline-none transition-[border-color,box-shadow] duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] focus-visible:border-accent ${
-        selected ? 'border-accent shadow-[0_0_0_1px_var(--accent)]' : 'border-hairline hover:border-(--as-border-strong)'
-      }`}
+      className={`group flex min-w-0 cursor-default flex-col gap-2.5 rounded-xl border bg-elevated p-4 text-left outline-none transition-[border-color,box-shadow,opacity,transform] duration-[180ms] ease-[cubic-bezier(0.2,0,0,1)] focus-visible:border-accent ${cardBorderCls}`}
     >
       {/* Part 1: Title row + single explicit auth badge + auth-aware switch */}
       <div className="flex min-w-0 items-center gap-2">
@@ -565,36 +669,36 @@ export function CapabilityCard({ item, projectDir, original, developer, selected
           )}
         </div>
 
-        {/* Auth-driven restrained actions */}
+        {/* Auth-driven restrained actions (strict stopPropagation + 1-step tab routing) */}
         {auth?.credentialStatus === 'missing' ? (
           <>
-            <button type="button" className={amberAuthBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
+            <button type="button" data-card-action="authorize" className={amberAuthBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
               {t('cap.auth.ctaAuthorize')}
             </button>
-            <button type="button" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpen() }}>
+            <button type="button" data-card-action="configure" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpen() }}>
               {t('cap.configure')}
             </button>
           </>
         ) : auth?.credentialStatus === 'expired' ? (
           <>
-            <button type="button" className={amberAuthBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
+            <button type="button" data-card-action="reauthorize" className={amberAuthBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
               {t('cap.auth.ctaReauthorize')}
             </button>
-            <button type="button" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpen() }}>
+            <button type="button" data-card-action="configure" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpen() }}>
               {t('cap.configure')}
             </button>
           </>
         ) : auth?.credentialStatus === 'authorized' ? (
           <>
-            <button type="button" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
+            <button type="button" data-card-action="manage-share" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpenAuth() }}>
               {t('cap.auth.ctaManageShareShort')}
             </button>
             {item.kind === 'mcp' && (
-              <button type="button" className={ghostBtn} disabled={testing} onClick={(e) => { e.stopPropagation(); void runTest() }}>
+              <button type="button" data-card-action="test" className={ghostBtn} disabled={testing} onClick={(e) => { e.stopPropagation(); void runTest() }}>
                 {testing && <Spinner size={11} />}{t('cap.test')}
               </button>
             )}
-            <button type="button" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpen() }}>
+            <button type="button" data-card-action="configure" className={ghostBtn} onClick={(e) => { e.stopPropagation(); onOpen() }}>
               {t('cap.configure')}
             </button>
           </>
@@ -602,10 +706,10 @@ export function CapabilityCard({ item, projectDir, original, developer, selected
           <>
             {(item.kind === 'skill' || item.kind === 'agent') && (
               <>
-                <button type="button" className={ghostBtn} onClick={(event) => { event.stopPropagation(); copy() }}>
+                <button type="button" data-card-action="copy" className={ghostBtn} onClick={(event) => { event.stopPropagation(); copy() }}>
                   <IconCopy size={13} />{t('cap.copyCommand')}
                 </button>
-                <button type="button" className={ghostBtn} disabled={!item.enabled} title={item.enabled ? undefined : t('cap.enableFirst')}
+                <button type="button" data-card-action="use" className={ghostBtn} disabled={!item.enabled} title={item.enabled ? undefined : t('cap.enableFirst')}
                   onClick={(event) => { event.stopPropagation(); insertIntoComposer(capabilityToken(item)); onToast(t('cap.inserted')); onUsed?.() }}>
                   <IconPlay size={12} />{t('cap.useNow')}
                 </button>
@@ -613,14 +717,14 @@ export function CapabilityCard({ item, projectDir, original, developer, selected
             )}
             {item.kind === 'mcp' && (
               <>
-                <button type="button" className={ghostBtn} disabled={testing} onClick={(event) => { event.stopPropagation(); void runTest() }}>
+                <button type="button" data-card-action="test" className={ghostBtn} disabled={testing} onClick={(event) => { event.stopPropagation(); void runTest() }}>
                   {testing && <Spinner size={11} />}{t('cap.test')}
                 </button>
-                <button type="button" className={ghostBtn} onClick={(event) => { event.stopPropagation(); onOpen() }}>{t('cap.configure')}</button>
+                <button type="button" data-card-action="configure" className={ghostBtn} onClick={(event) => { event.stopPropagation(); onOpen() }}>{t('cap.configure')}</button>
               </>
             )}
             {(item.kind === 'rule' || item.kind === 'hook') && (
-              <button type="button" className={ghostBtn} onClick={(event) => { event.stopPropagation(); onOpen() }}>{t('cap.configure')}</button>
+              <button type="button" data-card-action="configure" className={ghostBtn} onClick={(event) => { event.stopPropagation(); onOpen() }}>{t('cap.configure')}</button>
             )}
           </>
         )}
@@ -751,14 +855,22 @@ function DrawerSection({ title, children }: { title: string; children: ReactNode
   )
 }
 
-function CapabilityDrawer({ item, projectDir, original, developer, onClose, onOpenAuth, onToast }: {
+export type CapabilityDrawerTab = 'auth' | 'config'
+export interface CapabilityDrawerState {
+  capabilityId: string
+  activeTab: CapabilityDrawerTab
+}
+
+export function CapabilityDrawer({ item, activeTab, onTabChange, projectDir, original, developer, onClose, onAuthSuccess, onToast }: {
   item: CapabilityItem
+  activeTab: CapabilityDrawerTab
+  onTabChange: (tab: CapabilityDrawerTab) => void
   projectDir: string | null
   original: boolean
   developer: boolean
   onClose: () => void
-  onOpenAuth: () => void
-  onToast: (title: string, kind?: 'success' | 'error') => void
+  onAuthSuccess?: (info: CapabilityAuthSuccessInfo) => void
+  onToast: (title: string, kind?: 'success' | 'error' | 'info') => void
 }) {
   const [detail, setDetail] = useState<CapabilityDetail | null>(null)
   const [mcpForm, setMcpForm] = useState<McpFormState | null>(null)
@@ -766,6 +878,9 @@ function CapabilityDrawer({ item, projectDir, original, developer, onClose, onOp
   const [busy, setBusy] = useState(false)
   const [test, setTest] = useState<{ ok: boolean; detail: string; ms: number } | 'running' | null>(null)
   useEscape(onClose, true, onClose)
+
+  const showTabs = Boolean(item.auth?.required)
+  const effectiveTab: CapabilityDrawerTab = showTabs ? activeTab : 'config'
 
   useEffect(() => {
     let alive = true
@@ -831,181 +946,242 @@ function CapabilityDrawer({ item, projectDir, original, developer, onClose, onOp
       role="dialog"
       aria-label={item.displayName}
       data-capability-drawer
+      data-drawer-tab={effectiveTab}
       className="as-store-drawer absolute inset-y-0 right-0 z-10 flex flex-col border-l border-(--as-border-strong) bg-elevated shadow-[var(--as-composer-shadow)]"
     >
       <header className="flex min-h-[48px] shrink-0 items-center gap-2 border-b border-hairline px-5 py-2">
         <KindBadge kind={item.kind} />
         <h2 className="min-w-0 flex-1 text-[14px] font-semibold break-words [overflow-wrap:anywhere] text-ink">{item.displayName}</h2>
         <button type="button" onClick={onClose} aria-label={t('common.close')} title={t('common.close')}
-          className="grid size-7 shrink-0 place-items-center rounded-lg text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink">
+          className="grid size-7 shrink-0 place-items-center rounded-lg text-ink-2 transition-colors duration-[160ms] hover:bg-(--as-hover-bg) hover:text-ink">
           <IconX size={15} />
         </button>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <DrawerSection title={t('cap.drawer.state')}>
-          <div className="flex items-center justify-between gap-3 text-[13px] text-ink">
-            <span>{t('cap.drawer.enabledGlobal')}</span>
-            <Switch on={item.enabled} tone={item.enabled && item.auth?.needsAttention ? 'warn' : 'default'} label={t(item.enabled ? 'cap.disable' : 'cap.enable')}
-              onChange={(value) => {
-                if (value && item.auth?.needsAttention) {
-                  onOpenAuth()
-                  return
-                }
-                void setCapabilityEnabled(item.id, value).catch(() => onToast(t('cap.saveFailed'), 'error'))
-              }} />
-          </div>
-          <div className="flex items-center justify-between gap-3 text-[13px] text-ink">
-            <span>{t('cap.drawer.pinned')}</span>
-            <Switch on={item.pinned} label={t(item.pinned ? 'ext.unpin' : 'ext.pin')}
-              onChange={(value) => void setCapabilityPinned(item.id, value).catch(() => onToast(t('cap.saveFailed'), 'error'))} />
-          </div>
-          {item.auth?.required && (
-            <div className="flex items-center justify-between gap-3 pt-1 text-[12.5px]">
-              <span className="text-ink-2">{t('cap.auth.sec1Title')}</span>
-              <button type="button" className={item.auth.needsAttention ? primaryBtn : ghostBtn} onClick={onOpenAuth}>
-                {item.auth.credentialStatus === 'authorized'
-                  ? t('cap.auth.ctaManageShare', { shared: item.auth.sharedCount, supported: item.auth.supportedCount })
-                  : item.auth.credentialStatus === 'expired'
-                    ? t('cap.auth.ctaReauthorize')
-                    : t('cap.auth.ctaAuthorizeAndShare')}
-              </button>
-            </div>
-          )}
-          {item.kind === 'rule' && isLocal(item) && !isProjectItem(item) && (
-            <div className="flex items-center justify-between gap-3 text-[13px] text-ink">
-              <span>{t('cap.ruleSync.item')}</span>
-              <Switch on={Boolean(item.syncCrossCli)} label={t('cap.ruleSync.item')}
-                onChange={(value) => void setRuleSync(value, item.id).catch(() => onToast(t('cap.saveFailed'), 'error'))} />
-            </div>
-          )}
-          <p className="text-[11.5px] leading-relaxed text-ink-3">{t('cap.drawer.sandboxNote')}</p>
-          {(item.kind === 'mcp' || item.kind === 'hook') && item.origin === 'project' && (
-            <p className="text-[11.5px] leading-relaxed text-warn">{t('cap.drawer.projectTrust')}</p>
-          )}
-          {detail?.incompatible.length ? (
-            <p className="text-[11.5px] leading-relaxed text-warn">{t('cap.drawer.incompatible', { list: detail.incompatible.join(', ') })}</p>
-          ) : null}
-        </DrawerSection>
 
-        {item.kind !== 'rule' && item.kind !== 'hook' && (
-          <DrawerSection title={t('cap.drawer.description')}>
-            <p className="text-[13px] leading-relaxed break-words whitespace-pre-wrap text-ink select-text">
-              {capabilityDescription(item, original) || t('ext.detail.noDescription')}
-            </p>
-            {translated && !original && (
-              <div className="border-l-2 border-hairline pl-3 text-[12px] leading-relaxed break-words whitespace-pre-wrap text-ink-2 select-text">
-                <p className="mb-0.5 text-[11px] font-medium">{t('ext.detail.original')}</p>
-                {item.description}
-              </div>
+      {showTabs && (
+        <div
+          role="tablist"
+          data-drawer-tabs
+          className="flex shrink-0 items-center gap-1 border-b border-hairline bg-surface px-4 py-1.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-drawer-tab-btn="auth"
+            aria-selected={effectiveTab === 'auth'}
+            onClick={() => onTabChange('auth')}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[12px] whitespace-nowrap transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+              effectiveTab === 'auth'
+                ? 'border-(--as-border-strong) bg-elevated font-medium text-ink'
+                : 'border-transparent text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
+            }`}
+          >
+            <span>{t('cap.drawer.tabAuth')}</span>
+            {item.auth?.needsAttention && (
+              <span data-drawer-auth-dot aria-hidden className="size-1.5 shrink-0 rounded-full bg-amber-500" />
             )}
-          </DrawerSection>
-        )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-drawer-tab-btn="config"
+            aria-selected={effectiveTab === 'config'}
+            onClick={() => onTabChange('config')}
+            className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[12px] whitespace-nowrap transition-colors duration-[160ms] ease-[cubic-bezier(0.2,0,0,1)] ${
+              effectiveTab === 'config'
+                ? 'border-(--as-border-strong) bg-elevated font-medium text-ink'
+                : 'border-transparent text-ink-2 hover:bg-(--as-hover-bg) hover:text-ink'
+            }`}
+          >
+            <span>{t(item.kind === 'mcp' ? 'cap.drawer.tabConnectConfig' : 'cap.drawer.tabDetailConfig')}</span>
+          </button>
+        </div>
+      )}
 
-        {item.kind === 'hook' && item.hook && (
-          <DrawerSection title={t('cap.drawer.hook')}>
-            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12.5px]">
-              <dt className="text-ink-3">{t('cap.hook.event')}</dt><dd className="font-mono text-ink">{item.hook.event}</dd>
-              {item.hook.matcher && <><dt className="text-ink-3">{t('cap.hook.matcher')}</dt><dd className="font-mono text-ink">{item.hook.matcher}</dd></>}
-              <dt className="text-ink-3">{t('cap.hook.runs')}</dt><dd className="font-mono break-all text-ink">{item.hook.summary}</dd>
-              <dt className="text-ink-3">{t('cap.hook.protocol')}</dt><dd className="text-ink">{item.hook.protocol}</dd>
-            </dl>
-            <p className="text-[11.5px] leading-relaxed text-ink-3">{t('cap.hook.guard')}</p>
-          </DrawerSection>
-        )}
-
-        {item.kind === 'mcp' && (
-          <DrawerSection title={t('cap.drawer.mcpConfig')}>
-            {mcpForm ? (
-              developer ? (
-                <>
-                  <McpFields form={mcpForm} onChange={setMcpForm} lockName={item.readonlySource} />
-                  <div className="flex items-center gap-2 pt-1">
-                    <button type="button" className={primaryBtn} disabled={busy || !mcpFormValid(mcpForm)} onClick={() => void saveMcp()}>
-                      {busy && <Spinner size={11} />}{t(item.readonlySource ? 'cap.saveCopy' : 'common.save')}
-                    </button>
-                    <button type="button" className={ghostBtn} disabled={test === 'running'} onClick={() => void runTest()}>
-                      {test === 'running' ? <Spinner size={11} /> : null}{t('cap.test')}
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <div className="flex items-center gap-2 text-[12.5px] text-ink-2">
-                  <span className="min-w-0 flex-1 truncate">{item.mcp?.transport} · {mcpForm.transport === 'stdio' ? mcpForm.command : t('cap.mcp.remote')}</span>
-                  <button type="button" className={ghostBtn} disabled={test === 'running'} onClick={() => void runTest()}>
-                    {test === 'running' ? <Spinner size={11} /> : null}{t('cap.test')}
+      {effectiveTab === 'auth' ? (
+        <CapabilityAuthPanel
+          item={item}
+          projectDir={projectDir}
+          onClose={onClose}
+          onAuthSuccess={onAuthSuccess}
+          onToast={onToast}
+        />
+      ) : (
+        <>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <DrawerSection title={t('cap.drawer.state')}>
+              <div className="flex items-center justify-between gap-3 text-[13px] text-ink">
+                <span>{t('cap.drawer.enabledGlobal')}</span>
+                <Switch on={item.enabled} tone={item.enabled && item.auth?.needsAttention ? 'warn' : 'default'} label={t(item.enabled ? 'cap.disable' : 'cap.enable')}
+                  onChange={(value) => {
+                    if (value && item.auth?.needsAttention) {
+                      onTabChange('auth')
+                      return
+                    }
+                    void setCapabilityEnabled(item.id, value).catch(() => onToast(t('cap.saveFailed'), 'error'))
+                  }} />
+              </div>
+              <div className="flex items-center justify-between gap-3 text-[13px] text-ink">
+                <span>{t('cap.drawer.pinned')}</span>
+                <Switch on={item.pinned} label={t(item.pinned ? 'ext.unpin' : 'ext.pin')}
+                  onChange={(value) => void setCapabilityPinned(item.id, value).catch(() => onToast(t('cap.saveFailed'), 'error'))} />
+              </div>
+              {item.auth?.required && (
+                <div className="flex items-center justify-between gap-2 pt-1 text-[11.5px] leading-relaxed">
+                  <span className="min-w-0 text-ink-3 tabular-nums">
+                    {item.auth.credentialStatus === 'authorized'
+                      ? t('cap.drawer.authHintAuthorized', { shared: item.auth.sharedCount, supported: item.auth.supportedCount })
+                      : item.auth.credentialStatus === 'expired'
+                        ? t('cap.drawer.authHintExpired')
+                        : t('cap.drawer.authHintPending')}
+                  </span>
+                  <button
+                    type="button"
+                    data-switch-to-auth-tab
+                    onClick={() => onTabChange('auth')}
+                    className="shrink-0 font-medium whitespace-nowrap text-accent underline-offset-2 transition-colors duration-[160ms] hover:underline"
+                  >
+                    {t('cap.drawer.goAuthTab')}
                   </button>
                 </div>
-              )
-            ) : (
-              <p className="text-[12px] text-ink-3">{t('cap.mcp.unavailable')}</p>
-            )}
-            {test && test !== 'running' && (
-              <p className={`text-[12px] tabular-nums ${test.ok ? 'text-ok' : 'text-danger'}`}>
-                {t(test.ok ? 'cap.test.ok' : 'cap.test.fail', { detail: test.detail, ms: test.ms })}
-              </p>
-            )}
-          </DrawerSection>
-        )}
-
-        {(item.kind === 'skill' || item.kind === 'agent' || item.kind === 'rule') && (
-          <DrawerSection title={t(item.kind === 'rule' ? 'cap.drawer.rule' : 'cap.drawer.content')}>
-            {editing !== null ? (
-              <>
-                <textarea value={editing} spellCheck={false} onChange={(event) => setEditing(event.target.value)}
-                  className="h-[320px] w-full resize-y rounded-md border border-hairline bg-surface p-2.5 font-mono text-[12px] leading-[1.55] text-ink outline-none focus:border-accent" />
-                <p className="text-[11.5px] text-ink-3">{t('cap.cowNote')}</p>
-                <div className="flex gap-2">
-                  <button type="button" className={primaryBtn} disabled={busy} onClick={() => void saveContent()}>{busy && <Spinner size={11} />}{t('cap.saveCopy')}</button>
-                  <button type="button" className={ghostBtn} onClick={() => setEditing(null)}>{t('common.cancel')}</button>
+              )}
+              {item.kind === 'rule' && isLocal(item) && !isProjectItem(item) && (
+                <div className="flex items-center justify-between gap-3 text-[13px] text-ink">
+                  <span>{t('cap.ruleSync.item')}</span>
+                  <Switch on={Boolean(item.syncCrossCli)} label={t('cap.ruleSync.item')}
+                    onChange={(value) => void setRuleSync(value, item.id).catch(() => onToast(t('cap.saveFailed'), 'error'))} />
                 </div>
-              </>
-            ) : detail ? (
-              detail.body.trim() ? (
-                <div className="as-store-markdown min-w-0 text-[13px]"><Markdown text={detail.body} readOnly /></div>
-              ) : <p className="text-[12px] text-ink-3">{t('ext.detail.noDescription')}</p>
-            ) : <Spinner size={12} />}
-            {detail?.truncated && <p className="text-[11.5px] text-ink-3">{t('ext.previewTruncated')}</p>}
-          </DrawerSection>
-        )}
+              )}
+              <p className="text-[11.5px] leading-relaxed text-ink-3">{t('cap.drawer.sandboxNote')}</p>
+              {(item.kind === 'mcp' || item.kind === 'hook') && item.origin === 'project' && (
+                <p className="text-[11.5px] leading-relaxed text-warn">{t('cap.drawer.projectTrust')}</p>
+              )}
+              {detail?.incompatible.length ? (
+                <p className="text-[11.5px] leading-relaxed text-warn">{t('cap.drawer.incompatible', { list: detail.incompatible.join(', ') })}</p>
+              ) : null}
+            </DrawerSection>
 
-        {developer && (
-          <DrawerSection title={t('cap.drawer.sources')}>
-            <ul className="space-y-1">
-              {item.sources.map((source) => (
-                <li key={source.path} className="flex min-w-0 items-center gap-2 text-[12px]">
-                  <span className="shrink-0 rounded bg-fill px-1.5 py-0.5 text-[10.5px] text-ink-2">{source.cli}</span>
-                  <span className="min-w-0 flex-1 font-mono break-all text-ink-2 select-text">{source.display}</span>
-                </li>
-              ))}
-              {!item.sources.length && <li className="text-[12px] text-ink-3">{t('cap.src.managed')}</li>}
-            </ul>
-          </DrawerSection>
-        )}
-      </div>
-      <footer className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-hairline px-4 py-2.5">
-        {(item.kind === 'skill' || item.kind === 'agent') && (
-          <button type="button" className={ghostBtn} onClick={() => void window.agentswitch.sys.copy(capabilityToken(item)).then(() => onToast(t('cap.copied')), () => {})}>
-            <IconCopy size={13} />{t('cap.copyCommand')}
-          </button>
-        )}
-        {developer && path && item.kind !== 'mcp' && item.kind !== 'hook' && editing === null && (
-          <button type="button" className={ghostBtn} disabled={!detail} onClick={() => setEditing(detail?.raw ?? '')}>{t('cap.edit')}</button>
-        )}
-        {developer && path && (
-          <>
-            <button type="button" className={ghostBtn} onClick={() => void window.agentswitch.ext.openFile(path).catch(() => onToast(t('ext.detail.openFailed'), 'error'))}>
-              <IconExternal size={13} />{t('cap.openEditor')}
+            {item.kind !== 'rule' && item.kind !== 'hook' && (
+              <DrawerSection title={t('cap.drawer.description')}>
+                <p className="text-[13px] leading-relaxed break-words whitespace-pre-wrap text-ink select-text">
+                  {capabilityDescription(item, original) || t('ext.detail.noDescription')}
+                </p>
+                {translated && !original && (
+                  <div className="border-l-2 border-hairline pl-3 text-[12px] leading-relaxed break-words whitespace-pre-wrap text-ink-2 select-text">
+                    <p className="mb-0.5 text-[11px] font-medium">{t('ext.detail.original')}</p>
+                    {item.description}
+                  </div>
+                )}
+              </DrawerSection>
+            )}
+
+            {item.kind === 'hook' && item.hook && (
+              <DrawerSection title={t('cap.drawer.hook')}>
+                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[12.5px]">
+                  <dt className="text-ink-3">{t('cap.hook.event')}</dt><dd className="font-mono text-ink">{item.hook.event}</dd>
+                  {item.hook.matcher && <><dt className="text-ink-3">{t('cap.hook.matcher')}</dt><dd className="font-mono text-ink">{item.hook.matcher}</dd></>}
+                  <dt className="text-ink-3">{t('cap.hook.runs')}</dt><dd className="font-mono break-all text-ink">{item.hook.summary}</dd>
+                  <dt className="text-ink-3">{t('cap.hook.protocol')}</dt><dd className="text-ink">{item.hook.protocol}</dd>
+                </dl>
+                <p className="text-[11.5px] leading-relaxed text-ink-3">{t('cap.hook.guard')}</p>
+              </DrawerSection>
+            )}
+
+            {item.kind === 'mcp' && (
+              <DrawerSection title={t('cap.drawer.mcpConfig')}>
+                {mcpForm ? (
+                  developer ? (
+                    <>
+                      <McpFields form={mcpForm} onChange={setMcpForm} lockName={item.readonlySource} />
+                      <div className="flex items-center gap-2 pt-1">
+                        <button type="button" className={primaryBtn} disabled={busy || !mcpFormValid(mcpForm)} onClick={() => void saveMcp()}>
+                          {busy && <Spinner size={11} />}{t(item.readonlySource ? 'cap.saveCopy' : 'common.save')}
+                        </button>
+                        <button type="button" className={ghostBtn} disabled={test === 'running'} onClick={() => void runTest()}>
+                          {test === 'running' ? <Spinner size={11} /> : null}{t('cap.test')}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex items-center gap-2 text-[12.5px] text-ink-2">
+                      <span className="min-w-0 flex-1 truncate">{item.mcp?.transport} · {mcpForm.transport === 'stdio' ? mcpForm.command : t('cap.mcp.remote')}</span>
+                      <button type="button" className={ghostBtn} disabled={test === 'running'} onClick={() => void runTest()}>
+                        {test === 'running' ? <Spinner size={11} /> : null}{t('cap.test')}
+                      </button>
+                    </div>
+                  )
+                ) : (
+                  <p className="text-[12px] text-ink-3">{t('cap.mcp.unavailable')}</p>
+                )}
+                {test && test !== 'running' && (
+                  <p className={`text-[12px] tabular-nums ${test.ok ? 'text-ok' : 'text-danger'}`}>
+                    {t(test.ok ? 'cap.test.ok' : 'cap.test.fail', { detail: test.detail, ms: test.ms })}
+                  </p>
+                )}
+              </DrawerSection>
+            )}
+
+            {(item.kind === 'skill' || item.kind === 'agent' || item.kind === 'rule') && (
+              <DrawerSection title={t(item.kind === 'rule' ? 'cap.drawer.rule' : 'cap.drawer.content')}>
+                {editing !== null ? (
+                  <>
+                    <textarea value={editing} spellCheck={false} onChange={(event) => setEditing(event.target.value)}
+                      className="h-[320px] w-full resize-y rounded-md border border-hairline bg-surface p-2.5 font-mono text-[12px] leading-[1.55] text-ink outline-none focus:border-accent" />
+                    <p className="text-[11.5px] text-ink-3">{t('cap.cowNote')}</p>
+                    <div className="flex gap-2">
+                      <button type="button" className={primaryBtn} disabled={busy} onClick={() => void saveContent()}>{busy && <Spinner size={11} />}{t('cap.saveCopy')}</button>
+                      <button type="button" className={ghostBtn} onClick={() => setEditing(null)}>{t('common.cancel')}</button>
+                    </div>
+                  </>
+                ) : detail ? (
+                  detail.body.trim() ? (
+                    <div className="as-store-markdown min-w-0 text-[13px]"><Markdown text={detail.body} readOnly /></div>
+                  ) : <p className="text-[12px] text-ink-3">{t('ext.detail.noDescription')}</p>
+                ) : <Spinner size={12} />}
+                {detail?.truncated && <p className="text-[11.5px] text-ink-3">{t('ext.previewTruncated')}</p>}
+              </DrawerSection>
+            )}
+
+            {developer && (
+              <DrawerSection title={t('cap.drawer.sources')}>
+                <ul className="space-y-1">
+                  {item.sources.map((source) => (
+                    <li key={source.path} className="flex min-w-0 items-center gap-2 text-[12px]">
+                      <span className="shrink-0 rounded bg-fill px-1.5 py-0.5 text-[10.5px] text-ink-2">{source.cli}</span>
+                      <span className="min-w-0 flex-1 font-mono break-all text-ink-2 select-text">{source.display}</span>
+                    </li>
+                  ))}
+                  {!item.sources.length && <li className="text-[12px] text-ink-3">{t('cap.src.managed')}</li>}
+                </ul>
+              </DrawerSection>
+            )}
+          </div>
+          <footer className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-hairline px-4 py-2.5">
+            {(item.kind === 'skill' || item.kind === 'agent') && (
+              <button type="button" className={ghostBtn} onClick={() => void window.agentswitch.sys.copy(capabilityToken(item)).then(() => onToast(t('cap.copied')), () => {})}>
+                <IconCopy size={13} />{t('cap.copyCommand')}
+              </button>
+            )}
+            {developer && path && item.kind !== 'mcp' && item.kind !== 'hook' && editing === null && (
+              <button type="button" className={ghostBtn} disabled={!detail} onClick={() => setEditing(detail?.raw ?? '')}>{t('cap.edit')}</button>
+            )}
+            {developer && path && (
+              <>
+                <button type="button" className={ghostBtn} onClick={() => void window.agentswitch.ext.openFile(path).catch(() => onToast(t('ext.detail.openFailed'), 'error'))}>
+                  <IconExternal size={13} />{t('cap.openEditor')}
+                </button>
+                <button type="button" className={ghostBtn} onClick={() => void window.agentswitch.ext.reveal(path)}>
+                  <IconFolder size={13} />{t('cap.reveal')}
+                </button>
+              </>
+            )}
+            <span className="flex-1" />
+            <button type="button" className={`${ghostBtn} hover:text-danger`} onClick={() => void remove()}>
+              {t(isManaged(item) ? (item.overridden ? 'cap.restoreOriginal' : 'cap.remove') : 'cap.hide')}
             </button>
-            <button type="button" className={ghostBtn} onClick={() => void window.agentswitch.ext.reveal(path)}>
-              <IconFolder size={13} />{t('cap.reveal')}
-            </button>
-          </>
-        )}
-        <span className="flex-1" />
-        <button type="button" className={`${ghostBtn} hover:text-danger`} onClick={() => void remove()}>
-          {t(isManaged(item) ? (item.overridden ? 'cap.restoreOriginal' : 'cap.remove') : 'cap.hide')}
-        </button>
-      </footer>
+          </footer>
+        </>
+      )}
     </aside>
   )
 }
@@ -1249,15 +1425,27 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
   const [status, setStatus] = useState<StoreStatusFilter>('all')
   const [modelFilter, setModelFilter] = useState<ModelFilter>('all')
   const [query, setQuery] = useState('')
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [authDrawerId, setAuthDrawerId] = useState<string | null>(null)
+  const [drawerState, setDrawerState] = useState<CapabilityDrawerState | null>(null)
   const [adding, setAdding] = useState<AddTab | null>(null)
+  const [storeToast, setStoreToast] = useState<StoreAuthToastState | null>(null)
+  const [recentlyAuthorizedIds, setRecentlyAuthorizedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [highlightedId, setHighlightedId] = useState<string | null>(null)
+  const [pendingScrollId, setPendingScrollId] = useState<string | null>(null)
+  const toastSeqRef = useRef(0)
+  const highlightTimerRef = useRef<number | undefined>(undefined)
+  const exitTimersRef = useRef<Map<string, number>>(new Map())
   const preferOriginal = useShowOriginalDesc()
   const original = developer && preferOriginal
   const progress = useTranslateProgress()
   const [launching, setLaunching] = useState(false)
   const nav = useStoreNavRequest()
   const searchRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => () => {
+    if (highlightTimerRef.current !== undefined) window.clearTimeout(highlightTimerRef.current)
+    for (const timer of exitTimersRef.current.values()) window.clearTimeout(timer)
+    exitTimersRef.current.clear()
+  }, [])
 
   useEffect(() => {
     if (!nav) return
@@ -1266,9 +1454,56 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
     setSource(null)
     setStatus('all')
     if (nav.addMcp) setAdding('mcp')
-    if (nav.authCapabilityId) setAuthDrawerId(nav.authCapabilityId)
+    if (nav.authCapabilityId) setDrawerState({ capabilityId: nav.authCapabilityId, activeTab: 'auth' })
     consumeStoreNavRequest(nav.seq)
   }, [nav])
+
+  const triggerCardHighlight = (capabilityId: string) => {
+    if (highlightTimerRef.current !== undefined) window.clearTimeout(highlightTimerRef.current)
+    setHighlightedId(capabilityId)
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedId((curr) => (curr === capabilityId ? null : curr))
+    }, 1200)
+  }
+
+  const handleAuthSuccess = (info: CapabilityAuthSuccessInfo) => {
+    const fromNeedsAuth = status === 'needs-auth'
+    setStoreToast({
+      seq: ++toastSeqRef.current,
+      capabilityId: info.capabilityId,
+      displayName: info.displayName,
+      sharedCount: info.sharedCount,
+      fromNeedsAuth
+    })
+    if (fromNeedsAuth) {
+      const prevTimer = exitTimersRef.current.get(info.capabilityId)
+      if (prevTimer !== undefined) window.clearTimeout(prevTimer)
+      setRecentlyAuthorizedIds((prev) => {
+        const next = new Set(prev)
+        next.add(info.capabilityId)
+        return next
+      })
+      const timer = window.setTimeout(() => {
+        exitTimersRef.current.delete(info.capabilityId)
+        setRecentlyAuthorizedIds((prev) => {
+          if (!prev.has(info.capabilityId)) return prev
+          const next = new Set(prev)
+          next.delete(info.capabilityId)
+          return next
+        })
+      }, 650)
+      exitTimersRef.current.set(info.capabilityId, timer)
+    } else {
+      triggerCardHighlight(info.capabilityId)
+    }
+  }
+
+  const handleViewEnabledFromToast = (capabilityId: string) => {
+    setStatus('enabled')
+    setStoreToast(null)
+    setPendingScrollId(capabilityId)
+    triggerCardHighlight(capabilityId)
+  }
 
   const toastMsg = (title: string, kind: 'success' | 'error' | 'info' = 'info') => toast({ kind, title })
   const items = data?.items ?? []
@@ -1296,8 +1531,15 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
   latest.current = items
   const idsKey = useMemo(() => items.map((item) => `${item.id}:${item.auth?.credentialStatus ?? ''}`).join('\n'), [items])
   const orderedIds = useMemo(
-    () => filterCapabilities(latest.current, { category, status, source, model: modelFilter, query }).map((item) => item.id),
-    [idsKey, category, status, source, modelFilter, query]
+    () => filterCapabilities(latest.current, {
+      category,
+      status,
+      source,
+      model: modelFilter,
+      query,
+      keepIds: status === 'needs-auth' ? recentlyAuthorizedIds : undefined
+    }).map((item) => item.id),
+    [idsKey, category, status, source, modelFilter, query, recentlyAuthorizedIds]
   )
   const visible = useMemo(() => {
     const byId = new Map(items.map((item) => [item.id, item]))
@@ -1317,8 +1559,7 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
     return () => observer.disconnect()
   }, [limit, visible.length])
 
-  const selected = selectedId ? items.find((item) => item.id === selectedId) ?? null : null
-  const authItem = authDrawerId ? items.find((item) => item.id === authDrawerId) ?? null : null
+  const drawerItem = drawerState ? items.find((item) => item.id === drawerState.capabilityId) ?? null : null
   const counts = useMemo(() => {
     const byCat: Record<StoreCategory, number> = { all: items.length, skills: 0, mcp: 0, agents: 0, context: 0 }
     for (const item of items) byCat[categoryOf(item.kind)]++
@@ -1357,15 +1598,38 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
   const categories: StoreCategory[] = developer ? ['all', 'skills', 'mcp', 'agents', 'context'] : ['all', 'skills', 'mcp', 'agents']
   const pickCategory = (next: StoreCategory) => {
     setCategory(next)
-    setSelectedId(null)
+    setDrawerState(null)
   }
+
+  useEffect(() => {
+    if (!pendingScrollId) return
+    if (!orderedIds.includes(pendingScrollId)) return
+    const raf = window.requestAnimationFrame(() => {
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(pendingScrollId)
+        : pendingScrollId.replace(/"/gu, '\\"')
+      const el = document.querySelector(`[data-capability-card="${escaped}"]`)
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      }
+      setPendingScrollId(null)
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [pendingScrollId, orderedIds])
 
   return (
     <div data-capability-store className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-surface">
+      {storeToast && (
+        <StoreAuthToast
+          toast={storeToast}
+          onViewEnabled={handleViewEnabledFromToast}
+          onDismiss={() => setStoreToast(null)}
+        />
+      )}
       {/* Top header bar */}
       <div className="flex h-[48px] shrink-0 items-center gap-3 border-b border-hairline bg-elevated px-4">
         <h2 className="shrink-0 text-[14px] font-semibold whitespace-nowrap text-ink">{t('cap.title')}</h2>
-        <Segmented size="md" value={view} onChange={(next) => { setView(next); setSelectedId(null) }} options={[
+        <Segmented size="md" value={view} onChange={(next) => { setView(next); setDrawerState(null) }} options={[
           { value: 'installed', label: `${t('cap.view.installed')} (${items.length})` },
           { value: 'discover', label: t('cap.view.discover') }
         ]} />
@@ -1522,15 +1786,19 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
                     projectDir={projectDir}
                     original={original}
                     developer={developer}
-                    selected={item.id === selectedId}
-                    onOpen={() => setSelectedId(item.id)}
-                    onOpenAuth={() => setAuthDrawerId(item.id)}
+                    selected={drawerState?.capabilityId === item.id}
+                    exiting={status === 'needs-auth' && recentlyAuthorizedIds.has(item.id)}
+                    highlighted={highlightedId === item.id}
+                    onOpen={() => setDrawerState({ capabilityId: item.id, activeTab: 'config' })}
+                    onOpenAuth={() => setDrawerState({ capabilityId: item.id, activeTab: 'auth' })}
                     onUsed={onClose}
                     onToast={(title, kind) => toastMsg(title, kind)}
                   />
                 ))}
                 {limit < visible.length && <div ref={sentinel} aria-hidden className="col-span-full h-px" />}
               </div>
+            ) : status === 'needs-auth' && !query && modelFilter === 'all' && source === null ? (
+              <NeedsAuthAllDoneEmpty onViewEnabled={() => setStatus('enabled')} />
             ) : (
               <div className="flex flex-col items-center gap-3 py-16 text-center">
                 <p className="text-[13px] text-ink-2">{t(query || status !== 'all' || modelFilter !== 'all' ? 'ext.quickNoMatch' : 'cap.empty')}</p>
@@ -1557,34 +1825,27 @@ export function CapabilityStoreView({ onClose }: { onClose?: () => void } = {}) 
         ) : (
           <DiscoverView projectDir={projectDir} category={category} query={query} onToast={(title, kind) => toastMsg(title, kind)}
             onImportUrl={() => setAdding('url')}
-            onInstalled={(id) => { setView('installed'); setSelectedId(id) }} />
+            onInstalled={(id) => { setView('installed'); setDrawerState({ capabilityId: id, activeTab: 'config' }) }} />
         )}
       </div>
 
-      {selected && view === 'installed' && (
+      {drawerItem && drawerState && view === 'installed' && (
         <CapabilityDrawer
-          key={selected.id}
-          item={selected}
+          key={drawerItem.id}
+          item={drawerItem}
+          activeTab={drawerState.activeTab}
+          onTabChange={(tab) => setDrawerState((prev) => (prev ? { ...prev, activeTab: tab } : null))}
           projectDir={projectDir}
           original={original}
           developer={developer}
-          onClose={() => setSelectedId(null)}
-          onOpenAuth={() => setAuthDrawerId(selected.id)}
-          onToast={(title, kind) => toastMsg(title, kind)}
-        />
-      )}
-      {authItem && (
-        <CapabilityAuthDrawer
-          key={authItem.id}
-          item={authItem}
-          projectDir={projectDir}
-          onClose={() => setAuthDrawerId(null)}
+          onClose={() => setDrawerState(null)}
+          onAuthSuccess={handleAuthSuccess}
           onToast={(title, kind) => toastMsg(title, kind)}
         />
       )}
       {adding && (
         <AddCapabilityModal initialTab={adding} onClose={() => setAdding(null)} onToast={(title, kind) => toastMsg(title, kind)}
-          onDone={(ids) => { setAdding(null); setView('installed'); setSelectedId(ids[0] ?? null) }} />
+          onDone={(ids) => { setAdding(null); setView('installed'); setDrawerState(ids[0] ? { capabilityId: ids[0], activeTab: 'config' } : null) }} />
       )}
     </div>
   )

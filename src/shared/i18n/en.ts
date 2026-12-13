@@ -2645,5 +2645,17 @@ export const en: Dict = {
   'cap.auth.switchPendingHint': 'Enabled — takes effect after authorization',
   'cap.auth.ctaAuthorize': 'Authorize',
   'cap.auth.ctaManageShareShort': 'Sharing',
-  'cap.auth.scriptFiles': 'Detected local scripts'
+  'cap.auth.scriptFiles': 'Detected local scripts',
+  'cap.auth.toastMovedOut': '"{name}" authorized and shared with {n} models — moved out of Needs Auth',
+  'cap.auth.toastDone': '"{name}" authorized and shared with {n} models',
+  'cap.auth.viewEnabled': 'View Enabled',
+  'cap.needsAuth.allDone': 'All capabilities requiring authorization are ready',
+  'cap.needsAuth.viewEnabled': 'View Enabled Capabilities',
+  'cap.drawer.tabAuth': 'Auth & Sharing',
+  'cap.drawer.tabConnectConfig': 'Connection',
+  'cap.drawer.tabDetailConfig': 'Details & Config',
+  'cap.drawer.authHintPending': 'Not yet authorized; authorize to activate',
+  'cap.drawer.authHintExpired': 'Authorization expired; re-authorize once to restore sharing',
+  'cap.drawer.authHintAuthorized': 'Authorized and shared with {shared}/{supported} supported models',
+  'cap.drawer.goAuthTab': 'Go to Auth & Sharing →'
 }

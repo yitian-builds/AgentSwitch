@@ -2645,5 +2645,17 @@ export const ja: Dict = {
   'cap.auth.switchPendingHint': '有効化済み（認証完了後に反映）',
   'cap.auth.ctaAuthorize': '認証する',
   'cap.auth.ctaManageShareShort': '共有管理',
-  'cap.auth.scriptFiles': '検出されたローカルスクリプト'
+  'cap.auth.scriptFiles': '検出されたローカルスクリプト',
+  'cap.auth.toastMovedOut': '「{name}」を認証し {n} モデルへ共有しました（未認証一覧から移動）',
+  'cap.auth.toastDone': '「{name}」を認証し {n} モデルへ共有しました',
+  'cap.auth.viewEnabled': '有効済みを見る',
+  'cap.needsAuth.allDone': '認証が必要な機能はすべて完了しました',
+  'cap.needsAuth.viewEnabled': '有効な機能を見る',
+  'cap.drawer.tabAuth': '認可と共有',
+  'cap.drawer.tabConnectConfig': '接続設定',
+  'cap.drawer.tabDetailConfig': '詳細と設定',
+  'cap.drawer.authHintPending': '未認可です。認可後に有効になります',
+  'cap.drawer.authHintExpired': '認可の有効期限が切れています。再認可で共有を復元できます',
+  'cap.drawer.authHintAuthorized': '認可済み（{shared}/{supported} モデルに共有中）',
+  'cap.drawer.goAuthTab': '認可と共有へ →'
 }

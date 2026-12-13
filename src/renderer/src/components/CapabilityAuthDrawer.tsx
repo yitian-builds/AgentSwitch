@@ -17,7 +17,7 @@ import {
 } from '../state/capabilities'
 import { t } from '../state/i18n'
 import { Switch } from './common'
-import { IconExternal, IconX, Spinner } from './icons'
+import { IconExternal, Spinner } from './icons'
 
 /** 5-engine semantic colors (strictly 5px micro-dots and lightweight pills; never large fills). */
 export const CLI_SEMANTIC: Record<ProfileKind, { label: string; color: string }> = {
@@ -119,33 +119,133 @@ function supportBadgeLabel(entry: CapabilityCliMatrixEntry): string {
   }
 }
 
-export function CapabilityAuthDrawer({
+export interface CapabilityAuthSuccessInfo {
+  capabilityId: string
+  displayName: string
+  sharedCount: number
+  wasPending: boolean
+}
+
+/**
+ * Executes a primary authorization action from the drawer:
+ * - On success: persists pre-selected CLI sharing + enables capability, notifies `onSuccess`,
+ *   and auto-closes the drawer when transitioning from `missing`/`expired` (`wasPending`).
+ * - On failure/cancellation: keeps the drawer open and surfaces the error message.
+ */
+export async function executeDrawerPrimaryAuth(opts: {
+  capabilityId: string
+  displayName: string
+  wasPending: boolean
+  enabled: boolean
+  sharedDraft: ProfileKind[]
+  applySharedDraft: boolean
+  projectDir: string | null
+  run: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string }>
+  onError: (message: string) => void
+  onSuccess?: (info: CapabilityAuthSuccessInfo) => void
+  onFallbackToast: () => void
+  onClose: () => void
+  deps?: {
+    setSharedClis?: typeof setCapabilitySharedClis
+    setEnabled?: typeof setCapabilityEnabled
+  }
+}): Promise<boolean> {
+  try {
+    const res = await opts.run()
+    if (!res.ok) {
+      if (!res.cancelled) opts.onError(res.error || t('cap.auth.toastFailed'))
+      return false
+    }
+    if (opts.applySharedDraft) {
+      const applyShare = opts.deps?.setSharedClis ?? setCapabilitySharedClis
+      await applyShare(opts.capabilityId, opts.sharedDraft, opts.projectDir).catch(() => {})
+    }
+    if (!opts.enabled) {
+      const enable = opts.deps?.setEnabled ?? setCapabilityEnabled
+      await enable(opts.capabilityId, true).catch(() => {})
+    }
+    if (opts.onSuccess) {
+      opts.onSuccess({
+        capabilityId: opts.capabilityId,
+        displayName: opts.displayName,
+        sharedCount: opts.sharedDraft.length,
+        wasPending: opts.wasPending
+      })
+    } else {
+      opts.onFallbackToast()
+    }
+    if (opts.wasPending) opts.onClose()
+    return true
+  } catch (error) {
+    opts.onError(error instanceof Error ? error.message : t('cap.auth.toastFailed'))
+    return false
+  }
+}
+
+/**
+ * Toggles a single CLI's sharing switch inside the drawer without closing it.
+ */
+export async function executeDrawerCliToggle(opts: {
+  capabilityId: string
+  kind: ProfileKind
+  nextOn: boolean
+  isAuthorized: boolean
+  currentShared: ProfileKind[]
+  projectDir: string | null
+  onDraftChange: (next: ProfileKind[]) => void
+  onToast: (title: string, kind?: 'success' | 'error' | 'info') => void
+  deps?: { setSharedClis?: typeof setCapabilitySharedClis }
+}): Promise<ProfileKind[]> {
+  const next = opts.nextOn
+    ? [...new Set([...opts.currentShared, opts.kind])]
+    : opts.currentShared.filter((c) => c !== opts.kind)
+  opts.onDraftChange(next)
+  if (opts.isAuthorized) {
+    try {
+      const applyShare = opts.deps?.setSharedClis ?? setCapabilitySharedClis
+      await applyShare(opts.capabilityId, next, opts.projectDir)
+      opts.onToast(
+        t(opts.nextOn ? 'cap.auth.toastShareOn' : 'cap.auth.toastShareOff', { cli: CLI_SEMANTIC[opts.kind].label }),
+        'success'
+      )
+    } catch {
+      opts.onToast(t('cap.saveFailed'), 'error')
+    }
+  }
+  return next
+}
+
+export function CapabilityAuthPanel({
   item,
   projectDir,
   onClose,
+  onAuthSuccess,
   onToast
 }: {
   item: CapabilityItem
   projectDir: string | null
   onClose: () => void
+  onAuthSuccess?: (info: CapabilityAuthSuccessInfo) => void
   onToast: (title: string, kind?: 'success' | 'error' | 'info') => void
 }) {
   const auth = item.auth
   const progress = useCapabilityOAuthProgress(item.id)
   const [busy, setBusy] = useState(false)
+  const [authError, setAuthError] = useState<string | null>(null)
   const [showManualFallback, setShowManualFallback] = useState(false)
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({})
   const [permDetail, setPermDetail] = useState<string | null>(null)
   const [sharedDraft, setSharedDraft] = useState<ProfileKind[]>(() =>
-    (auth?.cliMatrix ?? []).filter((e) => e.support !== 'unsupported' && (e.shareState === 'shared' || e.shareState === 'awaiting-auth')).map((e) => e.kind)
+    (auth?.cliMatrix ?? [])
+      .filter((e) => e.support !== 'unsupported' && (e.shareState === 'shared' || e.shareState === 'awaiting-auth' || e.shareState === 'expired'))
+      .map((e) => e.kind)
   )
-
-  useEscape(onClose, true, onClose)
 
   useEffect(() => {
     setFieldValues({})
     setShowManualFallback(false)
     setPermDetail(null)
+    setAuthError(null)
     setSharedDraft(
       (auth?.cliMatrix ?? [])
         .filter((e) => e.support !== 'unsupported' && (e.shareState === 'shared' || e.shareState === 'awaiting-auth' || e.shareState === 'expired'))
@@ -163,23 +263,38 @@ export function CapabilityAuthDrawer({
 
   const isAuthorized = auth.credentialStatus === 'authorized'
   const isExpired = auth.credentialStatus === 'expired'
+  const wasPending = auth.credentialStatus === 'missing' || auth.credentialStatus === 'expired'
   const oauthRunning = progress?.capabilityId === item.id && (
     progress.stage === 'discovering' || progress.stage === 'waiting-browser' || progress.stage === 'exchanging'
   )
 
+  const handleAuthError = (msg: string) => {
+    setAuthError(msg)
+    onToast(msg, 'error')
+  }
+
   const handleOAuth = async () => {
     setBusy(true)
+    setAuthError(null)
     try {
-      const res = await startCapabilityOAuth(item.id, projectDir)
-      if (res.ok) {
-        if (!item.enabled) await setCapabilityEnabled(item.id, true).catch(() => {})
-        onToast(t('cap.auth.toastAuthorized'), 'success')
-      } else if (res.error !== 'cancelled') {
-        if (res.supportsManualTokenFallback) setShowManualFallback(true)
-        onToast(res.error || t('cap.auth.toastFailed'), 'error')
-      }
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : t('cap.auth.toastFailed'), 'error')
+      await executeDrawerPrimaryAuth({
+        capabilityId: item.id,
+        displayName: item.displayName,
+        wasPending,
+        enabled: item.enabled,
+        sharedDraft,
+        applySharedDraft: true,
+        projectDir,
+        run: async () => {
+          const res = await startCapabilityOAuth(item.id, projectDir)
+          if (!res.ok && res.supportsManualTokenFallback) setShowManualFallback(true)
+          return { ok: res.ok, cancelled: res.error === 'cancelled', error: res.error }
+        },
+        onError: handleAuthError,
+        onSuccess: onAuthSuccess,
+        onFallbackToast: () => onToast(t('cap.auth.toastAuthorized'), 'success'),
+        onClose
+      })
     } finally {
       setBusy(false)
     }
@@ -196,13 +311,26 @@ export function CapabilityAuthDrawer({
     }
     if (!Object.keys(env).length && !Object.keys(headers).length) return
     setBusy(true)
+    setAuthError(null)
     try {
-      await saveCapabilityAuthSecrets(item.id, { capabilityId: item.id, env, headers, sharedClis: sharedDraft }, projectDir)
-      if (!item.enabled) await setCapabilityEnabled(item.id, true).catch(() => {})
-      setFieldValues({})
-      onToast(t('cap.auth.toastSaved'), 'success')
-    } catch {
-      onToast(t('cap.auth.toastFailed'), 'error')
+      const ok = await executeDrawerPrimaryAuth({
+        capabilityId: item.id,
+        displayName: item.displayName,
+        wasPending,
+        enabled: item.enabled,
+        sharedDraft,
+        applySharedDraft: false,
+        projectDir,
+        run: async () => {
+          await saveCapabilityAuthSecrets(item.id, { capabilityId: item.id, env, headers, sharedClis: sharedDraft }, projectDir)
+          return { ok: true }
+        },
+        onError: handleAuthError,
+        onSuccess: onAuthSuccess,
+        onFallbackToast: () => onToast(t('cap.auth.toastSaved'), 'success'),
+        onClose
+      })
+      if (ok) setFieldValues({})
     } finally {
       setBusy(false)
     }
@@ -210,12 +338,25 @@ export function CapabilityAuthDrawer({
 
   const handleTrustScript = async () => {
     setBusy(true)
+    setAuthError(null)
     try {
-      await trustCapabilityScript(item.id, projectDir)
-      if (!item.enabled) await setCapabilityEnabled(item.id, true).catch(() => {})
-      onToast(t('cap.auth.toastTrusted'), 'success')
-    } catch {
-      onToast(t('cap.auth.toastFailed'), 'error')
+      await executeDrawerPrimaryAuth({
+        capabilityId: item.id,
+        displayName: item.displayName,
+        wasPending,
+        enabled: item.enabled,
+        sharedDraft,
+        applySharedDraft: true,
+        projectDir,
+        run: async () => {
+          await trustCapabilityScript(item.id, projectDir)
+          return { ok: true }
+        },
+        onError: handleAuthError,
+        onSuccess: onAuthSuccess,
+        onFallbackToast: () => onToast(t('cap.auth.toastTrusted'), 'success'),
+        onClose
+      })
     } finally {
       setBusy(false)
     }
@@ -223,50 +364,55 @@ export function CapabilityAuthDrawer({
 
   const handleCheckPermission = async () => {
     setBusy(true)
+    setAuthError(null)
     try {
-      const res = await checkCapabilityPermission(item.id, projectDir)
-      setPermDetail(res.detail)
-      if (res.granted) {
-        if (!item.enabled) await setCapabilityEnabled(item.id, true).catch(() => {})
-        onToast(t('cap.auth.toastPermOk'), 'success')
-      } else {
-        onToast(t('cap.auth.toastPermMissing'), 'error')
-      }
-    } catch {
-      onToast(t('cap.auth.toastFailed'), 'error')
+      await executeDrawerPrimaryAuth({
+        capabilityId: item.id,
+        displayName: item.displayName,
+        wasPending,
+        enabled: item.enabled,
+        sharedDraft,
+        applySharedDraft: true,
+        projectDir,
+        run: async () => {
+          const res = await checkCapabilityPermission(item.id, projectDir)
+          setPermDetail(res.detail)
+          return res.granted ? { ok: true } : { ok: false, error: t('cap.auth.toastPermMissing') }
+        },
+        onError: handleAuthError,
+        onSuccess: onAuthSuccess,
+        onFallbackToast: () => onToast(t('cap.auth.toastPermOk'), 'success'),
+        onClose
+      })
     } finally {
       setBusy(false)
     }
   }
 
   const handleToggleCli = async (kind: ProfileKind, nextOn: boolean) => {
-    const current = isAuthorized
+    const currentShared = isAuthorized
       ? auth.cliMatrix.filter((e) => e.shareState === 'shared').map((e) => e.kind)
       : sharedDraft
-    const next = nextOn
-      ? [...new Set([...current, kind])]
-      : current.filter((c) => c !== kind)
-    setSharedDraft(next)
-    if (isAuthorized) {
-      try {
-        await setCapabilitySharedClis(item.id, next, projectDir)
-        onToast(
-          t(nextOn ? 'cap.auth.toastShareOn' : 'cap.auth.toastShareOff', { cli: CLI_SEMANTIC[kind].label }),
-          'success'
-        )
-      } catch {
-        onToast(t('cap.saveFailed'), 'error')
-      }
-    }
+    await executeDrawerCliToggle({
+      capabilityId: item.id,
+      kind,
+      nextOn,
+      isAuthorized,
+      currentShared,
+      projectDir,
+      onDraftChange: setSharedDraft,
+      onToast
+    })
   }
 
   const handleRevoke = async () => {
     setBusy(true)
+    setAuthError(null)
     try {
       await revokeCapabilityAuth(item.id)
       onToast(t('cap.auth.toastRevoked'), 'info')
     } catch {
-      onToast(t('cap.saveFailed'), 'error')
+      handleAuthError(t('cap.saveFailed'))
     } finally {
       setBusy(false)
     }
@@ -275,38 +421,10 @@ export function CapabilityAuthDrawer({
   const hasAnySecretInput = (auth.fields ?? []).some((f) => Boolean(fieldValues[f.key]?.trim()))
 
   return (
-    <div
-      className="fixed inset-0 z-40 flex justify-end bg-black/25"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
-      }}
-    >
-      <aside
-        role="dialog"
-        aria-label={t('cap.auth.drawerTitle', { name: item.displayName })}
-        data-capability-auth-drawer
-        className="flex h-full w-[440px] max-w-[92vw] flex-col border-l border-(--as-border-strong) bg-elevated shadow-[0_16px_48px_rgba(0,0,0,0.18)]"
-      >
-        <header className="flex min-h-[52px] shrink-0 items-center gap-2.5 border-b border-hairline px-5 py-3">
-          <div className="min-w-0 flex-1">
-            <h2 className="truncate text-[14px] font-semibold text-ink">
-              {item.displayName}
-            </h2>
-            <p className="text-[11.5px] text-ink-3">
-              {t('cap.auth.subtitle')}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t('common.close')}
-            className="grid size-7 shrink-0 place-items-center rounded-md text-ink-2 transition-colors duration-[160ms] hover:bg-(--as-hover-bg) hover:text-ink"
-          >
-            <IconX size={15} />
-          </button>
-        </header>
-
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <div data-capability-auth-panel className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <p className="border-b border-hairline px-5 py-2.5 text-[11.5px] leading-relaxed text-ink-3">
+        {t('cap.auth.subtitle')}
+      </p>
           {/* Section 1: One-Time Authorization */}
           <section className="space-y-3 border-b border-hairline px-5 py-4">
             <div className="flex items-center justify-between gap-2">
@@ -326,6 +444,16 @@ export function CapabilityAuthDrawer({
               <p className="text-[12px] text-ink-2">
                 {t('cap.auth.account')}: <span className="font-medium text-ink">{auth.accountLabel}</span>
               </p>
+            )}
+
+            {authError && (
+              <div
+                role="alert"
+                data-auth-drawer-error
+                className="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11.5px] leading-[1.45] text-red-700 dark:border-red-400/30 dark:bg-red-500/14 dark:text-red-300"
+              >
+                {authError}
+              </div>
             )}
 
             {/* OAuth 2.1 + PKCE */}
@@ -601,8 +729,6 @@ export function CapabilityAuthDrawer({
               })}
             </div>
           </section>
-        </div>
-      </aside>
     </div>
   )
 }
