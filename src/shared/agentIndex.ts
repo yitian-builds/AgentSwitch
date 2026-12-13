@@ -73,9 +73,16 @@ export interface AgentIndexBestList {
 export interface AgentIndexManifest {
   schemaVersion: 1
   generatedAt: string
-  itemCount: number
+  itemCount?: number
+  totalCount?: number
+  editorsPickSlugs?: string[]
+  bestLists?: AgentIndexBestList[]
   catalogUrl?: string
   installSpecsUrl?: string
+  files?: {
+    catalog?: { path: string; sha256?: string }
+    installSpecs?: { path: string; sha256?: string }
+  }
 }
 
 export interface AgentIndexCatalogPayload {

@@ -2755,5 +2755,11 @@ export const zhCN = {
   'discover.installNeedsAuthHint': '已自动打开授权抽屉，完成一次授权即可生效',
   'discover.sentToChat': '已填入主窗口输入框',
   'discover.sentToChatDesc': '未自动发送，请在主窗口确认后发送给 AI',
-  'discover.mainWindowUnavailable': '未找到主对话窗口'
+  'discover.mainWindowUnavailable': '未找到主对话窗口',
+  'discover.navTrending': '本周飙升',
+  'discover.navL1Quick': '可一键安装',
+  'discover.compareCountBtn': '已选对比 ({n}/4)',
+  'discover.devSpecTitle': '开发者技术规格预览',
+  'discover.attributionFooter': '数据来自 agentindex.app 公开只读目录 · 零遥测本地检索',
+  'discover.browseWeb': '浏览网页版'
 } as const

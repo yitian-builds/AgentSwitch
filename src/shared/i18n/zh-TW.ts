@@ -2753,5 +2753,11 @@ export const zhTW: Dict = {
   'discover.installNeedsAuthHint': '已自動開啟授權抽屜，完成一次授權即可生效',
   'discover.sentToChat': '已填入主視窗輸入框',
   'discover.sentToChatDesc': '未自動傳送，請在主視窗確認後傳送給 AI',
-  'discover.mainWindowUnavailable': '找不到主對話視窗'
+  'discover.mainWindowUnavailable': '找不到主對話視窗',
+  'discover.navTrending': '本週飆升',
+  'discover.navL1Quick': '可一鍵安裝',
+  'discover.compareCountBtn': '已選對比 ({n}/4)',
+  'discover.devSpecTitle': '開發者技術規格預覽',
+  'discover.attributionFooter': '資料來自 agentindex.app 公開唯讀目錄 · 零遙測本機檢索',
+  'discover.browseWeb': '瀏覽網頁版'
 }

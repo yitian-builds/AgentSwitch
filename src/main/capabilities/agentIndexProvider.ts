@@ -217,6 +217,34 @@ export function detectMissingRuntimes(
   return missing
 }
 
+function normalizeMcpUrl(raw?: string): string | null {
+  if (!raw) return null
+  try {
+    const u = new URL(raw.trim())
+    return `${u.hostname.toLowerCase()}${u.pathname.replace(/\/+$/, '').toLowerCase()}`
+  } catch {
+    return raw.trim().replace(/\/+$/, '').toLowerCase() || null
+  }
+}
+
+export function extractMcpPackageFingerprints(command?: string, args?: string[]): string[] {
+  const tokens = [command ?? '', ...(args ?? [])].flatMap((s) => s.trim().split(/\s+/)).filter(Boolean)
+  const pkgs = new Set<string>()
+  const skip = new Set(['npx', 'node', 'uvx', 'uv', 'python', 'python3', 'docker', 'run', '-y', '--yes', '-p', '--package', '-i', '--rm'])
+  for (const tok of tokens) {
+    const lower = tok.toLowerCase()
+    if (lower.startsWith('-') || skip.has(lower)) continue
+    if (lower.startsWith('@') && lower.includes('/')) {
+      // Scoped npm package: @scope/pkg@version -> @scope/pkg
+      const atIdx = lower.indexOf('@', 1)
+      pkgs.add(atIdx > 0 ? lower.slice(0, atIdx) : lower)
+    } else if (/^[a-z0-9][a-z0-9._-]{2,}$/.test(lower) && (lower.includes('mcp') || lower.includes('-'))) {
+      pkgs.add(lower.replace(/@[^@]+$/, '').replace(/==.+$/, ''))
+    }
+  }
+  return [...pkgs]
+}
+
 export function matchInstalledAgentIndexMap(
   items: AgentIndexCatalogItem[],
   specs: Record<string, AgentIndexInstallSpec>,
@@ -226,12 +254,20 @@ export function matchInstalledAgentIndexMap(
   const byNormName = new Map<string, string>()
   const byUrl = new Map<string, string>()
   const byCommandSig = new Map<string, string>()
+  const byPackage = new Map<string, string>()
 
   for (const cap of installed) {
     if (cap.storeId) byStoreId.set(cap.storeId, cap.id)
     byNormName.set(`${cap.kind}:${normalizeCapabilityName(cap.name)}`, cap.id)
-    if (cap.mcp?.url) byUrl.set(cap.mcp.url.trim().toLowerCase(), cap.id)
-    if (cap.mcp?.command) byCommandSig.set(cap.mcp.command.trim().toLowerCase(), cap.id)
+    const normUrl = normalizeMcpUrl(cap.mcp?.url)
+    if (normUrl) byUrl.set(normUrl, cap.id)
+    if (cap.mcp?.command) {
+      const full = cap.mcp.command.trim().toLowerCase()
+      byCommandSig.set(full, cap.id)
+      for (const pkg of extractMcpPackageFingerprints(cap.mcp.command)) {
+        if (!byPackage.has(pkg)) byPackage.set(pkg, cap.id)
+      }
+    }
   }
 
   const result: Record<string, string> = {}
@@ -253,8 +289,9 @@ export function matchInstalledAgentIndexMap(
       continue
     }
     const spec = specs[item.slug]
-    if (spec?.mcp?.url) {
-      const hit = byUrl.get(spec.mcp.url.trim().toLowerCase())
+    const specUrl = normalizeMcpUrl(spec?.mcp?.url)
+    if (specUrl) {
+      const hit = byUrl.get(specUrl)
       if (hit) {
         result[item.slug] = hit
         continue
@@ -263,7 +300,17 @@ export function matchInstalledAgentIndexMap(
     if (spec?.mcp?.command) {
       const fullCmd = [spec.mcp.command, ...(spec.mcp.args ?? [])].join(' ').trim().toLowerCase()
       const hit = byCommandSig.get(fullCmd)
-      if (hit) result[item.slug] = hit
+      if (hit) {
+        result[item.slug] = hit
+        continue
+      }
+      for (const pkg of extractMcpPackageFingerprints(spec.mcp.command, spec.mcp.args)) {
+        const pkgHit = byPackage.get(pkg)
+        if (pkgHit) {
+          result[item.slug] = pkgHit
+          break
+        }
+      }
     }
   }
   return result
@@ -350,13 +397,25 @@ export class AgentIndexStoreProvider {
       throw new Error(`HTTP ${manifestRes.status}`)
     }
 
-    const catalogUrl = manifest?.catalogUrl || `${AGENTINDEX_BASE_URL}/catalog.json`
+    const resolveManifestUrl = (explicit?: string, relPath?: string, fallbackName = 'catalog.json'): string => {
+      if (explicit) return explicit
+      if (relPath) {
+        if (/^https?:\/\//i.test(relPath)) return relPath
+        return `${AGENTINDEX_BASE_URL}/${relPath.replace(/^\/+/, '')}`
+      }
+      return `${AGENTINDEX_BASE_URL}/${fallbackName}`
+    }
+
+    const catalogUrl = resolveManifestUrl(manifest?.catalogUrl, manifest?.files?.catalog?.path, 'catalog.json')
     const catalogHeaders: Record<string, string> = etags.catalog ? { 'If-None-Match': etags.catalog } : {}
     const catalogRes = await this.fetcher.fetchText(catalogUrl, catalogHeaders)
     let nextCatalog: AgentIndexCatalogPayload | null = null
     if (catalogRes.status === 200) {
       const parsed = sanitizeCatalogPayload(JSON.parse(catalogRes.text))
       if (!parsed) throw new Error('Invalid AgentIndex catalog payload')
+      if (parsed.bestLists.length === 0 && Array.isArray(manifest?.bestLists) && manifest.bestLists.length > 0) {
+        parsed.bestLists = manifest.bestLists
+      }
       writeJsonFile(join(cacheDir(), 'catalog.json'), parsed)
       nextCatalog = parsed
       if (catalogRes.etag) etags.catalog = catalogRes.etag
@@ -364,7 +423,7 @@ export class AgentIndexStoreProvider {
       throw new Error(`HTTP ${catalogRes.status}`)
     }
 
-    const specsUrl = manifest?.installSpecsUrl || `${AGENTINDEX_BASE_URL}/install-specs.json`
+    const specsUrl = resolveManifestUrl(manifest?.installSpecsUrl, manifest?.files?.installSpecs?.path, 'install-specs.json')
     const specsHeaders: Record<string, string> = etags.installSpecs ? { 'If-None-Match': etags.installSpecs } : {}
     const specsRes = await this.fetcher.fetchText(specsUrl, specsHeaders)
     if (specsRes.status === 200) {

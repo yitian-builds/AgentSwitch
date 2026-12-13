@@ -2731,5 +2731,11 @@ export const en: Dict = {
   'discover.installNeedsAuthHint': 'Opened the auth drawer so you can authorize once and share across engines',
   'discover.sentToChat': 'Inserted into main chat composer',
   'discover.sentToChatDesc': 'Not auto-sent — review and submit in the main window',
-  'discover.mainWindowUnavailable': 'Main chat window is unavailable'
+  'discover.mainWindowUnavailable': 'Main chat window is unavailable',
+  'discover.navTrending': 'Weekly Trending',
+  'discover.navL1Quick': 'One-Click Ready',
+  'discover.compareCountBtn': 'Compare ({n}/4)',
+  'discover.devSpecTitle': 'Developer Spec Preview',
+  'discover.attributionFooter': 'Public read-only catalog by agentindex.app · Zero telemetry',
+  'discover.browseWeb': 'Open Web'
 }

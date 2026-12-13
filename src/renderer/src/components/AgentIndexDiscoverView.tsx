@@ -8,6 +8,7 @@ import type {
 } from '@shared/agentIndex'
 import type { ProfileKind } from '@shared/types'
 import { useAppActions } from '../state/AppContext'
+import { useSettings } from '../state/settings'
 import { t, useI18n } from '../state/i18n'
 import { CLI_SEMANTIC, SolidPortalTooltip } from './CapabilityAuthDrawer'
 import {
@@ -39,6 +40,8 @@ type SortKey = 'recommended' | 'trending' | 'stars' | 'active'
 type NavScope =
   | { kind: 'all' }
   | { kind: 'picks' }
+  | { kind: 'trending' }
+  | { kind: 'l1' }
   | { kind: 'best-list'; id: string }
   | { kind: 'category'; name: string }
 
@@ -78,8 +81,33 @@ function tierBadgeStyle(tier: AgentIndexActionTier): { labelKey: Parameters<type
   return { labelKey: 'discover.tierL3', cls: 'bg-black/[0.06] text-ink-2' }
 }
 
-function buildL2InstallPrompt(item: AgentIndexCatalogItem, locale: string): string {
+export function buildL2InstallPrompt(item: AgentIndexCatalogItem, locale: string): string {
   const desc = localizedText(item.tagline, item.taglineI18n, locale)
+  if (locale === 'zh-CN' || locale === 'zh-TW') {
+    const cmdLine = item.installCommand ? `\n- 参考安装命令：\`${item.installCommand}\`` : ''
+    return [
+      `请帮我在当前工作区评估并安装 **${item.name}**（${item.kind.toUpperCase()}）：`,
+      `- 简介：${desc}`,
+      `- 开源仓库：${item.repoUrl || item.pageUrl}`,
+      `- AgentIndex 详情：${item.pageUrl}${cmdLine}`,
+      '',
+      '执行安装前请先：',
+      '1. 检查所需运行环境并说明将要安装的内容；',
+      '2. 保持本机系统 CLI 配置文件不受污染（除非我明确确认）；',
+      '3. 安装完成后验证可用性并告诉我如何使用。'
+    ].join('\n')
+  }
+  if (locale === 'ja') {
+    const cmdLine = item.installCommand ? `\n- 参考コマンド: \`${item.installCommand}\`` : ''
+    return [
+      `現在のワークスペースで **${item.name}** (${item.kind.toUpperCase()}) の導入を評価・支援してください。`,
+      `- 概要: ${desc}`,
+      `- リポジトリ: ${item.repoUrl || item.pageUrl}`,
+      `- AgentIndex: ${item.pageUrl}${cmdLine}`,
+      '',
+      'インストール実行前に必要なランタイムを確認し、システム CLI 設定を無断で変更しないでください。'
+    ].join('\n')
+  }
   const cmdLine = item.installCommand ? `\n- Reference install command: \`${item.installCommand}\`` : ''
   return [
     `Please help me evaluate and install **${item.name}** (${item.kind.toUpperCase()}) in my current workspace.`,
@@ -94,8 +122,28 @@ function buildL2InstallPrompt(item: AgentIndexCatalogItem, locale: string): stri
   ].join('\n')
 }
 
-function buildL3EvaluatePrompt(item: AgentIndexCatalogItem, locale: string): string {
+export function buildL3EvaluatePrompt(item: AgentIndexCatalogItem, locale: string): string {
   const desc = localizedText(item.tagline, item.taglineI18n, locale)
+  if (locale === 'zh-CN' || locale === 'zh-TW') {
+    return [
+      `请结合当前项目技术栈，帮我评估 **${item.name}** 是否适合引入：`,
+      `- 简介：${desc}`,
+      `- 分类：${item.category} · Stars：${item.stars.toLocaleString()}${item.starsDelta7d ? `（7 日 +${item.starsDelta7d}）` : ''}`,
+      `- 开源仓库：${item.repoUrl || item.pageUrl}`,
+      '',
+      '请重点分析：核心优势、潜在权衡、接入成本以及值得对比的替代方案。'
+    ].join('\n')
+  }
+  if (locale === 'ja') {
+    return [
+      `現在のプロジェクトに対して **${item.name}** の適合性を評価してください。`,
+      `- 概要: ${desc}`,
+      `- カテゴリ: ${item.category} · Stars: ${item.stars.toLocaleString()}${item.starsDelta7d ? ` (+${item.starsDelta7d} / 7d)` : ''}`,
+      `- リポジトリ: ${item.repoUrl || item.pageUrl}`,
+      '',
+      '強み・トレードオフ・導入コスト・代替候補を簡潔にまとめてください。'
+    ].join('\n')
+  }
   return [
     `Please evaluate **${item.name}** for my current project and tell me whether it fits our stack.`,
     `- Summary: ${desc}`,
@@ -106,11 +154,27 @@ function buildL3EvaluatePrompt(item: AgentIndexCatalogItem, locale: string): str
   ].join('\n')
 }
 
-function buildComparePrompt(items: AgentIndexCatalogItem[], locale: string): string {
+export function buildComparePrompt(items: AgentIndexCatalogItem[], locale: string): string {
   const lines = items.map((item) => {
     const desc = localizedText(item.tagline, item.taglineI18n, locale)
     return `- **${item.name}** (${item.category}, ${item.stars.toLocaleString()}★, ${item.license ?? 'N/A'}): ${desc} (${item.repoUrl || item.pageUrl})`
   })
+  if (locale === 'zh-CN' || locale === 'zh-TW') {
+    return [
+      `请把以下 ${items.length} 个来自 AgentIndex 的工具结合当前项目做横向选型对比：`,
+      ...lines,
+      '',
+      '请给出简洁的优缺点对比表、最推荐的选型结论以及具体下一步建议。'
+    ].join('\n')
+  }
+  if (locale === 'ja') {
+    return [
+      `AgentIndex の以下 ${items.length} 件のツールを現在のプロジェクト向けに横並び比較してください：`,
+      ...lines,
+      '',
+      '簡潔な比較表、最適な推奨案、具体的な次のステップを提示してください。'
+    ].join('\n')
+  }
   return [
     `Please compare these ${items.length} tools from AgentIndex side-by-side for my current project:`,
     ...lines,
@@ -129,6 +193,8 @@ export function AgentIndexDiscoverView({
 }: AgentIndexDiscoverViewProps) {
   const { locale } = useI18n()
   const { toast } = useAppActions()
+  const { uiMode } = useSettings()
+  const developer = uiMode !== 'simple'
   const [snapshot, setSnapshot] = useState<AgentIndexSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [navScope, setNavScope] = useState<NavScope>({ kind: 'all' })
@@ -192,6 +258,8 @@ export function AgentIndexDiscoverView({
   }, [items])
 
   const picksCount = useMemo(() => items.filter((i) => Boolean(i.editorsPick)).length, [items])
+  const l1Count = useMemo(() => items.filter((i) => i.actionTier === 'l1-install').length, [items])
+  const trendingCount = useMemo(() => items.filter((i) => (i.starsDelta7d ?? 0) > 0).length, [items])
 
   const activeBestList: AgentIndexBestList | null = useMemo(() => {
     if (navScope.kind !== 'best-list') return null
@@ -204,6 +272,8 @@ export function AgentIndexDiscoverView({
 
     const list = items.filter((item) => {
       if (navScope.kind === 'picks' && !item.editorsPick) return false
+      if (navScope.kind === 'l1' && item.actionTier !== 'l1-install') return false
+      if (navScope.kind === 'trending' && (item.starsDelta7d ?? 0) <= 0) return false
       if (navScope.kind === 'category' && item.category !== navScope.name) return false
       if (listSlugSet && !listSlugSet.has(item.slug)) return false
       if (tierFilter !== 'all' && item.actionTier !== tierFilter) return false
@@ -230,7 +300,7 @@ export function AgentIndexDiscoverView({
     }
 
     return [...list].sort((a, b) => {
-      if (sortBy === 'trending') return (b.starsDelta7d ?? 0) - (a.starsDelta7d ?? 0) || b.stars - a.stars
+      if (navScope.kind === 'trending' || sortBy === 'trending') return (b.starsDelta7d ?? 0) - (a.starsDelta7d ?? 0) || b.stars - a.stars
       if (sortBy === 'stars') return b.stars - a.stars
       if (sortBy === 'active') return (b.commitWeeks12 ?? 0) - (a.commitWeeks12 ?? 0) || b.stars - a.stars
       // recommended: editor's pick -> L1 -> 7d delta -> stars
@@ -366,6 +436,26 @@ export function AgentIndexDiscoverView({
               </span>
               <span className="tabular-nums text-[11px] text-ink-3">{picksCount}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => { setNavScope({ kind: 'trending' }); setCompareMode(false) }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors duration-150 ${
+                navScope.kind === 'trending' ? 'bg-black/[0.08] font-medium text-ink' : 'text-ink-2 hover:bg-black/[0.04] hover:text-ink'
+              }`}
+            >
+              <span className="truncate">{t('discover.navTrending')}</span>
+              <span className="tabular-nums text-[11px] text-ink-3">{trendingCount}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { setNavScope({ kind: 'l1' }); setTierFilter('all'); setCompareMode(false) }}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors duration-150 ${
+                navScope.kind === 'l1' ? 'bg-black/[0.08] font-medium text-ink' : 'text-ink-2 hover:bg-black/[0.04] hover:text-ink'
+              }`}
+            >
+              <span className="truncate">{t('discover.navL1Quick')}</span>
+              <span className="tabular-nums text-[11px] text-ink-3">{l1Count}</span>
+            </button>
           </div>
 
           {bestLists.length > 0 && (
@@ -480,38 +570,81 @@ export function AgentIndexDiscoverView({
 
       {/* Column 2: Middle Tool List (flex-1 min-w-[360px], Tier 1) */}
       <section className="flex min-w-[360px] flex-1 flex-col border-r border-hairline bg-chat-canvas">
-        <div className="flex items-center justify-between gap-2 border-b border-hairline px-4 py-2.5">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="truncate text-[13.5px] font-semibold text-ink">
-                {activeBestList
-                  ? localizedText(activeBestList.title, activeBestList.titleI18n, locale)
-                  : navScope.kind === 'picks'
-                    ? t('discover.navPicks')
-                    : navScope.kind === 'category'
-                      ? navScope.name
-                      : t('discover.navAll')}
-              </h2>
-              <span className="tabular-nums text-[12px] text-ink-3">{filteredItems.length}</span>
+        <div className="flex flex-col gap-2 border-b border-hairline px-4 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="truncate text-[13.5px] font-semibold text-ink">
+                  {activeBestList
+                    ? localizedText(activeBestList.title, activeBestList.titleI18n, locale)
+                    : navScope.kind === 'picks'
+                      ? t('discover.navPicks')
+                      : navScope.kind === 'trending'
+                        ? t('discover.navTrending')
+                        : navScope.kind === 'l1'
+                          ? t('discover.navL1Quick')
+                          : navScope.kind === 'category'
+                            ? navScope.name
+                            : t('discover.navAll')}
+                </h2>
+                <span className="tabular-nums text-[12px] text-ink-3">{filteredItems.length}</span>
+              </div>
+              {activeBestList && (
+                <p className="mt-0.5 truncate text-[11.5px] text-ink-3">
+                  {localizedText(activeBestList.description, activeBestList.descriptionI18n, locale)}
+                </p>
+              )}
             </div>
-            {activeBestList && (
-              <p className="mt-0.5 truncate text-[11.5px] text-ink-3">
-                {localizedText(activeBestList.description, activeBestList.descriptionI18n, locale)}
-              </p>
-            )}
-          </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortKey)}
-              className="h-7 rounded-lg border border-hairline bg-elevated px-2 text-[12px] text-ink outline-none focus:border-accent"
-            >
-              <option value="recommended">{t('discover.sortRecommended')}</option>
-              <option value="trending">{t('discover.sortTrending')}</option>
-              <option value="stars">{t('discover.sortStars')}</option>
-              <option value="active">{t('discover.sortActive')}</option>
-            </select>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {compareSlugs.length > 0 && (
+                <button
+                  type="button"
+                  disabled={compareItems.length < 2}
+                  onClick={() => setCompareMode((m) => !m)}
+                  className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11.5px] font-medium tabular-nums transition-colors duration-150 disabled:opacity-50 ${
+                    compareMode
+                      ? 'border-accent bg-info-soft text-accent'
+                      : 'border-hairline bg-elevated text-ink-2 hover:text-ink'
+                  }`}
+                >
+                  <Scale size={12} />
+                  {t('discover.compareCountBtn', { n: compareSlugs.length })}
+                </button>
+              )}
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortKey)}
+                className="h-7 rounded-lg border border-hairline bg-elevated px-2 text-[12px] text-ink outline-none focus:border-accent"
+              >
+                <option value="recommended">{t('discover.sortRecommended')}</option>
+                <option value="trending">{t('discover.sortTrending')}</option>
+                <option value="stars">{t('discover.sortStars')}</option>
+                <option value="active">{t('discover.sortActive')}</option>
+              </select>
+            </div>
+          </div>
+          <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {([
+              ['all', t('discover.tierAll')],
+              ['l1-install', t('discover.tierL1')],
+              ['l2-ai-assist', t('discover.tierL2')],
+              ['l3-browse', t('discover.tierL3')]
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                data-tier-pill={key}
+                onClick={() => setTierFilter(key)}
+                className={`h-6 shrink-0 rounded-md px-2 text-[11.5px] transition-colors duration-150 ${
+                  tierFilter === key
+                    ? 'bg-[var(--as-primary-btn-bg)] font-medium text-[var(--as-primary-btn-fg)]'
+                    : 'text-ink-2 hover:bg-black/[0.05] hover:text-ink'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -853,25 +986,37 @@ export function AgentIndexDiscoverView({
             {/* Action zone by tier */}
             <div className="space-y-2.5 pt-1">
               {selectedItem.actionTier === 'l1-install' ? (
-                installedBySlug[selectedItem.slug] ? (
+                <div className="space-y-2">
+                  {installedBySlug[selectedItem.slug] ? (
+                    <button
+                      type="button"
+                      onClick={() => onJumpToInstalled(installedBySlug[selectedItem.slug], false)}
+                      className="flex w-full items-center justify-center gap-2 rounded-lg border border-hairline bg-elevated px-4 py-2 text-[13px] font-medium text-ink hover:bg-black/[0.04]"
+                    >
+                      <Check size={14} className="text-ok" />
+                      {t('discover.openInInstalled')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-discover-action="l1-install"
+                      onClick={() => void openL1Preview(selectedItem)}
+                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--as-primary-btn-bg)] px-4 py-2 text-[13px] font-medium text-[var(--as-primary-btn-fg)] transition-opacity duration-150 hover:opacity-90"
+                    >
+                      <ShieldCheck size={14} />
+                      {t('discover.installL1Button')}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => onJumpToInstalled(installedBySlug[selectedItem.slug], false)}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-hairline bg-elevated px-4 py-2 text-[13px] font-medium text-ink hover:bg-black/[0.04]"
+                    data-discover-action="evaluate"
+                    onClick={() => void sendPromptToChat(buildL3EvaluatePrompt(selectedItem, locale), selectedItem.name)}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-hairline bg-elevated px-3 py-1.5 text-[12px] font-medium text-ink-2 hover:bg-black/[0.04] hover:text-ink"
                   >
-                    <Check size={14} className="text-ok" />
-                    {t('discover.openInInstalled')}
+                    <Send size={12} />
+                    {t('discover.sendToAiEvaluate')}
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void openL1Preview(selectedItem)}
-                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--as-primary-btn-bg)] px-4 py-2 text-[13px] font-medium text-[var(--as-primary-btn-fg)] transition-opacity duration-150 hover:opacity-90"
-                  >
-                    <ShieldCheck size={14} />
-                    {t('discover.installL1Button')}
-                  </button>
-                )
+                </div>
               ) : selectedItem.actionTier === 'l2-ai-assist' ? (
                 <>
                   <button
@@ -943,6 +1088,24 @@ export function AgentIndexDiscoverView({
               </div>
             </div>
 
+            {/* Developer Mode technical preview (hidden in Simple Mode) */}
+            {developer && (
+              <details className="rounded-xl border border-hairline bg-elevated px-3.5 py-2.5 text-[11.5px]">
+                <summary className="cursor-pointer font-medium text-ink-2 select-none">
+                  {t('discover.devSpecTitle')}
+                </summary>
+                <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px] text-ink-3">
+                  {JSON.stringify({
+                    slug: selectedItem.slug,
+                    kind: selectedItem.kind,
+                    actionTier: selectedItem.actionTier,
+                    installCommand: selectedItem.installCommand ?? null,
+                    repoUrl: selectedItem.repoUrl
+                  }, null, 2)}
+                </pre>
+              </details>
+            )}
+
             {/* Metadata footer */}
             <div className="space-y-1.5 border-t border-hairline pt-4 text-[12px] text-ink-3">
               {selectedItem.license && (
@@ -966,6 +1129,17 @@ export function AgentIndexDiscoverView({
                   ))}
                 </div>
               )}
+              <div className="flex items-center justify-between gap-2 pt-3 text-[11px] text-ink-3">
+                <span className="truncate">{t('discover.attributionFooter')}</span>
+                <button
+                  type="button"
+                  onClick={() => void window.agentswitch.sys.openExternal('https://agentindex.app')}
+                  className="inline-flex shrink-0 items-center gap-0.5 text-ink-2 hover:text-ink"
+                >
+                  {t('discover.browseWeb')}
+                  <ExternalLink size={10} />
+                </button>
+              </div>
             </div>
           </div>
         ) : (

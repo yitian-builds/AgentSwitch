@@ -2731,5 +2731,11 @@ export const ja: Dict = {
   'discover.installNeedsAuthHint': '認可ドロワーを開きました。一度認可すると有効になります',
   'discover.sentToChat': 'メインウィンドウの入力欄へ挿入しました',
   'discover.sentToChatDesc': '自動送信はされていません。内容を確認して送信してください',
-  'discover.mainWindowUnavailable': 'メインチャットウィンドウが見つかりません'
+  'discover.mainWindowUnavailable': 'メインチャットウィンドウが見つかりません',
+  'discover.navTrending': '今週の急上昇',
+  'discover.navL1Quick': 'ワンクリック導入',
+  'discover.compareCountBtn': '比較 ({n}/4)',
+  'discover.devSpecTitle': '開発者向け仕様プレビュー',
+  'discover.attributionFooter': 'データ提供：agentindex.app 公開カタログ・ゼロテレメトリ',
+  'discover.browseWeb': 'Web 版を見る'
 }
